@@ -1,0 +1,38 @@
+# 密钥和本机设置
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# 不公开的规划
+notes/
+
+# 真实数据和备份
+/data/
+*.dump
+*.sql.gz
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 安卓
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+
+# 编辑器和系统
+.idea/
+.vscode/
+.DS_Store
