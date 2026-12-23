@@ -1,0 +1,117 @@
+"""What an area of life gives the assistant.
+
+An area (the web, what is known about the user, reminders, money) is a `Domain`: tools the
+model may call, what it should know before each answer, work done in the background, and how to
+undo each change it makes. The chat knows nothing about any one of them.
+"""
+
+from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.core.db import Database
+from app.core.hub import Hub
+from app.kernel.changes import Change
+from app.llm.model import Model
+
+
+@dataclass(frozen=True)
+class Asking:
+    """Who a tool works for, when, and for which message."""
+
+    user_id: UUID
+    timezone: str
+    at: datetime
+    turn_id: UUID | None = None
+    question: str = ""
+
+
+@dataclass(frozen=True)
+class Link:
+    title: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Result:
+    """`data` goes to the model. The rest is what the user sees of the step."""
+
+    data: Any
+    ok: bool = True
+    note: str = ""
+    links: tuple[Link, ...] = field(default=())
+
+
+@dataclass(frozen=True)
+class Tool[Arguments: BaseModel]:
+    """Give one of `run` and `work`."""
+
+    name: str
+    description: str
+    arguments: type[Arguments]
+    # A verb of one character and its object, "搜网页": shown as 正在搜网页 and later 搜了网页.
+    verb: str
+    # What it is about, from the arguments: "搜网页：淮扬菜".
+    about: Callable[[Arguments], str]
+    # Something outside: it may take long, and may happen twice if the server restarts.
+    run: Callable[[Asking, Arguments], Awaitable[Result]] | None = None
+    # Something in the database. It is stored in one transaction with the note that it was
+    # done, so it happens exactly once. The user is locked already. Raises NotDone to refuse.
+    work: Callable[[Session, Asking, Arguments], Result] | None = None
+
+    def definition(self) -> dict[str, Any]:
+        schema = self.arguments.model_json_schema()
+        schema.pop("title", None)
+        return {"name": self.name, "description": self.description, "parameters": schema}
+
+
+@dataclass(frozen=True)
+class Kit:
+    """What background work gets, and only background work: with it a tool could reach every
+    other domain."""
+
+    db: Database
+    hub: Hub
+    model: Model
+    # The facts all domains have now, without those of the one that asks.
+    briefs: Callable[[Session, Asking, str], str]
+
+
+@dataclass(frozen=True)
+class Chore:
+    """Work done apart from any request. What is due is looked up in the data itself, again and
+    again, so nothing is lost with a restart. `do` has to change the data so that it is no
+    longer due, and to look again whether it is: it may have been done in the meantime."""
+
+    name: str
+    find: Callable[[Session, datetime], Sequence[Hashable]]
+    do: Callable[[Any], Awaitable[None]]
+    every: float = 5.0
+    # Seconds one `do` may take.
+    limit: float = 300.0
+
+
+@dataclass(frozen=True)
+class Domain:
+    name: str
+    tools: Sequence[Tool] = ()
+    # For the system prompt: the same words every time.
+    guide: str = ""
+    # How things are now, read afresh before each answer and put next to the question. Facts
+    # only, no instructions (those go in `guide`): other domains read it as a record too.
+    brief: Callable[[Session, Asking], str] | None = None
+    chores: Callable[[Kit], Sequence[Chore]] | None = None
+    # By the kind of the receipt, which starts with the name of the domain: "memory.note".
+    undo: Mapping[str, Callable[[Session, Change], None]] = field(default_factory=dict)
+    router: APIRouter | None = None
+
+
+def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: str = "") -> str:
+    parts = [d.brief(session, asking) for d in domains if d.brief and d.name != skip]
+    return "\n\n".join(part for part in parts if part)

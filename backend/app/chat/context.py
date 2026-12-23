@@ -1,12 +1,14 @@
 """What the model gets to read for one turn."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.chat.prompt import system_prompt
 from app.chat.store import Line, Work
+from app.core.dates import WEEKDAYS
 
 # Messages read back from the chat, and the most text taken from them.
 HISTORY = 60
@@ -15,24 +17,32 @@ HISTORY_CHARS = 24_000
 PAUSE = timedelta(hours=4)
 BEFORE_PAUSE, BEFORE_PAUSE_CHARS = 8, 500
 
-WEEKDAYS = "一二三四五六日"
 
-
-def messages(work: Work, abilities: Sequence[str]) -> list[dict[str, Any]]:
+def messages(
+    work: Work, abilities: Sequence[str], guides: Sequence[str] = (), known: str = ""
+) -> list[dict[str, Any]]:
     zone = ZoneInfo(work.timezone)
     lines = [*recent(work.earlier, work.question.at), work.question]
     # When each was sent, on the user's side only: the model copies marks it finds on its own.
-    marked = [
-        {
-            "role": line.role,
-            "content": f"［{moment(line.at.astimezone(zone))}］\n{line.text}"
-            if line.role == "user"
-            else line.text,
-        }
-        for line in lines
-    ]
-    # The part that is the same every time comes first: the provider keeps it ready.
-    return [{"role": "system", "content": system_prompt(work.user_name, abilities)}, *marked]
+    marked = [_marked(line, zone) for line in lines]
+    # The part that is the same every time comes first: the provider keeps it ready. What is
+    # known goes next to the question, where it changes nothing before it and is heeded best.
+    system = {"role": "system", "content": system_prompt(work.user_name, abilities, guides)}
+    if work.already_done:
+        done = "\n".join(f"- {text}" for text in work.already_done)
+        known += f"\n\n这条消息已经做好了这些：\n{done}\n"
+        known += "现在不能再做别的，只告诉对方做好了什么、什么没做。"
+    beside = [{"role": "system", "content": known.strip()}] if known else []
+    return [system, *marked[:-1], *beside, marked[-1]]
+
+
+def _marked(line: Line, zone: ZoneInfo) -> dict[str, str]:
+    if line.role == "assistant":
+        return {"role": "assistant", "content": line.text}
+    mark = moment(line.at.astimezone(zone))
+    if line.role == "task":
+        mark += "，系统按对方的设置发起，不是对方刚说的话"
+    return {"role": "user", "content": f"［{mark}］\n{line.text}"}
 
 
 def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
@@ -46,7 +56,7 @@ def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
             if before_pause > BEFORE_PAUSE:
                 break
             if len(line.text) > BEFORE_PAUSE_CHARS:
-                line = Line(line.role, line.text[:BEFORE_PAUSE_CHARS] + "……", line.at)
+                line = replace(line, text=line.text[:BEFORE_PAUSE_CHARS] + "……")
         room -= len(line.text)
         if room < 0:
             break
@@ -54,7 +64,7 @@ def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
         later = line.at
     kept.reverse()
     # Not in the middle: an answer whose question is gone says nothing.
-    while kept and kept[0].role == "assistant":
+    while kept and kept[0].role == "assistant" and not kept[0].unasked:
         kept.pop(0)
     return kept
 

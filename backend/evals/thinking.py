@@ -18,8 +18,8 @@ from uuid import uuid4
 
 from app.chat import context, prompt
 from app.chat.store import Line, Work
-from app.config import get_settings
-from app.db import now
+from app.core.clock import now
+from app.core.config import get_settings
 from app.domains.web import DESCRIPTION, Search
 from app.llm.model import HttpModel, ModelError
 
@@ -91,7 +91,7 @@ def work(said: list[str], question: str) -> Work:
         for i, text in enumerate(said)
     ]
     return Work(uuid4(), uuid4(), "小林", "Asia/Shanghai", Line("user", question, at), earlier,
-                [], [], [], at, 0)  # fmt: skip
+                [], [], [], 1, 0, [])  # fmt: skip
 
 
 async def answer(model: HttpModel, said: list[str], question: str) -> tuple[list[str], str]:
@@ -106,7 +106,7 @@ async def answer(model: HttpModel, said: list[str], question: str) -> tuple[list
     for round_ in range(4):
         for attempt in range(3):
             try:
-                got = await model.stream(messages, [tool], may_call=round_ < 3)
+                got = await model.stream(messages, [tool], may_call=round_ < 3, purpose="eval")
                 break
             except ModelError:
                 if attempt == 2:

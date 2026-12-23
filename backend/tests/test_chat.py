@@ -5,13 +5,15 @@ from uuid import uuid4
 
 import pytest
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 
-from app.chat import store
+from app.accounts import service
+from app.accounts.models import User
+from app.chat import public, store
 from app.chat.models import Message, Turn, TurnEvent
+from app.kernel.domain import Link, Result, Tool
 from app.llm.model import ModelError
-from app.tools import Link, Result, Tool
 from tests.conftest import CHINESE, FakeModel, Says, call, written
 
 pytestmark = pytest.mark.anyio
@@ -39,7 +41,7 @@ class Shelf:
         )
 
     def tool(self) -> Tool:
-        return Tool("look", "看看", Look, self.run, "查资料", lambda look: look.what)
+        return Tool("look", "看看", Look, "查资料", lambda look: look.what, run=self.run)
 
 
 async def test_an_answer_arrives_in_pieces_and_stays(serve):
@@ -337,3 +339,142 @@ async def test_what_the_user_reads_is_chinese(serve):
     async with serve(model, [Shelf().tool()]) as device:
         labels = [e["label"] for e in await device.ask("查") if e["kind"] == "status"]
         assert labels and all(CHINESE.search(label) for label in labels)
+
+
+# --- turns nobody asked for ---
+
+
+def begin_task(db, name="小林", key="task:1"):
+    with db.begin() as session:
+        user = session.scalar(select(User.id).where(User.name == name))
+        session.add(Turn(user_id=user, origin="task", key=key, instruction="写今天的早报"))
+
+
+async def test_a_task_is_done_next_to_a_question(serve, db):
+    slow = asyncio.Event()
+    model = FakeModel(Says("问题的回答。", hold=slow), Says("早报在这里。"), Says("好。"))
+    async with serve(model) as device:
+        question = await device.say("在吗")
+        await device.events(question, until=lambda e: e["kind"] == "text")
+        begin_task(db)
+        async with asyncio.timeout(8):
+            while len(chat := (await device.chat())["messages"]) < 2:
+                await asyncio.sleep(0.05)
+        assert [m["text"] for m in chat] == ["在吗", "早报在这里。"]
+        assert chat[1]["origin"] == "task"
+        # The open question is not for the task to answer, and it is no word of the user.
+        sent = model.asked[1]
+        assert "写今天的早报" in sent[-1]["content"] and "不是对方刚说的话" in sent[-1]["content"]
+        assert not any("在吗" in m["content"] for m in sent)
+        slow.set()
+        await device.events(question)
+        await device.ask("谢谢")
+        assert [m["text"] for m in (await device.chat())["messages"]] == [
+            "在吗",
+            "问题的回答。",
+            "早报在这里。",
+            "谢谢",
+            "好。",
+        ]
+        assert "早报在这里。" in [m["content"] for m in model.asked[-1]]
+
+
+def test_exchanges_are_read_once_in_the_order_they_ended(db):
+    with db.begin() as session:
+        user = service.add_user(session, "小林").id
+        first = store.say(session, user, uuid4(), "一")[1].id
+        store.say(session, user, uuid4(), "二")
+        session.add(Turn(user_id=user, origin="task", key="t", instruction="早报"))
+
+    def end(answers, text):
+        with db.begin() as session:
+            work = store.take_next(session, user, answers, 10)
+        with db.begin() as session:
+            if text:
+                store.finish(session, work, 9, text)
+            else:
+                store.fail(session, work, 9, "model", start_over=False)
+
+    def read(after):
+        with db.begin() as session:
+            found = public.exchanges(session, user, after=after, limit=10)
+            return [(e.question, e.answer) for e in found], found[-1].number if found else after
+
+    end(False, "早报")
+    seen, place = read(0)
+    assert seen == [(None, "早报")]
+    end(True, None)
+    seen, place = read(place)
+    assert seen == [("一", None)]
+    end(True, "二的回答")
+    seen, place = read(place)
+    assert seen == [("二", "二的回答")]
+    with db.begin() as session:
+        store.retry(session, user, first)
+    end(True, "一的回答")
+    assert read(place)[0] == []
+
+
+async def test_a_turn_taken_over_elsewhere_changes_nothing(serve, db):
+    hold = asyncio.Event()
+    async with serve(FakeModel(Says("旧的回答。", hold=hold))) as device:
+        question = await device.say("在吗")
+        await device.events(question, until=lambda e: e["kind"] == "text")
+        with db.begin() as session:
+            session.execute(update(Turn).values(attempts=Turn.attempts + 1))
+        hold.set()
+        await asyncio.sleep(0.3)
+        assert [m["text"] for m in (await device.chat())["messages"]] == ["在吗"]
+
+
+async def test_a_turn_that_keeps_stopping_the_server_is_given_up(serve, db):
+    async with serve(FakeModel()) as device:
+        await device.ask("在吗")
+    with db.begin() as session:
+        user = session.scalar(select(User.id))
+        turn = store.say(session, user, uuid4(), "坏的")[1]
+        turn.status, turn.attempts = "running", store.MOST_ATTEMPTS
+    async with serve(FakeModel()) as device:
+        turn = (await device.chat())["messages"][-1]["turn"]
+        assert (turn["status"], turn["error"]) == ("failed", "internal")
+
+
+async def test_a_database_away_at_the_start_is_waited_for(serve, monkeypatch):
+    put_back, times = store.put_back, []
+
+    def broken(session):
+        times.append(1)
+        if len(times) < 3:
+            raise OperationalError("put_back", {}, Exception("gone"))
+        put_back(session)
+
+    monkeypatch.setattr(store, "put_back", broken)
+    async with serve(FakeModel(Says("在。"))) as device:
+        assert (await device.ask("在吗"))[-1]["message"]["text"] == "在。"
+
+
+async def test_a_lost_lock_stops_the_server(serve, db, monkeypatch):
+    lost = asyncio.Event()
+    monkeypatch.setattr("app.chat.runner.LOOK_EVERY", 0.05)
+    monkeypatch.setattr("app.chat.runner._lock_lost", lost.set)
+    async with serve(FakeModel()) as device:
+        await device.ask("在吗")
+        with db.begin() as session:
+            session.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' "
+                    "AND pid <> pg_backend_pid() AND database = "
+                    "(SELECT oid FROM pg_database WHERE datname = current_database())"
+                )
+            )
+        async with asyncio.timeout(5):
+            await lost.wait()
+
+
+async def test_a_model_that_calls_when_it_must_answer(serve, monkeypatch):
+    monkeypatch.setattr("app.chat.engine.MAX_ROUNDS", 2)
+    look = call("look", {"what": "a"})
+    model = FakeModel(Says("", look), Says("就这些。", call("look", {"what": "b"})))
+    shelf = Shelf()
+    async with serve(model, [shelf.tool()]) as device:
+        assert (await device.ask("查"))[-1]["message"]["text"] == "就这些。"

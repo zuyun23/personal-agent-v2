@@ -12,8 +12,8 @@ from sqlalchemy import func, select
 
 from app.accounts import service
 from app.accounts.models import Device, User
-from app.config import get_settings
-from app.db import Database
+from app.core.config import get_settings
+from app.core.db import Database
 
 
 def main(argv: list[str] | None = None) -> int:

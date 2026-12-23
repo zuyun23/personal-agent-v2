@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app import cli
 from app.accounts import service
 from app.accounts.models import PairingCode
-from app.db import now
+from app.core.clock import now
 from app.main import create_app
 from tests.conftest import FakeModel
 

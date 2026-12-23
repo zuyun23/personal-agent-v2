@@ -51,12 +51,20 @@ class Row {
   }
 
   update(message) {
+    // Read again without a change: leave it, the user may have opened something in it.
+    const now = JSON.stringify(message);
+    if (now === this.shown) return;
+    this.shown = now;
     this.message = message;
     if (message.role === "assistant") {
-      this.element.replaceChildren(...trail(message), make("div", "answer", markdown(message.text)));
+      this.element.replaceChildren(
+        ...trail(message),
+        make("div", "answer", markdown(message.text)),
+        ...receipts(message),
+      );
       return;
     }
-    this.element.replaceChildren(make("p", "said", message.text));
+    this.element.replaceChildren(make("p", "said", message.text), ...receipts(message));
     this.showWork();
   }
 
@@ -95,6 +103,35 @@ function trail({ steps, seconds }) {
   const details = make("details", "trail", make("summary", "", parts.join(" · ")));
   details.append(make("ul", "steps", ...steps.map(stepLine)));
   return [details];
+}
+
+/** What was stored for the user, each with a way back. Written by the server, not the model. */
+const receipts = ({ receipts: list }) =>
+  list?.length ? [make("ul", "receipts", ...list.map(receiptLine))] : [];
+
+function receiptLine(receipt) {
+  const line = make("li", receipt.undone ? "undone" : "", make("span", "", receipt.text));
+  if (receipt.undone) line.append(make("span", "note", "已撤销"));
+  if (receipt.can_undo) {
+    const button = make("button", "quiet", "撤销");
+    button.type = "button";
+    button.setAttribute("aria-label", `撤销：${receipt.text}`);
+    button.onclick = () => undo(receipt, line, button);
+    line.append(button);
+  }
+  return line;
+}
+
+async function undo(receipt, line, button) {
+  button.disabled = true;
+  try {
+    Object.assign(receipt, await call("POST", `/changes/${receipt.id}/undo`));
+    line.replaceWith(receiptLine(receipt));
+  } catch (error) {
+    button.disabled = false;
+    line.querySelector(".problem")?.remove();
+    line.append(make("span", "problem", error instanceof Refused ? error.message : "连不上服务器"));
+  }
 }
 
 const did = (verb) => `${verb[0]}了${verb.slice(1)}`;
@@ -366,6 +403,36 @@ $("say").addEventListener("submit", (event) => {
 
 // ---- Coming in ----
 
+/** The server says when something changed, here or on another device or in the background. Not
+ * while the page is hidden: a browser allows only a few open connections to one server. */
+const news = {
+  open(tries = 0) {
+    this.close();
+    if (document.hidden || $("chat").hidden) return;
+    const source = new EventSource("/api/updates");
+    this.source = source;
+    source.onopen = () => (tries = 0);
+    source.addEventListener("changed", () => {
+      // Several at once are one look.
+      this.soon ??= setTimeout(() => {
+        this.soon = null;
+        refresh().catch(() => {});
+      }, 150);
+    });
+    source.onerror = () => {
+      source.close();
+      this.again = setTimeout(() => {
+        refresh().catch(() => {});
+        this.open(tries + 1);
+      }, wait(tries));
+    };
+  },
+  close() {
+    this.source?.close();
+    clearTimeout(this.again);
+  },
+};
+
 async function refresh() {
   const page = await call("GET", "/messages");
   // So much was said meanwhile that some of it is missing in between: start from the end again.
@@ -383,6 +450,7 @@ function clear() {
 }
 
 function askToPair() {
+  news.close();
   clear();
   $("chat").hidden = true;
   $("pair").hidden = false;
@@ -396,6 +464,7 @@ async function begin(tries = 0) {
     $("pair").hidden = true;
     $("chat").hidden = false;
     await refresh();
+    news.open();
     toEnd();
     // On a phone this would bring up the keyboard before anyone asked for it.
     if (matchMedia("(pointer: fine)").matches) text.focus();
@@ -432,6 +501,7 @@ $("sign-out").onclick = async () => {
 // Something may have been said on another device meanwhile.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !$("chat").hidden) refresh().catch(() => {});
+  news.open();
 });
 window.addEventListener("online", () => sendAll());
 

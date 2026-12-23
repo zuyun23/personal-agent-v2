@@ -4,41 +4,16 @@ Every event is stored before anyone hears of it. A device that lost its connecti
 what came after the last one it saw, and misses nothing.
 """
 
-import asyncio
 import time
-from collections import defaultdict
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
 from app.chat import store
-from app.db import Database
+from app.core.db import Database
+from app.core.hub import Hub
 
 # Text is stored in small batches rather than a row for every few letters.
 TEXT_EVERY = 0.12
-
-
-class Hub:
-    """Wakes the streams that wait for news of a turn. Holds no news itself."""
-
-    def __init__(self) -> None:
-        self._waiting: dict[UUID, set[asyncio.Event]] = defaultdict(set)
-
-    @contextmanager
-    def listen(self, turn_id: UUID) -> Iterator[asyncio.Event]:
-        news = asyncio.Event()
-        self._waiting[turn_id].add(news)
-        try:
-            yield news
-        finally:
-            self._waiting[turn_id].discard(news)
-            if not self._waiting[turn_id]:
-                del self._waiting[turn_id]
-
-    def tell(self, turn_id: UUID) -> None:
-        for news in self._waiting.get(turn_id, ()):
-            news.set()
 
 
 class Teller:

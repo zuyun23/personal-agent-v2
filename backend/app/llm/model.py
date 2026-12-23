@@ -1,12 +1,16 @@
 """One streamed call to the model, over the OpenAI chat-completions protocol."""
 
 import json
+import logging
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from uuid import uuid4
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 CLIENT_NAME = "personal-agent/0.1"
 CONNECT_SECONDS = 10
@@ -18,11 +22,12 @@ OnPiece = Callable[[str], Awaitable[None]]
 
 
 class ModelError(Exception):
-    """The call failed. `again` says whether the same call may work if repeated."""
+    """The call failed. `again` says whether the same call may work if repeated right away;
+    `its_own` that the fault is in what was asked, so that it never will."""
 
-    def __init__(self, reason: str, *, again: bool) -> None:
+    def __init__(self, reason: str, *, again: bool, its_own: bool = False) -> None:
         super().__init__(reason)
-        self.again = again
+        self.again, self.its_own = again, its_own
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,8 @@ class Model(Protocol):
         *,
         may_call: bool = True,
         on_text: OnPiece | None = None,
+        as_json: bool = False,
+        purpose: str,
     ) -> Answer: ...
 
 
@@ -102,7 +109,10 @@ class HttpModel:
         *,
         may_call: bool = True,
         on_text: OnPiece | None = None,
+        as_json: bool = False,
+        purpose: str,
     ) -> Answer:
+        """`purpose` is for the log: it has to show what the calls are spent on."""
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": list(messages),
@@ -116,18 +126,33 @@ class HttpModel:
         if tools:
             payload["tools"] = [{"type": "function", "function": tool} for tool in tools]
             payload["tool_choice"] = "auto" if may_call else "none"
-        reader = _Reader(on_text)
+        if as_json:
+            payload["response_format"] = {"type": "json_object"}
+        reader, started = _Reader(on_text), time.monotonic()
         try:
             async with self._http.stream("POST", "chat/completions", json=payload) as response:
                 if response.status_code != 200:
                     await response.aread()
                     code = response.status_code
-                    raise ModelError(f"HTTP {code}", again=code in (408, 409, 429) or code >= 500)
+                    raise ModelError(
+                        f"HTTP {code}",
+                        again=code in (408, 409, 429) or code >= 500,
+                        its_own=code in (400, 413, 422),
+                    )
                 async for line in response.aiter_lines():
                     await reader.line(line)
         except httpx.HTTPError as error:
             raise ModelError(type(error).__name__, again=True) from None
-        return reader.answer()
+        answer = reader.answer()
+        used = answer.usage
+        log.info(
+            "asked the model: %s, %.1f s, %s tokens in, %s out",
+            purpose,
+            time.monotonic() - started,
+            used.get("prompt_tokens"),
+            used.get("completion_tokens"),
+        )
+        return answer
 
 
 class _Reader:
@@ -144,7 +169,7 @@ class _Reader:
     async def line(self, line: str) -> None:
         self._size += len(line)
         if self._size > MAX_BYTES:
-            raise ModelError("answer too long", again=False)
+            raise ModelError("answer too long", again=False, its_own=True)
         if not line.startswith("data:"):
             return
         data = line[5:].strip()

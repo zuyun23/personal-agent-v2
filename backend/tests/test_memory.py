@@ -1,0 +1,518 @@
+"""Notes and people: what is kept, what a receipt takes back, and what the background reads."""
+
+import ast
+import asyncio
+from dataclasses import replace
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from app.accounts import service
+from app.accounts.models import User
+from app.chat.models import Turn
+from app.core import clock
+from app.core.dates import Yearly
+from app.core.db import lock_user
+from app.core.errors import NotDone
+from app.domains.memory import keeper, notes, people
+from app.domains.memory.domain import domain
+from app.domains.memory.models import Note, Person, Reading
+from app.domains.memory.reader import Ending, Material, Outcome
+from app.kernel import changes
+from app.kernel.changes import Change
+from app.kernel.domain import Asking
+from app.llm.model import ModelError
+from tests.conftest import FakeModel, Says, call
+
+pytestmark = pytest.mark.anyio
+TODAY = date(2026, 12, 23)
+UNDO = domain().undo
+
+
+@pytest.fixture
+def user(db):
+    with db.begin() as session:
+        return service.add_user(session, "小林").id
+
+
+def add(session, user, text, **more):
+    more.setdefault("said_at", clock.now())
+    return notes.add(session, user, None, text, **more)
+
+
+def brief(session, user, at=None):
+    return notes.brief(session, Asking(user, "Asia/Shanghai", at or clock.now()))
+
+
+def texts(session, user):
+    return [note.text for note in notes.current(session, user, clock.now().date())]
+
+
+# --- people ---
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("我妈", "老妈"),
+        ("老婆", "女朋友"),
+        ("女朋友", "我对象"),
+        ("外婆", "姥姥"),
+        ("老公", "男友"),
+    ],
+)
+def test_two_words_for_the_same_person(db, user, words):
+    with db.begin() as session:
+        first = people.someone(session, user, words[0])
+        assert people.someone(session, user, words[1]) is first
+
+
+def test_different_people_stay_different(db, user):
+    with db.begin() as session:
+        found = {
+            people.someone(session, user, name).id for name in ("妈妈", "爸爸", "小禾", "姐姐")
+        }
+        assert len(found) == 4
+        assert people.someone(session, user, "朋友") is None
+        assert people.someone(session, user, "我") is None
+
+
+def test_a_name_told_later_goes_to_the_person_known_by_a_word(db, user):
+    with db.begin() as session:
+        wife = people.someone(session, user, "女朋友")
+        same, change = people.introduce(session, user, None, "小禾", "老婆")
+        assert same is wife and same.name == "小禾" and same.relation == "老婆"
+        assert "小禾" in change.text
+        assert people.find(session, user, "我女朋友") is wife
+        assert people.find(session, user, "对象") is wife
+        # Told once more, it is no news.
+        assert people.introduce(session, user, None, "小禾", "女朋友")[1] is None
+    with db.begin() as session:
+        changes.undo(session, user, change.id, UNDO)
+        assert session.get(Person, wife.id).name == "女朋友"
+
+
+def test_a_mother_is_a_mother(db, user):
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈", None)
+        assert people.introduce(session, user, None, "我妈", "母亲")[1] is None
+
+
+def test_a_relation_that_changed(db, user):
+    with db.begin() as session:
+        person, _ = people.introduce(session, user, None, "小王", "同事")
+        change = people.introduce(session, user, None, "小王", "老板")[1]
+        assert change.text == "改了：小王，同事 → 老板" and person.relation == "老板"
+        changes.undo(session, user, change.id, UNDO)
+        assert person.relation == "同事"
+
+
+def test_other_names_are_kept_as_they_can_be_undone(db, user):
+    names = ("Amy", "amy", "长" * 60)
+    with db.begin() as session:
+        person, change = people.introduce(session, user, None, "艾米", None, names)
+        assert people.find(session, user, "AMY") is person
+        assert len(change.before["added"]) == 2
+        people.set_day(session, user, None, person, "生日", Yearly(6, 3))
+        changes.undo(session, user, change.id, UNDO)
+        assert people.find(session, user, "amy") is None
+
+
+def test_two_with_the_same_relation_are_not_guessed(db, user):
+    with db.begin() as session:
+        people.introduce(session, user, None, "大宝", "女儿")
+        people.introduce(session, user, None, "二宝", "女儿")
+        assert people.find(session, user, "闺女") is None
+
+
+def test_a_day_dropped_and_told_again_undoes_in_order(db, user):
+    with db.begin() as session:
+        mother = people.someone(session, user, "妈妈")
+
+        def tell(month, day):
+            return people.set_day(session, user, None, mother, "生日", Yearly(month, day))
+
+        first = tell(6, 3)
+        assert tell(6, 3) is None
+        dropped = people.drop_day(session, user, None, mother, "生日")
+        again = tell(6, 5)
+        assert first.subject == dropped.subject == again.subject
+    for change, left in ((dropped, None), (again, []), (dropped, [3])):
+        with db.begin() as session:
+            if left is None:
+                with pytest.raises(NotDone):
+                    changes.undo(session, user, change.id, UNDO)
+            else:
+                changes.undo(session, user, change.id, UNDO)
+                assert [d.day for _, d, _ in people.coming(session, user, TODAY)] == left
+
+
+def test_a_day_that_does_not_exist_is_refused(db, user):
+    with db.begin() as session:
+        person = people.someone(session, user, "妈妈")
+        with pytest.raises(NotDone):
+            people.set_day(session, user, None, person, "生日", Yearly(2, 30))
+        people.set_day(session, user, None, person, "生日", Yearly(2, 30, lunar=True))
+
+
+# --- notes ---
+
+
+def test_a_changed_note_undoes_back_to_the_first(db, user):
+    with db.begin() as session:
+        one = add(session, user, "每月给父母3000")
+        note = session.get(Note, one.before["id"])
+        two = add(session, user, "每月给父母2000", replaces=note)
+        assert two.text == "改了：每月给父母3000 → 每月给父母2000"
+        assert texts(session, user) == ["每月给父母2000"]
+    with db.begin() as session, pytest.raises(NotDone):
+        changes.undo(session, user, one.id, UNDO)
+    for change, left in ((two, ["每月给父母3000"]), (one, [])):
+        with db.begin() as session:
+            changes.undo(session, user, change.id, UNDO)
+            assert texts(session, user) == left
+
+
+def test_nothing_changes_without_a_receipt(db, user):
+    with db.begin() as session:
+        one = add(session, user, "晚上不喝咖啡")
+        note = session.get(Note, one.before["id"])
+        assert add(session, user, "晚上不喝咖啡。") is None
+        notes.doubt(session, user, None, note)
+        again = add(session, user, "晚上不喝咖啡", until=date(2027, 1, 31))
+        assert note.doubted_at is None and note.until == date(2027, 1, 31)
+        assert again.text == "还是这样：晚上不喝咖啡（到2027年1月31日）"
+    with db.begin() as session:
+        changes.undo(session, user, again.id, UNDO)
+        note = session.get(Note, note.id)
+        assert note.doubted_at is not None and note.until is None
+
+
+def test_the_same_again_is_kept_once_and_ends_what_it_replaces(db, user):
+    with db.begin() as session:
+        one = session.get(Note, add(session, user, "在星海上班").before["id"])
+        add(session, user, "在云帆上班")
+        ended = add(session, user, "在云帆上班", replaces=one)
+        assert ended.text == "不再记着：在星海上班"
+        assert texts(session, user) == ["在云帆上班"]
+        assert add(session, user, "每月还1.5万") and add(session, user, "每月还15万")
+
+
+def test_what_is_no_longer_shown_can_be_told_again(db, user):
+    long_ago = clock.now() - timedelta(days=200)
+    with db.begin() as session:
+        add(session, user, "学手语", said_at=long_ago, until=(long_ago + timedelta(days=9)).date())
+        assert texts(session, user) == []
+        assert add(session, user, "学手语").text == "记下：学手语"
+
+
+def test_a_plan_past_its_day_is_asked_about_and_then_goes(db, user):
+    said = clock.now()
+    with db.begin() as session:
+        add(session, user, "去复查膝盖", until=(said + timedelta(days=10)).date(), said_at=said)
+        assert "已经过了" not in brief(session, user)
+        assert "后来怎样不知道" in brief(session, user, said + timedelta(days=12))
+        assert "复查" not in brief(session, user, said + timedelta(days=60))
+
+
+def test_the_brief_holds_people_days_and_notes(db, user):
+    with db.begin() as session:
+        person, _ = people.introduce(session, user, None, "小禾", "老婆", ("禾禾",))
+        people.set_day(session, user, None, person, "生日", Yearly(8, 15, lunar=True))
+        add(session, user, "对海鲜过敏", about="老婆")
+        add(session, user, "在找工作")
+        text = brief(session, user)
+    assert "- 小禾（老婆，也叫禾禾）：生日农历八月十五（下次2027年9月15日，" in text
+    assert text.index("对海鲜过敏") < text.index("关于对方：") < text.index("在找工作")
+
+
+def test_one_user_cannot_touch_the_notes_of_another(db, user):
+    with db.begin() as session:
+        other = service.add_user(session, "小周").id
+        change = add(session, user, "在找工作")
+        assert changes.undo(session, other, change.id, UNDO) is None
+        with pytest.raises(NotDone):
+            notes.by_ref(session, other, f"n{change.before['id']}")
+
+
+# --- in the chat ---
+
+
+def receipts(message):
+    return [(r["text"], r["undone"], r["can_undo"]) for r in message["receipts"]]
+
+
+async def test_what_the_user_asks_to_remember_shows_a_receipt(serve, db):
+    fact = {"add": [{"text": "不吃香菜"}]}
+    model = FakeModel(Says("", call("update_notes", fact)), Says("好。"), Says("嗯。"))
+    async with serve(model, [domain()]) as device:
+        done = (await device.ask("记住我不吃香菜"))[-1]["message"]
+        assert receipts(done) == [("记下：不吃香菜", False, True)]
+        assert done["steps"][0]["verb"] == "改记忆"
+        await device.ask("晚饭吃什么")
+        assert "不吃香菜" in model.asked[-1][-2]["content"]
+        response = await device.http.post(f"/api/changes/{done['receipts'][0]['id']}/undo")
+        assert response.status_code == 200 and response.json()["undone"]
+        shown = (await device.chat())["messages"][1]
+        assert receipts(shown) == [("记下：不吃香菜", True, False)]
+        assert (await device.http.post("/api/changes/999999/undo")).status_code == 404
+    with db.begin() as session:
+        assert not texts(session, session.scalar(select(User.id)))
+
+
+async def test_a_refused_change_leaves_nothing_behind(serve, db):
+    wrong = {"add": [{"text": "不吃香菜"}], "end": ["n999"]}
+    model = FakeModel(Says("", call("update_notes", wrong)), Says("没有做成。"))
+    async with serve(model, [domain()]) as device:
+        done = (await device.ask("记住我不吃香菜，忘掉那条"))[-1]["message"]
+        assert done["receipts"] == [] and not done["steps"][0]["ok"]
+    with db.begin() as session:
+        assert session.scalar(select(Note.id)) is None
+
+
+async def test_a_refusal_after_something_was_stored_does_not_do_it_again(serve, db):
+    fact = {"add": [{"text": "不吃香菜"}]}
+    refused = ModelError("HTTP 400", again=False)
+    model = FakeModel(Says("", call("update_notes", fact)), refused, Says("记好了。"))
+    async with serve(model, [domain()]) as device:
+        asked = await device.say("记住我不吃香菜")
+        assert (await device.events(asked))[-1]["kind"] == "failed"
+        shown = (await device.chat())["messages"][0]
+        assert receipts(shown) == [("记下：不吃香菜", False, True)]
+        await device.http.post(f"/api/turns/{asked['turn']['id']}/retry")
+        done = (await device.events(asked, after=2))[-1]
+        assert done["kind"] == "done" and done["message"]["text"] == "记好了。"
+        # The second time it was told what is done, and could do nothing more.
+        assert "记下：不吃香菜" in model.asked[-1][-2]["content"] and not model.may_call[-1]
+    with db.begin() as session:
+        assert len(session.scalars(select(Note)).all()) == 1
+
+
+async def test_notes_from_reading_a_turn_are_not_what_it_did(serve, db):
+    refused = ModelError("HTTP 400", again=False)
+    model = FakeModel(refused, Says("可以。"))
+    async with serve(model, [domain()]) as device:
+        asked = await device.say("我不吃香菜，晚饭吃什么")
+        await device.events(asked)
+        with db.begin() as session:
+            user, turn = session.execute(select(Turn.user_id, Turn.id)).one()
+            lock_user(session, user)
+            notes.add(session, user, turn, "不吃香菜", said_at=clock.now())
+        await device.http.post(f"/api/turns/{asked['turn']['id']}/retry")
+        assert (await device.events(asked, after=2))[-1]["message"]["text"] == "可以。"
+        assert model.may_call[-1]
+
+
+# --- in the background ---
+
+NOTHING = {"end": [], "add": [], "people": []}
+
+
+def fine(*uses):
+    """The second look agrees with everything."""
+    details = [{"text": "x", "from": "user", "ref": "u1"}]
+    return {
+        "notes": [
+            {"id": n, "details": details, "fits": True, "use": use}
+            for n, use in enumerate(uses or ["lasting"] * 9, 1)
+        ]
+    }
+
+
+@pytest.fixture
+def quickly(monkeypatch):
+    monkeypatch.setattr(keeper, "QUIET", timedelta(0))
+    chores = keeper.chores
+
+    def often(kit):
+        return [replace(chore, every=0.05) for chore in chores(kit)]
+
+    return replace(domain(), chores=often)
+
+
+async def until(true, seconds=5):
+    async with asyncio.timeout(seconds):
+        while not (found := true()):
+            await asyncio.sleep(0.03)
+    return found
+
+
+def reading(db):
+    with db.begin() as session:
+        row = session.scalar(select(Reading))
+        return (row.exchange, row.failures) if row else None
+
+
+async def test_the_chat_is_read_afterwards(serve, db, quickly):
+    model = FakeModel(Says("恭喜！"), Says("好。"))
+    model.finds["read notes"] = [
+        {
+            "end": [],
+            "add": [
+                {"text": "在星海上班", "ref": "u1", "quote": "我入职星海了"},
+                {"text": "月薪两万", "ref": "u1", "quote": "月薪两万"},  # never said
+            ],
+            "people": [
+                {
+                    "name": "小禾",
+                    "relation": "老婆",
+                    "days": [{"what": "生日", "month": 1, "day": 1}],
+                    "ref": "u1",
+                    "quote": "我老婆小禾1月1日生日",
+                }
+            ],
+        },
+        NOTHING,
+    ]
+    model.finds["check new notes"] = [fine()]
+    async with serve(model, [quickly]) as device:
+        await device.ask("我入职星海了，我老婆小禾1月1日生日")
+        await until(lambda: reading(db))
+        message = (await device.chat())["messages"][1]
+        assert [text for text, *_ in receipts(message)] == [
+            "记下：小禾是老婆",
+            "记下：小禾的生日是1月1日",
+            "记下：在星海上班",
+        ]
+        await device.ask("好的")
+        await until(lambda: len([p for p, _ in model.judged if p == "read notes"]) == 2)
+        second = [material for purpose, material in model.judged if purpose == "read notes"][1]
+        assert [p["text"] for p in second["passages"]] == ["好的", "好。"]
+        assert [p["text"] for p in second["before"]][0].startswith("我入职星海了")
+        assert [n["text"] for n in second["notes"]] == ["在星海上班"]
+        assert second["people"] == ["小禾（老婆）生日1月1日"]
+
+
+async def test_what_no_longer_holds_is_put_aside(serve, db, quickly):
+    model = FakeModel(Says("恭喜！"))
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            old = [
+                add(session, user, t).before["id"] for t in ("在找工作", "每月存3000", "会弹吉他")
+            ]
+        model.finds["read notes"] = [
+            {
+                "end": [
+                    {"note": f"n{old[0]}", "state": "ended", "ref": "u1", "quote": "签了offer"},
+                    {"note": f"n{old[1]}", "state": "doubtful", "ref": "u1", "quote": "签了offer"},
+                    {"note": f"n{old[2]}", "state": "ended", "ref": "u1", "quote": "签了offer"},
+                ]
+            },
+            NOTHING,
+        ]
+        shows = [{"id": 1, "shows": True}, {"id": 2, "shows": True}, {"id": 3, "shows": False}]
+        model.finds["check ended notes"] = [{"claims": shows}]
+        await device.ask("我签了 offer 了")
+        await until(lambda: reading(db))
+        message = (await device.chat())["messages"][1]
+        assert [text for text, *_ in receipts(message)] == [
+            "不再记着：在找工作",
+            "可能已经变了：每月存3000",
+        ]
+        with db.begin() as session:
+            assert texts(session, user) == ["每月存3000", "会弹吉他"]
+
+
+async def test_a_note_changed_meanwhile_is_left_alone(db, user):
+    with db.begin() as session:
+        lock_user(session, user)
+        change = add(session, user, "每月存3000")
+        ref = f"n{change.before['id']}"
+    unread = keeper._Unread(user, Material(TODAY, ()), (0, 0), (5, 0), {}, {ref: "每月存2000"})
+    with db.begin() as session:
+        keeper.write(session, unread, Outcome(end=(Ending(note=ref, state="ended"),)))
+        assert texts(session, user) == ["每月存3000"]
+    with db.begin() as session:  # And read once only.
+        keeper.write(session, unread, Outcome(end=(Ending(note=ref, state="ended"),)))
+        assert session.get(Reading, user).exchange == 5
+
+
+async def test_what_was_done_in_the_app_is_read_too(serve, db, quickly):
+    model = FakeModel()
+    model.finds["read notes"] = [NOTHING]
+    async with serve(model, [quickly]):
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            made = changes.record(
+                session, user, None, "other.thing", "thing:1", "取消了提醒：体检", {}
+            )
+        await until(lambda: model.judged)
+        assert model.judged[0][1]["done"] == ["取消了提醒：体检"]
+        with db.begin() as session:
+            changes.undo(session, user, made.id, {"other.thing": lambda s, c: None})
+        await until(lambda: len(model.judged) == 2)
+        assert model.judged[1][1]["done"] == ["撤销了：取消了提醒：体检"]
+        await asyncio.sleep(0.3)
+        assert len(model.judged) == 2
+
+
+async def test_what_was_undone_is_not_done_again(serve, db, monkeypatch, quickly):
+    monkeypatch.setattr(keeper, "QUIET", timedelta(seconds=30))
+    fact = {"add": [{"text": "不吃香菜"}]}
+    model = FakeModel(Says("", call("update_notes", fact)), Says("好。"))
+    again = {"text": "不吃香菜", "ref": "u1", "quote": "我不吃香菜"}
+    model.finds["read notes"] = [{"add": [again]}]
+    model.finds["check new notes"] = [fine()]
+    async with serve(model, [quickly]) as device:
+        done = (await device.ask("记住我不吃香菜"))[-1]["message"]
+        await device.http.post(f"/api/changes/{done['receipts'][0]['id']}/undo")
+        monkeypatch.setattr(keeper, "QUIET", timedelta(0))
+        await until(lambda: reading(db))
+        assert model.judged[0][1]["taken_back"] == ["记下：不吃香菜"]
+    with db.begin() as session:
+        assert texts(session, session.scalar(select(User.id))) == []
+
+
+async def test_a_model_that_is_away_loses_nothing(serve, db, quickly, monkeypatch):
+    monkeypatch.setattr("app.kernel.loop.FIRST_REST", 0.004)
+    model = FakeModel(Says("好。"))
+    away = [ModelError("HTTP 402", again=False), ModelError("HTTP 503", again=True)] * 4
+    model.finds["read notes"] = [*away, NOTHING]
+    async with serve(model, [quickly]) as device:
+        await device.ask("一")
+        assert await until(lambda: reading(db)) and reading(db)[1] == 0
+        assert len(model.finds["read notes"]) == 1
+
+
+async def test_a_piece_that_cannot_be_read_is_passed_over(serve, db, quickly, monkeypatch):
+    monkeypatch.setattr("app.kernel.loop.FIRST_REST", 0.004)
+    model = FakeModel(Says("好。"), Says("嗯。"))
+    model.finds["read notes"] = [
+        *[ModelError("HTTP 400", again=False, its_own=True)] * keeper.TRIES,
+        NOTHING,
+    ]
+    async with serve(model, [quickly]) as device:
+        await device.ask("一")
+        first = await until(lambda: (r := reading(db)) and r[0] and r)
+        assert first[1] == 0
+        await device.ask("二")
+        await until(lambda: reading(db)[0] > first[0])
+
+
+async def test_nothing_is_read_while_the_chat_goes_on(db, user):
+    with db.begin() as session:
+        session.add(Turn(user_id=user, key="x", status="done", closed_seq=1))
+    with db.begin() as session:
+        assert keeper.due(session, clock.now()) == []
+        assert keeper.due(session, clock.now() + keeper.QUIET + timedelta(seconds=1)) == [user]
+
+
+def test_all_receipts_can_be_undone(db):
+    """Every kind this domain writes has a way back."""
+    folder = Path(notes.__file__).parent
+    written = {
+        node.value
+        for path in folder.glob("*.py")
+        if path.name != "domain.py"
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith("memory.")
+    }
+    assert written == set(UNDO)
+    assert Change.__table__.c.kind.type.length >= max(map(len, written))

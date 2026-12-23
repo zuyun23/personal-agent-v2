@@ -1,0 +1,297 @@
+"""The people in the user's life, and finding the one the user means.
+
+One person goes by several words: 我妈, 老妈 and 妈妈; 老婆, 女朋友 and a name. Which one the
+user picks says nothing new, so all of them lead to the same person.
+"""
+
+from collections.abc import Collection
+from dataclasses import asdict, replace
+from datetime import date, datetime
+from uuid import UUID
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from app.core.clock import now
+from app.core.dates import Yearly
+from app.core.errors import NotDone
+from app.domains.memory.models import NAME, WHAT, Note, OtherName, Person, PersonDay
+from app.kernel.changes import Change, record
+
+# Words for the same close relative. Only words that can mean one person.
+KIN = (
+    ("妈妈", "妈", "老妈", "母亲", "妈咪"),
+    ("爸爸", "爸", "老爸", "父亲"),
+    ("老婆", "媳妇", "妻子", "太太"),
+    ("老公", "丈夫"),
+    ("外婆", "姥姥"),
+    ("外公", "姥爷"),
+    ("奶奶", "祖母"),
+    ("爷爷", "祖父"),
+    ("哥哥", "哥"),
+    ("姐姐", "姐"),
+    ("弟弟", "弟"),
+    ("妹妹", "妹"),
+    ("女儿", "闺女"),
+)
+HER = ("老婆", "媳妇", "妻子", "太太", "女朋友", "女友", "未婚妻")
+HIM = ("老公", "丈夫", "男朋友", "男友", "未婚夫")
+EITHER = ("对象", "爱人", "另一半", "伴侣")
+SAME: dict[str, tuple[str, ...]] = {word: group for group in KIN for word in group}
+for _word in HER + HIM + EITHER:
+    _also = HER + EITHER if _word in HER else HIM + EITHER if _word in HIM else HER + HIM + EITHER
+    SAME[_word] = tuple(dict.fromkeys((_word, *SAME.get(_word, ()), *_also)))
+# These name nobody in particular, or more than one.
+NOBODY = {
+    *("我", "自己", "本人", "用户", "他", "她", "它", "他们", "我们", "家人", "家里人", "爸妈"),
+    *("父母", "孩子们", "朋友", "同事", "同学", "老板", "领导", "医生", "老师", "邻居", "房东"),
+    *("客户", "亲戚", "别人", "大家", "助手"),
+}
+
+
+def tidy(name: str | None) -> str:
+    """The name without a leading 我 or 我的 and without a remark in brackets."""
+    name = " ".join((name or "").split())
+    for bracket in "（(":
+        name = name.split(bracket)[0].strip()
+    for lead in ("我的", "我家", "我"):
+        if name.startswith(lead) and len(name) > len(lead):
+            return name[len(lead) :].strip()
+    return name
+
+
+def find(session: Session, user_id: UUID, name: str) -> Person | None:
+    """By name or another name; then by another word for the same relative; then as the only
+    one with that relation."""
+    said = tidy(name)
+    if not said:
+        return None
+    words = SAME.get(said, (said,))
+    person = _named(session, user_id, (said,)) or _named(session, user_id, words)
+    if person is None and said in SAME:
+        related = session.scalars(
+            select(Person).where(Person.user_id == user_id, Person.relation.in_(words)).limit(2)
+        ).all()
+        person = related[0] if len(related) == 1 else None
+    return person
+
+
+def _named(session: Session, user_id: UUID, names: tuple[str, ...]) -> Person | None:
+    lowered = [name.lower() for name in names]
+    return session.scalar(
+        select(Person).where(Person.user_id == user_id, func.lower(Person.name).in_(lowered))
+    ) or session.scalar(
+        select(Person)
+        .join(OtherName, OtherName.person_id == Person.id)
+        .where(OtherName.user_id == user_id, func.lower(OtherName.name).in_(lowered))
+    )
+
+
+def someone(session: Session, user_id: UUID, name: str | None) -> Person | None:
+    """The person with this name, kept from now on if new. None when it names nobody."""
+    person = find(session, user_id, name or "")
+    said = tidy(name)
+    if person is not None or not said or said in NOBODY or len(said) > NAME:
+        return person
+    person = Person(user_id=user_id, name=said)
+    session.add(person)
+    session.flush()
+    return person
+
+
+def introduce(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    name: str,
+    relation: str | None = None,
+    other_names: tuple[str, ...] = (),
+) -> tuple[Person, Change | None]:
+    """What the user said about who someone is. A wife kept as 老婆 gets her name this way."""
+    relation = tidy(relation)[:NAME] or None
+    said = tidy(name)
+    if not said or said in NOBODY or len(said) > NAME:
+        raise NotDone(f"“{name}”不是一个具体的人")
+    person = find(session, user_id, said)
+    renamed = None
+    if person is None and relation:
+        kept = find(session, user_id, relation)
+        if kept is not None and kept.name in SAME:
+            person, renamed = kept, kept.name
+    new = person is None
+    if person is None:
+        person = Person(user_id=user_id, name=said)
+        session.add(person)
+        session.flush()
+    before = {"id": str(person.id), "name": person.name, "relation": person.relation, "new": new}
+    if renamed:
+        person.name = said
+        session.flush()
+    # 女朋友 for someone known as 老婆 is another word, not news; 老板 for a 同事 is.
+    # And that 妈妈 is the 母亲 says nothing.
+    if relation and relation not in (*_words(person.relation), *_words(person.name)):
+        person.relation = relation
+    others = {(short := tidy(name)[:NAME]).lower(): short for name in (*other_names, renamed)}
+    added = [
+        other
+        for other in others.values()
+        if other and other != person.relation and _named(session, user_id, (other,)) is None
+    ]
+    session.add_all(OtherName(user_id=user_id, person_id=person.id, name=o) for o in added)
+    session.flush()
+    before["added"] = added
+    if not (new or renamed or added or person.relation != before["relation"]):
+        return person, None
+    was = before["relation"]
+    also = f"，也叫{'、'.join(added)}" if added and not renamed else ""
+    text = f"{person.name}是{person.relation}{also}" if person.relation else f"{person.name}{also}"
+    if was and was != person.relation:
+        text = f"改了：{person.name}，{was} → {person.relation}{also}"
+    else:
+        text = f"记下：{text}"
+    return person, record(
+        session, user_id, turn_id, "memory.person", f"person:{person.id}", text, before
+    )
+
+
+def _words(relation: str | None) -> tuple[str | None, ...]:
+    return SAME.get(relation or "", (relation,))
+
+
+def undo_person(session: Session, change: Change) -> None:
+    before = change.before
+    person = session.get(Person, UUID(before["id"]))
+    if person is None:
+        raise NotDone("这个人已经不在了")
+    session.execute(
+        delete(OtherName).where(
+            OtherName.person_id == person.id, OtherName.name.in_(before["added"])
+        )
+    )
+    person.name, person.relation = before["name"], before["relation"]
+    session.flush()
+    # Someone nothing else is known about goes; otherwise only what this added is taken back.
+    kept = select(Note.id).where(Note.person_id == person.id).exists()
+    dated = select(PersonDay.id).where(PersonDay.person_id == person.id).exists()
+    if before["new"] and not session.scalar(select(kept | dated)):
+        session.delete(person)
+
+
+def set_day(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    person: Person,
+    what: str,
+    day: Yearly,
+) -> Change | None:
+    """Keep a yearly day of someone. None when it is kept already."""
+    what = "".join((what or "").split())[:WHAT] or "生日"
+    if what.startswith(person.name) and len(what) > len(person.name):
+        what = what[len(person.name) :].removeprefix("的")
+    if not day.exists:
+        raise NotDone(f"没有{day.month}月{day.day}日这一天")
+    if day.year is not None and not 1900 <= day.year <= now().year:
+        day = replace(day, year=None)
+    row = session.scalar(
+        select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
+    )
+    old, ended_at = (row.yearly, row.ended_at) if row else (None, None)
+    told = row is not None and ended_at is None
+    if told and day in (old, replace(old, year=None)):
+        return None
+    if row is None:
+        row = PersonDay(user_id=user_id, person_id=person.id, what=what)
+        session.add(row)
+    row.yearly, row.ended_at = day, None
+    session.flush()
+    whose = f"{person.name}的{what}"
+    return record(
+        session,
+        user_id,
+        turn_id,
+        "memory.day",
+        f"day:{row.id}",
+        f"改了：{whose}，{old} → {day}" if told else f"记下：{whose}是{day}",
+        {
+            "id": str(row.id),
+            "old": asdict(old) if old else None,
+            "ended_at": ended_at.isoformat() if ended_at else None,
+        },
+    )
+
+
+def drop_day(
+    session: Session, user_id: UUID, turn_id: UUID | None, person: Person, what: str
+) -> Change:
+    row = session.scalar(
+        select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
+    )
+    if row is None or row.ended_at is not None:
+        raise NotDone(f"没有记过{person.name}的{what}")
+    row.ended_at = now()
+    return record(
+        session,
+        user_id,
+        turn_id,
+        "memory.day_dropped",
+        f"day:{row.id}",
+        f"删了：{person.name}的{what}（{row.yearly}）",
+        {"id": str(row.id)},
+    )
+
+
+def undo_day(session: Session, change: Change) -> None:
+    row, before = _day(session, change), change.before
+    if before["old"] is None:
+        row.ended_at = now()
+        return
+    row.yearly = Yearly(**before["old"])
+    row.ended_at = datetime.fromisoformat(before["ended_at"]) if before["ended_at"] else None
+
+
+def undo_drop_day(session: Session, change: Change) -> None:
+    _day(session, change).ended_at = None
+
+
+def _day(session: Session, change: Change) -> PersonDay:
+    row = session.get(PersonDay, UUID(change.before["id"]))
+    if row is None:
+        raise NotDone("这个日子已经不在了")
+    return row
+
+
+def called(session: Session, person: Person) -> str:
+    """小雨（老婆，也叫雨雨）."""
+    others = session.scalars(select(OtherName.name).where(OtherName.person_id == person.id)).all()
+    more = [person.relation] if person.relation else []
+    if others:
+        more.append("也叫" + "、".join(others))
+    return f"{person.name}（{'，'.join(more)}）" if more else person.name
+
+
+def coming(session: Session, user_id: UUID, today: date) -> list[tuple[date, PersonDay, Person]]:
+    """Everyone's yearly days, each with its next date, soonest first."""
+    rows = session.execute(
+        select(PersonDay, Person)
+        .join(Person, Person.id == PersonDay.person_id)
+        .where(PersonDay.user_id == user_id, PersonDay.ended_at.is_(None))
+    )
+    found = [(day.yearly.on_or_after(today), day, person) for day, person in rows]
+    return sorted(found, key=lambda item: (item[0], item[2].name))
+
+
+def known(session: Session, user_id: UUID, today: date, noted: Collection[UUID]) -> list[str]:
+    """小禾（老婆，也叫媳妇）生日1月1日. Only people something is known about; `noted` are those
+    with notes."""
+    dated: dict[UUID, list[str]] = {}
+    for _, day, person in coming(session, user_id, today):
+        dated.setdefault(person.id, []).append(f"{day.what}{day.yearly}")
+    everyone = session.scalars(
+        select(Person).where(Person.user_id == user_id).order_by(Person.created_at)
+    )
+    return [
+        called(session, person) + "，".join(dated.get(person.id, []))
+        for person in everyone
+        if person.relation or person.id in dated or person.id in noted
+    ]

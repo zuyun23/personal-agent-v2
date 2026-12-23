@@ -4,10 +4,10 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.config import Settings
-from app.db import now
+from app.core.clock import now
+from app.core.config import Settings
 from app.domains import web
-from app.tools import Asking
+from app.kernel.domain import Asking
 
 pytestmark = pytest.mark.anyio
 ASKING = Asking(None, "Asia/Shanghai", now())

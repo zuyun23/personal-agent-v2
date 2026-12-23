@@ -4,7 +4,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db import Base, now
+from app.core.clock import now
+from app.core.db import Base
 
 
 class User(Base):

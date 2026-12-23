@@ -6,8 +6,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from app.config import Settings
-from app.tools import Asking, Link, Result, Tool
+from app.core.config import Settings
+from app.kernel.domain import Asking, Domain, Link, Result, Tool
 
 PAGES = 6
 TITLE, TEXT = 100, 320
@@ -62,7 +62,11 @@ def tools(settings: Settings, transport: httpx.AsyncBaseTransport | None = None)
             links=tuple(Link(page["title"], page["url"]) for page in pages),
         )
 
-    return [Tool("search_web", DESCRIPTION, Search, run, "搜网页", lambda search: search.query)]
+    return [Tool("search_web", DESCRIPTION, Search, "搜网页", lambda search: search.query, run=run)]
+
+
+def domain(settings: Settings) -> Domain:
+    return Domain("web", tools(settings))
 
 
 def _page(item: dict) -> dict[str, str] | None:

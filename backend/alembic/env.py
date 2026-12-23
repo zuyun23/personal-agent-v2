@@ -1,10 +1,9 @@
 from sqlalchemy import create_engine
 
 from alembic import context
-from app.accounts import models as accounts  # noqa: F401
-from app.chat import models as chat  # noqa: F401
-from app.config import get_settings
-from app.db import Base
+from app import main  # noqa: F401  # Knows every module that has tables.
+from app.core.config import get_settings
+from app.core.db import Base
 
 
 def run() -> None:

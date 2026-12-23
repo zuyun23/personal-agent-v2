@@ -40,8 +40,8 @@ PROMPT = """\
 NOTHING = "- 现在只能对话，还不能上网，也不能设提醒、记账。"
 
 
-def system_prompt(name: str, abilities: Sequence[str]) -> str:
+def system_prompt(name: str, abilities: Sequence[str], guides: Sequence[str] = ()) -> str:
     listed = (
         f"- 可以用工具：{'、'.join(abilities)}。需要时直接用，不用先问。" if abilities else NOTHING
     )
-    return PROMPT.format(name=name, abilities=listed)
+    return "\n".join([PROMPT.format(name=name, abilities=listed), *guides])

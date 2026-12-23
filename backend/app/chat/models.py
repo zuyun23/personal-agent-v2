@@ -6,17 +6,20 @@ from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Sequence,
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db import Base, now
+from app.core.clock import now
+from app.core.db import Base
 
 # Drawn before the row is written, so that a question can use its number for both columns.
-MESSAGE_SEQ = Sequence("message_seq", metadata=Base.metadata)
+# Starts high: the numbers below are for older messages brought in from elsewhere.
+MESSAGE_SEQ = Sequence("message_seq", start=10_000_000, metadata=Base.metadata)
 
 
 class Message(Base):
     """One message of the user's single, continuous chat.
 
     An answer sits right after its question even when other questions came in between, so the
-    order is by `place`, the `seq` of the question (its own for a question), then by `seq`.
+    order is by `place`, the `seq` of the question (its own for a question, and for what the
+    assistant says unasked), then by `seq`.
     """
 
     __tablename__ = "messages"
@@ -38,7 +41,9 @@ class Message(Base):
 
 
 class Turn(Base):
-    """The work of answering one message.
+    """The work of answering one message, or of doing one thing nobody asked for just now, such
+    as a scheduled task. That one has an `instruction` instead of a question, and a `key`, so
+    that the same occasion makes only one.
 
     `transcript` holds the model's tool calls and their results so far, so that a turn cut
     off by a restart goes on from there instead of doing everything again.
@@ -53,17 +58,29 @@ class Turn(Base):
             "created_at",
             postgresql_where="status IN ('queued', 'running')",
         ),
+        CheckConstraint("question_id IS NOT NULL OR key IS NOT NULL", name="reason"),
+        Index("uq_turns_user_id_key", "user_id", "key", unique=True),
+        Index("ix_turns_user_id_closed_seq", "user_id", "closed_seq"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    question_id: Mapped[UUID] = mapped_column(
+    question_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="CASCADE"), unique=True
     )
     answer_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("messages.id", ondelete="CASCADE"), unique=True
     )
+    # Who began it: "user", or what the assistant did it for, such as "task".
+    origin: Mapped[str] = mapped_column(String(20), default="user")
+    key: Mapped[str | None] = mapped_column(String(120))
+    instruction: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(10), default="queued")
+    # Counts the times it was taken up. Whoever took it up last may write to it, nobody else.
+    attempts: Mapped[int] = mapped_column(default=0)
+    # Drawn when it first ended, well or badly, and kept: read in this order, no turn is
+    # missed and none comes twice.
+    closed_seq: Mapped[int | None] = mapped_column(BigInteger)
     transcript: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     usage: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)

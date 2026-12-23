@@ -10,7 +10,7 @@ down_revision = None
 
 
 def upgrade() -> None:
-    op.execute(sa.schema.CreateSequence(sa.Sequence("message_seq")))
+    op.execute(sa.schema.CreateSequence(sa.Sequence("message_seq", start=10_000_000)))
     op.create_table(
         "users",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -75,8 +75,13 @@ def upgrade() -> None:
         "turns",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("user_id", sa.Uuid(), nullable=False),
-        sa.Column("question_id", sa.Uuid(), nullable=False),
+        sa.Column("question_id", sa.Uuid(), nullable=True),
         sa.Column("answer_id", sa.Uuid(), nullable=True),
+        sa.Column("origin", sa.String(length=20), nullable=False),
+        sa.Column("key", sa.String(length=120), nullable=True),
+        sa.Column("instruction", sa.Text(), nullable=True),
+        sa.Column("attempts", sa.Integer(), nullable=False),
+        sa.Column("closed_seq", sa.BigInteger(), nullable=True),
         sa.Column("status", sa.String(length=10), nullable=False),
         sa.Column("transcript", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column("steps", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
@@ -88,6 +93,9 @@ def upgrade() -> None:
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(
             "status IN ('queued', 'running', 'done', 'failed')", name=op.f("ck_turns_status")
+        ),
+        sa.CheckConstraint(
+            "question_id IS NOT NULL OR key IS NOT NULL", name=op.f("ck_turns_reason")
         ),
         sa.ForeignKeyConstraint(
             ["answer_id"], ["messages.id"], name=op.f("fk_turns_answer_id"), ondelete="CASCADE"
@@ -109,6 +117,8 @@ def upgrade() -> None:
         unique=False,
         postgresql_where="status IN ('queued', 'running')",
     )
+    op.create_index("uq_turns_user_id_key", "turns", ["user_id", "key"], unique=True)
+    op.create_index("ix_turns_user_id_closed_seq", "turns", ["user_id", "closed_seq"])
     op.create_table(
         "turn_events",
         sa.Column("turn_id", sa.Uuid(), nullable=False),
@@ -125,6 +135,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("turn_events")
+    op.drop_index("ix_turns_user_id_closed_seq", table_name="turns")
+    op.drop_index("uq_turns_user_id_key", table_name="turns")
     op.drop_index(
         "ix_turns_open", table_name="turns", postgresql_where="status IN ('queued', 'running')"
     )

@@ -22,8 +22,9 @@ def test_the_model_knows_when_each_message_was_sent():
         transcript=[],
         steps=[],
         usage=[],
-        started_at=NOW,
+        attempt=1,
         last_event=0,
+        already_done=[],
     )
     system, *rest = context.messages(work, ["搜网页"])
     assert "小林" in system["content"] and "搜网页" in system["content"]

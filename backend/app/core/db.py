@@ -3,9 +3,10 @@
 import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import DateTime, Engine, MetaData, create_engine
+from sqlalchemy import DateTime, Engine, MetaData, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -22,13 +23,19 @@ class Base(DeclarativeBase):
     type_annotation_map = {datetime: DateTime(timezone=True)}
 
 
-def now() -> datetime:
-    return datetime.now(UTC)
-
-
 class Database:
     def __init__(self, url: str) -> None:
-        self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=10)
+        self.engine: Engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=10,
+            max_overflow=10,
+            # Nothing here takes long. What does is stuck, and must not hold up the rest.
+            connect_args={
+                "connect_timeout": 10,
+                "options": "-c statement_timeout=60000 -c lock_timeout=30000",
+            },
+        )
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager
@@ -54,3 +61,15 @@ class Database:
 
     def close(self) -> None:
         self.engine.dispose()
+
+
+def lock_user(session: Session, user_id: UUID) -> None:
+    """One at a time for what is written for a user, to the end of the transaction. So numbers
+    drawn from a sequence are committed in their order, and whoever reads on from the last
+    number seen misses none.
+
+    It has to be the first thing a transaction does: taken after a row, two could wait for
+    each other. Nobody may ask the model while holding it."""
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:id, 0))"), {"id": str(user_id)}
+    )

@@ -1,0 +1,134 @@
+"""The borders in docs/architecture.zh-CN.md, checked on every import there is."""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from app import main  # noqa: F401  # Every table is known after this.
+from app.core.db import Base
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = sorted((ROOT / "app").rglob("*.py"))
+
+# From the bottom up. A module may import from layers below its own, and from its own unit.
+LAYERS = [
+    ("app.core",),
+    ("app.accounts", "app.llm"),
+    ("app.kernel",),
+    ("app.chat",),
+    ("app.domains",),
+    ("app.areas", "app.cli", "app.main"),
+]
+# Inside kernel, in this order. (api is what the pages of all layers share.)
+KERNEL = [("changes", "notices"), ("domain",), ("loop", "api")]
+
+
+def name_of(path: Path) -> str:
+    parts = path.relative_to(ROOT).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+MODULES = {name_of(path): path for path in FILES}
+
+
+def imports(module: str) -> set[str]:
+    """All of them: those in functions and those for type checking count like any other."""
+    found = set()
+    for node in ast.walk(ast.parse(MODULES[module].read_text())):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"{module}: imports by full name only"
+            for alias in node.names:
+                whole = f"{node.module}.{alias.name}"
+                found.add(whole if whole in MODULES else node.module)
+    return {name for name in found if name.split(".")[0] == "app"}
+
+
+def layer(module: str) -> int:
+    for number, prefixes in enumerate(LAYERS):
+        if any(module == p or module.startswith(p + ".") for p in prefixes):
+            return number
+    raise AssertionError(f"{module} is in no layer")
+
+
+def unit(module: str) -> str:
+    """What belongs together: a package, or one domain."""
+    parts = module.split(".")
+    return ".".join(parts[:3] if parts[1] == "domains" else parts[:2])
+
+
+INSIDE = [m for m in MODULES if m not in ("app", "app.domains")]
+
+
+@pytest.mark.parametrize("module", INSIDE)
+def test_imports_go_down(module):
+    for other in imports(module):
+        if unit(other) == unit(module):
+            continue
+        assert layer(other) < layer(module) or layer(module) == len(LAYERS) - 1, (
+            f"{module} must not import {other}"
+        )
+
+
+def test_domains_use_only_the_public_side_of_the_chat():
+    for module in INSIDE:
+        if module.startswith("app.domains."):
+            chat = {m for m in imports(module) if m.startswith("app.chat")}
+            assert chat <= {"app.chat.public"}, module
+
+
+def test_only_the_list_knows_the_domains():
+    for module in INSIDE:
+        known = {unit(m) for m in imports(module) if m.startswith("app.domains.")}
+        assert known <= {unit(module)} or module == "app.areas", module
+
+
+def test_the_kernel_is_in_order():
+    order = {name: number for number, names in enumerate(KERNEL) for name in names}
+    for module in MODULES:
+        if module.startswith("app.kernel."):
+            for other in imports(module):
+                if other.startswith("app.kernel."):
+                    mine, theirs = module.split(".")[2], other.split(".")[2]
+                    assert order[theirs] < order[mine], f"{module} must not import {other}"
+
+
+def test_there_are_no_circles():
+    done, path = set(), []
+
+    def visit(module: str) -> None:
+        assert module not in path, " -> ".join([*path[path.index(module) :], module])
+        if module in done:
+            return
+        path.append(module)
+        for other in sorted(imports(module)):
+            visit(other)
+        done.add(path.pop())
+
+    for module in MODULES:
+        visit(module)
+
+
+def test_packages_are_empty():
+    """Or importing one module would bring in others that nobody named."""
+    for path in FILES:
+        if path.name == "__init__.py":
+            assert not path.read_text().strip(), path
+
+
+def test_tables_point_only_to_users_and_their_own():
+    """A domain can go, or change its tables, without anyone else noticing. And whatever is
+    kept for a user goes with the user."""
+    owner = {
+        mapper.local_table.name: unit(mapper.class_.__module__) for mapper in Base.registry.mappers
+    }
+    assert set(owner) == set(Base.metadata.tables)
+    for table in Base.metadata.tables.values():
+        targets = {key.column.table.name for key in table.foreign_keys}
+        for target in targets - {"users"}:
+            assert owner[target] == owner[table.name], f"{table.name} points to {target}"
+        assert table.name == "users" or targets, f"{table.name} belongs to no user"
+        for key in table.foreign_keys:
+            assert key.ondelete in ("CASCADE", "SET NULL"), f"{table.name}.{key.parent.name}"

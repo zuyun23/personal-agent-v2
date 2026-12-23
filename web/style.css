@@ -77,6 +77,13 @@ article { min-width: 0; }
 .trail summary { cursor: pointer; width: fit-content; }
 .trail summary:hover { color: var(--ink); }
 
+.receipts { list-style: none; margin: 0.6rem 0 0; padding: 0; color: var(--soft); font-size: 0.9rem; }
+.receipts li { overflow-wrap: anywhere; }
+.receipts .quiet { padding: 0 0.4rem; color: var(--accent); }
+.receipts .problem { margin-left: 0.25rem; }
+.undone > span:first-child { text-decoration: line-through; }
+.note { margin-left: 0.25rem; }
+
 .answer { overflow-wrap: anywhere; }
 .live .answer:not(:empty) { margin-top: 0.75rem; }
 .answer > :first-child { margin-top: 0; }

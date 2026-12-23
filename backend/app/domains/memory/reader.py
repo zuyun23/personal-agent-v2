@@ -1,0 +1,340 @@
+"""Reading a piece of the chat for notes: what the model finds, and the rules on what of it may
+be kept. Nothing here touches the database, so evals/notes.py runs exactly this.
+
+Two steps. The first looks at every kept note and asks whether it still holds, and at what was
+said and asks what is new. The second takes what the first came up with apart: who said each
+detail, and whether the reason given really bears on the note. The rules know nothing about any
+subject:
+
+- the quote has to be in the user's own words;
+- a detail only the assistant said, or nobody, is not kept;
+- a note that differs from what is on record is not kept, unless the user said it changed;
+- arrangements for one occasion are not kept, and an event only until its day.
+"""
+
+import asyncio
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, BeforeValidator, Field
+
+from app.core.dates import Yearly
+from app.domains.memory.models import NOTE
+from app.domains.memory.prompts import CHECK_END, CHECK_NEW, READ
+from app.llm.ask import ask_json
+from app.llm.model import Model
+
+DONE = "done"
+# An event nobody gave a day for: ask again after a while.
+UNDATED = timedelta(days=60)
+# More than this at once is more likely a misreading than news.
+MOST_ENDED = 5
+
+
+@dataclass(frozen=True)
+class Passage:
+    ref: str  # "u1" for the user's, "a2" for the assistant's
+    text: str
+    said: date
+
+    @property
+    def by_user(self) -> bool:
+        return self.ref.startswith("u")
+
+
+@dataclass(frozen=True)
+class Kept:
+    ref: str  # "n12"
+    text: str
+    said: date
+    about: str | None = None
+    until: date | None = None
+
+
+@dataclass(frozen=True)
+class Material:
+    today: date
+    passages: tuple[Passage, ...]
+    notes: tuple[Kept, ...] = ()
+    people: tuple[str, ...] = ()
+    before: tuple[Passage, ...] = ()
+    done: tuple[str, ...] = ()
+    record: tuple[str, ...] = ()
+    # What the user undid of what was stored from these passages.
+    taken_back: tuple[str, ...] = ()
+
+
+def _day(value: object) -> object:
+    try:
+        return date.fromisoformat(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+
+
+def _text(value: object) -> object:
+    # Now and then a note comes back whole where only its words were asked for.
+    return value.get("text") if isinstance(value, dict) else value
+
+
+Day = Annotated[date | None, BeforeValidator(_day)]
+
+
+class NewNote(BaseModel):
+    text: str
+    ref: str = ""
+    quote: str = ""
+    about: str | None = None
+    until: Day = None
+    replaces: str | None = None
+
+
+class NewDay(BaseModel):
+    what: str = "生日"
+    month: int
+    day: int
+    year: int | None = None
+    lunar: bool = False
+
+    @property
+    def yearly(self) -> Yearly:
+        return Yearly(self.month, self.day, self.lunar, self.year)
+
+
+class NewPerson(BaseModel):
+    name: str
+    relation: str | None = None
+    days: list[NewDay] = Field(default_factory=list)
+    ref: str = ""
+    quote: str = ""
+
+    def in_words(self) -> str:
+        parts = [f"{self.name}是{self.relation}"] if self.relation else []
+        parts += [
+            f"{self.name}的{day.what}是{day.yearly}" for day in self.days if day.yearly.exists
+        ]
+        return "，".join(parts)
+
+
+class Ending(BaseModel):
+    note: str
+    state: Literal["ended", "doubtful"]
+    ref: str = ""
+    quote: str | None = ""
+
+
+class Read(BaseModel):
+    end: list[Ending] = Field(default_factory=list)
+    add: list[NewNote] = Field(default_factory=list)
+    people: list[NewPerson] = Field(default_factory=list)
+
+
+class _Detail(BaseModel):
+    text: str = ""
+    source: str = Field(default="none", alias="from")
+    ref: str | None = None
+
+
+class _Finding(BaseModel):
+    id: int
+    details: list[_Detail] = Field(default_factory=list)
+    fits: bool = True
+    use: str = "once"
+    until: Day = None
+    fixed: Annotated[str | None, BeforeValidator(_text)] = None
+
+
+class _Findings(BaseModel):
+    notes: list[_Finding]
+
+
+class _Claim(BaseModel):
+    id: int
+    shows: bool = False
+
+
+class _Claims(BaseModel):
+    claims: list[_Claim]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    end: tuple[Ending, ...] = ()
+    add: tuple[NewNote, ...] = ()
+    people: tuple[NewPerson, ...] = ()
+    # What the first step found, for looking into mistakes.
+    found: Read = field(default_factory=Read)
+
+
+async def read(model: Model, material: Material) -> Outcome:
+    found = await ask_json(model, "read notes", READ, _as_data(material), Read)
+    sound = _with_real_quotes(material, found)
+    end, (add, people) = await asyncio.gather(
+        _check_endings(model, material, sound.end), _check_new(model, material, sound)
+    )
+    return Outcome(end, add, people, found)
+
+
+def _as_data(material: Material) -> dict[str, Any]:
+    return {
+        "today": material.today,
+        "people": material.people,
+        "notes": [
+            {"id": n.ref, "text": n.text, "said": n.said}
+            | ({"about": n.about} if n.about else {})
+            | ({"until": n.until} if n.until else {})
+            for n in material.notes
+        ],
+        "before": [_passage(p) for p in material.before],
+        "passages": [_passage(p) for p in material.passages],
+        "done": material.done,
+        "record": material.record,
+        "taken_back": material.taken_back,
+    }
+
+
+def _passage(passage: Passage) -> dict[str, Any]:
+    who = "用户" if passage.by_user else "助手"
+    return {"ref": passage.ref, "who": who, "said": passage.said, "text": passage.text}
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def _with_real_quotes(material: Material, found: Read) -> Read:
+    said = {p.ref: _plain(p.text) for p in material.passages if p.by_user}
+    kept = {n.ref for n in material.notes}
+
+    def real(item) -> bool:
+        quote = _plain(item.quote or "")
+        if item.ref not in said and quote:
+            # The right words under the wrong number.
+            item.ref = next((ref for ref, text in said.items() if quote in text), item.ref)
+        return bool(quote) and quote in said.get(item.ref, "")
+
+    end = [
+        e for e in found.end if e.note in kept and (real(e) or (e.ref == DONE and material.done))
+    ]
+    add = [n for n in found.add if n.text.strip() and len(n.text) <= NOTE and real(n)]
+    for note in add:
+        if note.replaces not in kept:
+            note.replaces = None
+        elif note.replaces not in {e.note for e in end}:
+            # What it replaces has to pass the check on endings like any other.
+            end.append(Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote))
+    people = [p for p in found.people if p.in_words() and real(p)]
+    return Read(end=end, add=add, people=people)
+
+
+async def _check_endings(
+    model: Model, material: Material, endings: Sequence[Ending]
+) -> tuple[Ending, ...]:
+    if not endings:
+        return ()
+    texts = {n.ref: n.text for n in material.notes}
+    claims = [
+        {"id": n, "note": texts[e.note]}
+        | ({"words": e.quote} if e.quote else {"done": material.done})
+        for n, e in enumerate(endings, 1)
+    ]
+    chat = [_passage(p) for p in material.passages]
+    asked = {"chat": chat, "record": [*material.people, *material.record], "claims": claims}
+    shown = {
+        c.id
+        for c in (await ask_json(model, "check ended notes", CHECK_END, asked, _Claims)).claims
+        if c.shows
+    }
+    ended = 0
+    kept = []
+    for n, ending in enumerate(endings, 1):
+        if n in shown:
+            ended += ending.state == "ended"
+            if ended > MOST_ENDED:
+                ending = ending.model_copy(update={"state": "doubtful"})
+            kept.append(ending)
+    return tuple(kept)
+
+
+async def _check_new(
+    model: Model, material: Material, found: Read
+) -> tuple[tuple[NewNote, ...], tuple[NewPerson, ...]]:
+    items: list[NewNote | NewPerson] = [*found.add, *found.people]
+    if not items:
+        return (), ()
+    asked = {
+        "today": material.today,
+        "passages": [_passage(p) for p in (*material.before, *material.passages)],
+        "record": [
+            *material.people,
+            *material.record,
+            *(f"{n.said} 记的：{n.text}" for n in material.notes),
+        ],
+        "notes": [
+            {"id": n, "text": item.in_words()}
+            if isinstance(item, NewPerson)
+            else {"id": n, "text": item.text}
+            | ({"until": item.until} if item.until else {})
+            | ({"about": item.about} if item.about else {})
+            for n, item in enumerate(items, 1)
+        ],
+    }
+    findings = {
+        f.id: f
+        for f in (await ask_json(model, "check new notes", CHECK_NEW, asked, _Findings)).notes
+    }
+    add, people = [], []
+    for n, item in enumerate(items, 1):
+        finding = findings.get(n)
+        if finding is None:
+            continue
+        if isinstance(item, NewPerson):
+            if _sound(finding, material):
+                people.append(item)
+        elif (note := _allowed(item, finding, material)) is not None:
+            add.append(note)
+    return tuple(add), tuple(people)
+
+
+def _grounded(detail: _Detail, material: Material) -> bool:
+    if detail.source == "record":
+        return bool(material.people or material.record or material.notes)
+    if detail.source not in ("user", "agreed"):
+        return False
+    everything = (*material.before, *material.passages)
+    place = next((n for n, p in enumerate(everything) if p.ref == detail.ref), None)
+    if place is None or not everything[place].by_user:
+        return False
+    # Accepting needs something before it to accept.
+    return detail.source == "user" or any(not p.by_user for p in everything[:place])
+
+
+def _sound(finding: _Finding, material: Material) -> bool:
+    return (
+        bool(finding.details)
+        and finding.fits
+        and all(_grounded(detail, material) for detail in finding.details)
+    )
+
+
+def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | None:
+    """The note, the part of it that may be kept, or nothing."""
+    if _sound(finding, material):
+        if finding.use == "lasting":
+            return note
+        if finding.use == "event":
+            until = finding.until or note.until or material.today + UNDATED
+            return note.model_copy(update={"until": until})
+    fixed = " ".join((finding.fixed or "").split())
+    failed = [d.text for d in finding.details if not _grounded(d, material)]
+    if (
+        not fixed
+        or fixed == note.text
+        or len(fixed) > NOTE
+        or any(text and text in fixed for text in failed)
+    ):
+        return None
+    # The day it ended may have been the very thing that was wrong.
+    return note.model_copy(update={"text": fixed, "until": finding.until})

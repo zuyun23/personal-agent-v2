@@ -7,8 +7,13 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
+from sqlalchemy import select
 
 from app.accounts import service
+from app.accounts.models import User
+from app.chat.models import Turn
+from app.domains.memory import domain as memory
+from app.kernel import changes
 from app.llm.model import ModelError
 from tests.conftest import FakeModel, Says, call
 from tests.test_chat import Shelf
@@ -209,3 +214,55 @@ async def test_an_answer_is_shown_as_text_never_run(serve, open_page):
         await expect(answer.locator("blockquote")).to_have_text("引用")
         await expect(answer.locator("em")).to_have_count(0)
         await expect(answer).to_contain_text("2*3*4 和 snake_case_name")
+
+
+async def test_a_receipt_can_be_taken_back(serve, open_page, db):
+    fact = {"add": [{"text": "不吃香菜"}]}
+    model = FakeModel(Says("", call("update_notes", fact)), Says("好。"))
+    async with serve(model, [memory.domain()]) as device, open_page(device) as page:
+        await say(page, "记住我不吃香菜")
+        line = page.locator(".receipts li")
+        await expect(line).to_contain_text("记下：不吃香菜")
+        await line.get_by_role("button", name="撤销").click()
+        await expect(line).to_contain_text("已撤销")
+        await expect(line.get_by_role("button")).to_have_count(0)
+
+
+async def test_what_happens_elsewhere_shows_up_by_itself(serve, open_page, db):
+    model = FakeModel(Says("好。"), Says("嗯。"))
+    async with serve(model, [Shelf().tool()]) as device, open_page(device) as page:
+        first = (await device.ask("一"))[-1]["message"]
+        await expect(page.locator(".answer")).to_have_text("好。")
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            turn = session.scalar(select(Turn.id))
+            changes.record(session, user, turn, "test.x", "x:1", "记下：不吃香菜", {})
+        await device.say("二")  # Any news makes the page look again.
+        await expect(page.locator(".receipts li")).to_contain_text("记下：不吃香菜")
+        await expect(page.locator(".answer")).to_have_count(2)
+        assert first["receipts"] == []
+
+
+async def test_what_was_opened_stays_open(serve, open_page):
+    model = FakeModel(Says("", call("look", {"what": "慢"})), Says("好。"), Says("嗯。"))
+    async with serve(model, [Shelf().tool()]) as device, open_page(device) as page:
+        await say(page, "一")
+        await page.click(".trail summary")
+        await device.ask("二")
+        await expect(page.locator(".answer")).to_have_count(2)
+        await expect(page.locator(".trail li").first).to_be_visible()
+
+
+async def test_an_old_receipt_can_be_taken_back(serve, open_page, db):
+    fact = {"add": [{"text": "不吃香菜"}]}
+    model = FakeModel(Says("", call("update_notes", fact)), Says("好。"))
+    async with serve(model, [memory.domain()]) as device:
+        await device.ask("记住我不吃香菜")
+        for number in range(25):  # The page reads forty at a time.
+            await device.ask(f"第{number}句")
+        async with open_page(device) as page:
+            await page.locator("#scroll").evaluate("(e) => e.scrollTo(0, 0)")
+            line = page.locator(".receipts li")
+            await expect(line).to_contain_text("记下：不吃香菜")
+            await line.get_by_role("button", name="撤销").click()
+            await expect(line).to_contain_text("已撤销")

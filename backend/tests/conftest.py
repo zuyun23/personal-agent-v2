@@ -18,8 +18,9 @@ from sqlalchemy.engine import make_url
 
 from alembic import command
 from app.accounts import service
-from app.config import Settings
-from app.db import Base, Database
+from app.core.config import Settings
+from app.core.db import Base, Database
+from app.kernel.domain import Domain
 from app.llm.model import Answer, ModelError, ToolCall
 from app.main import create_app
 
@@ -30,6 +31,8 @@ def _url() -> str:
         return url
     # The same server as development, another database.
     name = os.environ.get("AGENT_TEST_DATABASE", "agent_test")
+    if worker := os.environ.get("PYTEST_XDIST_WORKER"):
+        name = name.replace("_test", f"_{worker}_test")
     return make_url(Settings().database_url).set(database=name).render_as_string(False)
 
 
@@ -89,8 +92,15 @@ class FakeModel:
         self.script = list(script)
         self.asked: list[list[dict]] = []
         self.may_call: list[bool] = []
+        # What it answers when it is asked for data, by purpose.
+        self.finds: dict[str, list[dict]] = {}
+        self.judged: list[tuple[str, dict]] = []
 
-    async def stream(self, messages, tools=(), *, may_call=True, on_text=None):
+    async def stream(
+        self, messages, tools=(), *, may_call=True, on_text=None, as_json=False, purpose=""
+    ):
+        if as_json:
+            return self.judge(purpose, json.loads(messages[-1]["content"]))
         self.asked.append(json.loads(json.dumps(list(messages))))
         self.may_call.append(may_call)
         says = self.script.pop(0) if self.script else Says("好的。")
@@ -106,6 +116,16 @@ class FakeModel:
             elif piece and on_text:
                 await on_text(piece)
         return Answer(says.text, "", says.calls, says.finish, {"total_tokens": 1})
+
+    def judge(self, purpose: str, material: dict) -> Answer:
+        self.judged.append((purpose, material))
+        answers = self.finds.get(purpose)
+        if answers is None:
+            raise ModelError("nothing scripted", again=False)
+        found = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(found, ModelError):
+            raise found
+        return Answer(json.dumps(found, ensure_ascii=False), "", [], "stop", {})
 
 
 class Device:
@@ -167,7 +187,7 @@ def written(events: list[dict]) -> str:
 @pytest.fixture
 def pause(monkeypatch):
     """Repeats without the wait."""
-    monkeypatch.setattr("app.chat.turn.PAUSES", (0.01, 0.01))
+    monkeypatch.setattr("app.chat.engine.PAUSES", (0.01, 0.01))
     monkeypatch.setattr("app.chat.turn.STORE_PAUSE", 0.01)
     monkeypatch.setattr("app.chat.runner.PAUSE", 0.01)
 
@@ -175,6 +195,7 @@ def pause(monkeypatch):
 @pytest.fixture
 def serve(db, settings, pause):
     """`async with serve(model, tools) as device:` a real server, and a device signed in to it.
+    Instead of tools it takes whole domains too.
     Starting another one with the same name is the same user after a restart."""
 
     @asynccontextmanager
@@ -187,8 +208,11 @@ def serve(db, settings, pause):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port))
             port = sock.getsockname()[1]
+        domains = [d for d in tools if isinstance(d, Domain)]
+        if loose := [t for t in tools if not isinstance(t, Domain)]:
+            domains.append(Domain("test", tools=loose))
         config = uvicorn.Config(
-            create_app(settings, model, tools),
+            create_app(settings, model, domains),
             port=port,
             log_level="warning",
             timeout_graceful_shutdown=1,

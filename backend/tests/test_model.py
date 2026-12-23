@@ -42,7 +42,8 @@ async def test_pieces_are_put_together_and_passed_on():
         {"content": "你"},
         {"content": "好"},
     )
-    answer = await model(body, seen).stream([{"role": "user", "content": "hi"}], on_text=on_text)
+    asked = [{"role": "user", "content": "hi"}]
+    answer = await model(body, seen).stream(asked, purpose="test", on_text=on_text)
     assert (answer.text, answer.thinking) == ("你好", "想想")
     assert pieces == ["你", "好"]
     assert answer.usage == {"total_tokens": 7}
@@ -60,7 +61,7 @@ async def test_several_calls_arrive_in_pieces():
         part(1, "b", "search_web", "{}"),
         finish="tool_calls",
     )
-    answer = await model(body).stream([], [{"name": "search_web"}])
+    answer = await model(body).stream([], [{"name": "search_web"}], purpose="test")
     assert [(c.id, c.name, c.arguments) for c in answer.calls] == [
         ("a", "search_web", '{"query": "x"}'),
         ("b", "search_web", "{}"),
@@ -84,5 +85,5 @@ async def test_several_calls_arrive_in_pieces():
 )
 async def test_failures_say_whether_to_try_again(reply, again):
     with pytest.raises(ModelError) as error:
-        await model(reply).stream([])
+        await model(reply).stream([], purpose="test")
     assert error.value.again is again

@@ -1,4 +1,3 @@
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
@@ -10,10 +9,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.accounts.api import Me
 from app.chat import store
-from app.db import now
-
-# Something is sent at least this often, so that a dead connection is noticed.
-KEEP_ALIVE = 15
+from app.core.clock import now
+from app.core.http import STILL_HERE, Db, News, event_stream, heard
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -34,7 +31,7 @@ class Say(BaseModel):
 @router.get("/messages")
 def messages(
     me: Me,
-    request: Request,
+    db: Db,
     before: Annotated[str | None, Query(pattern=r"^\d{1,18}-\d{1,18}$")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 40,
 ) -> dict[str, Any]:
@@ -43,48 +40,46 @@ def messages(
     if before is not None:
         first, second = before.split("-")
         place = (int(first), int(second))
-    with request.app.state.db.begin() as session:
+    with db.begin() as session:
         found = store.timeline(session, me.user_id, place, limit + 1)
     more = len(found) > limit
-    return {"messages": [store.shown(m, t) for m, t in found[-limit:]], "more": more}
+    return {"messages": found[-limit:], "more": more}
 
 
 @router.post("/messages", status_code=202)
-async def say(body: Say, me: Me, request: Request) -> dict[str, Any]:
-    state = request.app.state
-    message = await state.db.run(
+async def say(body: Say, me: Me, request: Request, db: Db, hub: News) -> dict[str, Any]:
+    message = await db.run(
         lambda s: store.shown(*store.say(s, me.user_id, body.client_id, body.text))
     )
-    state.runner.wake(me.user_id)
+    request.app.state.runner.wake(me.user_id)
+    hub.tell(me.user_id)  # The user's other devices show it too.
     return message
 
 
 @router.post("/turns/{turn_id}/retry", status_code=202)
-async def retry(turn_id: UUID, me: Me, request: Request) -> dict[str, Any]:
-    state = request.app.state
-    turn = await state.db.run(lambda s: store.retry(s, me.user_id, turn_id))
+async def retry(turn_id: UUID, me: Me, request: Request, db: Db) -> dict[str, Any]:
+    turn = await db.run(lambda s: store.retry(s, me.user_id, turn_id))
     if turn is None:
         raise HTTPException(409, "这条不需要重试")
-    state.runner.wake(me.user_id)
+    request.app.state.runner.wake(me.user_id)
     return {"id": str(turn.id), "status": turn.status, "error": None}
 
 
 @router.get("/turns/{turn_id}/events")
 async def events(
-    turn_id: UUID, me: Me, request: Request, after: Annotated[int, Query(ge=0)] = 0
+    turn_id: UUID, me: Me, db: Db, hub: News, after: Annotated[int, Query(ge=0)] = 0
 ) -> StreamingResponse:
     """What happens in a turn, as server-sent events, from the one numbered `after` on. Ends
     with `done` or `failed`."""
-    state = request.app.state
-    if await state.db.run(lambda s: store.owned_turn(s, me.user_id, turn_id)) is None:
+    if await db.run(lambda s: store.owned_turn(s, me.user_id, turn_id)) is None:
         raise HTTPException(404, "没有这条")
 
     async def stream() -> AsyncIterator[str]:
         last = after
-        with state.hub.listen(turn_id) as news:
+        with hub.listen(turn_id) as news:
             while True:
                 news.clear()
-                found, over = await state.db.run(
+                found, over = await db.run(
                     lambda s, last=last: store.events_after(s, turn_id, last)
                 )
                 for event in found:
@@ -95,14 +90,7 @@ async def events(
                     yield f"id: {event.seq}\nevent: {event.kind}\ndata: {data}\n\n"
                 if over:
                     return
-                if not found:
-                    try:
-                        await asyncio.wait_for(news.wait(), KEEP_ALIVE)
-                    except TimeoutError:
-                        yield ": still here\n\n"
+                if not found and not await heard(news):
+                    yield STILL_HERE
 
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+    return event_stream(stream())

@@ -1,0 +1,123 @@
+"""What the assistant can do about the notes when the user asks for it. Everything else that is
+worth keeping is found afterwards, see keeper.py."""
+
+from datetime import date
+
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.core.dates import Yearly
+from app.core.errors import NotDone
+from app.domains.memory import notes, people
+from app.domains.memory.models import NAME, NOTE, WHAT
+from app.kernel.domain import Asking, Result, Tool
+
+GUIDE = """\
+# 记忆
+- ［记忆］由系统整理，都来自对方自己说的话。你之前的回复和它不一致时，以它为准；对方现在说的和它不一致时，以对方现在说的为准。
+- 需要时自然地用上，不要复述，不要说“根据记忆”，也不要念出编号。标着“已经过了”的事，合适时可以问一句后来怎样；标着“可能已经变了”的，用到时先确认。
+- 对方换个词称呼同一个人（我妈、老妈；老婆、女朋友、对象），就是［记忆］里的那个人。直接当成同一个人，不要问是不是，也不要提换了称呼。
+- 只有你自己在回复里提过的日子、地点、金额和人，不算定了的事：要用到时先问，或者说明是你假设的。
+- 对方聊到的重要事情，系统会在聊完以后自动记下，不用你记，也不要说“我记住了”。只有对方明确要你记住、忘掉、改掉某件事，才用 update_notes；明确要你记住某个人是谁、叫什么、生日是哪天，才用 save_person。"""
+
+
+class Fact(BaseModel):
+    text: str = Field(
+        max_length=NOTE,
+        description="一件事，省略主语的短句。写具体日期，不写“明天”“下个月”",
+    )
+    about: str | None = Field(None, description="说的是另外某个人时，写那个人的称呼或名字")
+    until: date | None = Field(None, description="某一天的事，写那天")
+    replaces: str | None = Field(None, description="改的是［记忆］里的哪一条，写编号，如 n12")
+
+
+class UpdateNotes(BaseModel):
+    add: list[Fact] = Field(default_factory=list, max_length=5)
+    end: list[str] = Field(
+        default_factory=list, max_length=10, description="要忘掉或不再成立的，写编号，如 n12"
+    )
+
+
+class Day(BaseModel):
+    what: str = Field("生日", max_length=WHAT, description="生日、结婚纪念日等")
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    year: int | None = Field(None, description="没说就不填")
+    lunar: bool = Field(False, description="农历（阴历）。照原话的月和日填，不要换算")
+
+
+class SavePerson(BaseModel):
+    name: str = Field(max_length=NAME, description="名字；不知道名字时写称呼，如“妈妈”")
+    relation: str | None = Field(None, max_length=NAME, description="和对方的关系，如“老婆”")
+    other_names: list[str] = Field(default_factory=list, max_length=5)
+    days: list[Day] = Field(default_factory=list, max_length=5)
+    remove_days: list[str] = Field(
+        default_factory=list, max_length=5, description="不要再记的日子，如“生日”"
+    )
+
+
+def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Result:
+    if not wanted.add and not wanted.end:
+        raise NotDone("没有写要记什么或忘掉什么")
+    done = []
+    for fact in wanted.add:
+        old = notes.by_ref(session, asking.user_id, fact.replaces) if fact.replaces else None
+        change = notes.add(
+            session,
+            asking.user_id,
+            asking.turn_id,
+            fact.text,
+            said_at=asking.at,
+            quote=asking.question,
+            about=fact.about,
+            until=fact.until,
+            replaces=old,
+        )
+        done.append(change.text if change else f"已经记着：{fact.text}")
+    for ref in wanted.end:
+        note = notes.by_ref(session, asking.user_id, ref)
+        done.append(notes.end(session, asking.user_id, asking.turn_id, note).text)
+    return Result({"done": done}, note=f"{len(done)} 条")
+
+
+def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
+    user_id, turn_id = asking.user_id, asking.turn_id
+    person, change = people.introduce(
+        session, user_id, turn_id, wanted.name, wanted.relation, tuple(wanted.other_names)
+    )
+    made = [change]
+    made += [
+        people.set_day(
+            session,
+            user_id,
+            turn_id,
+            person,
+            day.what,
+            Yearly(day.month, day.day, day.lunar, day.year),
+        )
+        for day in wanted.days
+    ]
+    made += [people.drop_day(session, user_id, turn_id, person, w) for w in wanted.remove_days]
+    done = [change.text for change in made if change is not None]
+    return Result({"done": done or ["已经记着，没有变化"]}, note=f"{len(done)} 处")
+
+
+def tools() -> list[Tool]:
+    return [
+        Tool(
+            "update_notes",
+            "对方明确要你记住、忘掉或改掉一件事时用。",
+            UpdateNotes,
+            "改记忆",
+            lambda w: "、".join([*(f.text for f in w.add), *w.end])[:40],
+            work=update_notes,
+        ),
+        Tool(
+            "save_person",
+            "对方明确要你记住某个人是谁、叫什么，或者生日、纪念日是哪天时用。",
+            SavePerson,
+            "记人物",
+            lambda w: w.name,
+            work=save_person,
+        ),
+    ]

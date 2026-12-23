@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,16 +13,18 @@ from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app import domains
+from app import areas
 from app.accounts.api import WrongCodes
 from app.accounts.api import router as accounts
 from app.chat.api import router as chat
-from app.chat.events import Hub
 from app.chat.runner import Runner
-from app.config import Settings, get_settings
-from app.db import Database
+from app.core.config import Settings, get_settings
+from app.core.db import Database
+from app.core.hub import Hub
+from app.kernel.api import router as shared
+from app.kernel.domain import Domain, Kit, briefs
+from app.kernel.loop import Loop
 from app.llm.model import HttpModel, Model
-from app.tools import Tool
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 POLICY = (
@@ -58,9 +61,10 @@ class Headers:
 def create_app(
     settings: Settings | None = None,
     model: Model | None = None,
-    tools: Sequence[Tool] | None = None,
+    domains: Sequence[Domain] | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    domains = areas.everything(settings) if domains is None else areas.checked(domains)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -75,12 +79,18 @@ def create_app(
                 max_tokens=settings.llm_max_tokens,
             )
         hub = Hub()
-        runner = Runner(db, hub, model or own, domains.tools(settings) if tools is None else tools)
+        kit = Kit(db, hub, model or own, partial(briefs, domains))
+        runner = Runner(db, hub, kit.model, domains)
+        loop = Loop(
+            db, [chore for domain in domains if domain.chores for chore in domain.chores(kit)]
+        )
         app.state.db, app.state.hub, app.state.runner = db, hub, runner
         runner.start()
+        loop.start(runner.ready)
         try:
             yield
         finally:
+            await loop.stop()
             await runner.stop()
             if own is not None:
                 await own.close()
@@ -89,6 +99,7 @@ def create_app(
     app = FastAPI(title="Personal Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.wrong_codes = WrongCodes()
+    app.state.undo = {kind: how for domain in domains for kind, how in domain.undo.items()}
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
     app.add_middleware(Headers)
@@ -101,6 +112,10 @@ def create_app(
 
     app.include_router(accounts)
     app.include_router(chat)
+    app.include_router(shared)
+    for domain in domains:
+        if domain.router is not None:
+            app.include_router(domain.router)
     if WEB.is_dir():
         app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
     return app

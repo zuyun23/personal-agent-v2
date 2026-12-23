@@ -1,0 +1,234 @@
+"""The notes themselves: keeping, changing and ending them, each with a receipt."""
+
+import re
+from datetime import date, datetime, timedelta
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core import dates
+from app.core.clock import now
+from app.core.errors import NotDone
+from app.domains.memory import people
+from app.domains.memory.models import NOTE, QUOTE, Note, Person
+from app.kernel.changes import Change, record
+from app.kernel.domain import Asking
+
+# After its last day a note is still shown, as something to ask about, for as long as it was
+# about the future, within these limits.
+AFTER_AT_LEAST, AFTER_AT_MOST = timedelta(days=30), timedelta(days=180)
+BRIEF_CHARS = 6000
+
+
+def ref(note: Note) -> str:
+    return f"n{note.id}"
+
+
+def by_ref(session: Session, user_id: UUID, text: str) -> Note:
+    number = text.strip().lower().removeprefix("n")
+    note = session.get(Note, int(number)) if number.isdigit() and len(number) < 18 else None
+    if note is None or note.user_id != user_id or note.ended_at is not None:
+        raise NotDone(f"没有编号是 {text} 的笔记")
+    return note
+
+
+def current(session: Session, user_id: UUID, today: date) -> list[Note]:
+    """What is known now, oldest first."""
+    rows = session.scalars(
+        select(Note).where(Note.user_id == user_id, Note.ended_at.is_(None)).order_by(Note.id)
+    )
+    return [note for note in rows if note.until is None or today <= _last_shown(note)]
+
+
+def _last_shown(note: Note) -> date:
+    ahead = note.until - note.said_at.date()
+    return note.until + min(max(ahead, AFTER_AT_LEAST), AFTER_AT_MOST)
+
+
+def same(text: str) -> str:
+    # Not what stands between two digits: 1.5万 is not 15万.
+    return re.sub(r"(?<!\d)[\W_]+|[\W_]+(?!\d)", "", text).lower()
+
+
+def add(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    text: str,
+    *,
+    said_at: datetime,
+    quote: str = "",
+    about: str | None = None,
+    until: date | None = None,
+    replaces: Note | None = None,
+) -> Change | None:
+    """Keep a note, in place of another one if it changes that. None when it is kept already
+    and stays as it is."""
+    text = " ".join(text.split()).rstrip("。")
+    if not text or len(text) > NOTE:
+        raise NotDone("一条笔记要在 200 字以内")
+    for other in current(session, user_id, now().date()):
+        if same(other.text) == same(text) and other is not replaces:
+            confirmed = _confirm(session, turn_id, other, until)
+            return end(session, user_id, turn_id, replaces) if replaces else confirmed
+    person = people.someone(session, user_id, about)
+    if person is None and replaces is not None:
+        person = session.get(Person, replaces.person_id) if replaces.person_id else None
+    note = Note(
+        user_id=user_id,
+        person_id=person.id if person else None,
+        text=text,
+        quote=quote[:QUOTE],
+        said_at=said_at,
+        until=until,
+    )
+    session.add(note)
+    session.flush()
+    note.root = root(replaces) if replaces else note.id
+    whose = f"{person.name}：" if person and person.name not in text else ""
+    if replaces is None:
+        words, before = f"记下：{whose}{text}", {"id": note.id}
+    else:
+        replaces.ended_at = now()
+        words = f"改了：{replaces.text} → {text}"
+        before = {"id": note.id, "replaced": replaces.id}
+    return record(session, user_id, turn_id, "memory.note", _subject(note), words, before)
+
+
+def root(note: Note) -> int:
+    return note.root or note.id
+
+
+def _subject(note: Note) -> str:
+    """The same through all changes of a note: undoing goes back in order."""
+    return f"note:{root(note)}"
+
+
+def _confirm(
+    session: Session, turn_id: UUID | None, note: Note, until: date | None
+) -> Change | None:
+    if note.doubted_at is None and until in (None, note.until):
+        return None
+    before = {
+        "id": note.id,
+        "doubted_at": note.doubted_at.isoformat() if note.doubted_at else None,
+        "until": note.until.isoformat() if note.until else None,
+    }
+    note.doubted_at, note.until = None, until or note.until
+    on = f"（到{dates.written(note.until)}）" if note.until else ""
+    return record(
+        session,
+        note.user_id,
+        turn_id,
+        "memory.note_confirmed",
+        _subject(note),
+        f"还是这样：{note.text}{on}",
+        before,
+    )
+
+
+def end(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change:
+    note.ended_at = now()
+    return record(
+        session,
+        user_id,
+        turn_id,
+        "memory.note_ended",
+        _subject(note),
+        f"不再记着：{note.text}",
+        {"id": note.id},
+    )
+
+
+def doubt(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change | None:
+    if note.doubted_at is not None:
+        return None
+    note.doubted_at = now()
+    return record(
+        session,
+        user_id,
+        turn_id,
+        "memory.note_doubted",
+        _subject(note),
+        f"可能已经变了：{note.text}",
+        {"id": note.id},
+    )
+
+
+def undo_add(session: Session, change: Change) -> None:
+    note = _noted(session, change, "id")
+    note.ended_at = note.ended_at or now()
+    if "replaced" in change.before:
+        _noted(session, change, "replaced").ended_at = None
+
+
+def undo_end(session: Session, change: Change) -> None:
+    _noted(session, change, "id").ended_at = None
+
+
+def undo_doubt(session: Session, change: Change) -> None:
+    _noted(session, change, "id").doubted_at = None
+
+
+def undo_confirm(session: Session, change: Change) -> None:
+    note, before = _noted(session, change, "id"), change.before
+    note.doubted_at = datetime.fromisoformat(before["doubted_at"]) if before["doubted_at"] else None
+    note.until = date.fromisoformat(before["until"]) if before["until"] else None
+
+
+def _noted(session: Session, change: Change, which: str) -> Note:
+    note = session.get(Note, change.before[which])
+    if note is None:
+        raise NotDone("这条笔记已经不在了")
+    return note
+
+
+def line(note: Note, zone: ZoneInfo, today: date) -> str:
+    said = dates.written(note.said_at.astimezone(zone).date())
+    more = f"{said}说的"
+    if note.until is not None and today > note.until:
+        more += f"；{dates.written(note.until)}已经过了，后来怎样不知道"
+    if note.doubted_at is not None:
+        more += "；可能已经变了"
+    return f"{ref(note)} {note.text}（{more}）"
+
+
+def brief(session: Session, asking: Asking) -> str:
+    """Everything known about the user and the people around them."""
+    zone = ZoneInfo(asking.timezone)
+    today = asking.at.astimezone(zone).date()
+    about: dict[UUID | None, list[str]] = {}
+    room, left_out = BRIEF_CHARS, 0
+    for note in reversed(current(session, asking.user_id, today)):
+        text = line(note, zone, today)
+        room -= len(text)
+        if room < 0:
+            left_out += 1
+            continue
+        about.setdefault(note.person_id, []).insert(0, text)
+    lines = ["［记忆］"]
+    dated: dict[UUID, list[str]] = {}
+    for when, day, _ in people.coming(session, asking.user_id, today):
+        on = f"下次{dates.written(when)}，" if day.lunar else ""
+        dated.setdefault(day.person_id, []).append(
+            f"{day.what}{day.yearly}（{on}{dates.away(when, today)}）"
+        )
+    everyone = session.scalars(
+        select(Person).where(Person.user_id == asking.user_id).order_by(Person.created_at)
+    ).all()
+    known = [p for p in everyone if p.relation or p.id in dated or p.id in about]
+    if known:
+        lines.append("身边的人：")
+    for person in known:
+        days_ = "；".join(dated.get(person.id, []))
+        lines.append(f"- {people.called(session, person)}{'：' + days_ if days_ else ''}")
+        lines += [f"  - {text}" for text in about.get(person.id, [])]
+    if own := about.get(None):
+        lines += ["关于对方：", *(f"- {text}" for text in own)]
+    if not known and not own:
+        lines.append("还没有记下什么。")
+    if left_out:
+        lines.append(f"还有 {left_out} 条更早的没有列出。")
+    return "\n".join(lines)
