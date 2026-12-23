@@ -57,7 +57,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"没有编号是 {args.device} 的设备", file=sys.stderr)
                     return 1
                 service.sign_out(session, found[0].id)
-                print(f"已移除：{found[0].name}")
+                print(f"已移除：{found[0].name}。几分钟内它就什么也收不到了。")
+                if found[0].is_phone:
+                    print("它的 SSH 钥匙还在，要一起去掉：sudo scripts/allow-phone.sh --revoke")
             else:
                 rows = session.execute(
                     select(User.name, func.count(Device.id))

@@ -679,6 +679,9 @@ def test_not_now_but_later(db, user):
         with db.begin() as s:
             for id in (daily, once):
                 service.later(s, user, service.by_ref(s, user, id), 60)
+                # The same again, from a page that does not know yet. Tomorrow's stays.
+                with pytest.raises(NotDone, match="处理过"):
+                    service.later(s, user, service.by_ref(s, user, id), 60)
             now_kept = [(r.text, r.next_at) for r in service.current(s, user) if r.next_at]
             expected = {("吃药", at(23, 23)), ("吃药", at(24, 22)), ("取快递", at(23, 23))}
             assert set(now_kept) == expected and len(now_kept) == 3
@@ -696,17 +699,26 @@ def test_the_buttons_of_an_old_notification(db, user):
             assert due.fire(s, int(id[1:]))
             return notices.latest_about(s, user, id)
 
-    def press(notice, minutes=60):
-        return service.answer(s, user, id, notice, lambda s, r: service.later(s, user, r, minutes))
+    def press(notice=None, action="later", told=None):
+        def do(s, reminder):
+            return service.later(s, user, reminder, 60)
+
+        return service.answer(s, user, id, action, do, notice=notice, told=told)
 
     old, new = rung(23), rung(24)
     assert old < new
     with clock.moved_to(at(24, 22, 5)), db.begin() as s:
         with pytest.raises(NotDone, match="处理过"):
             press(old)
+        # So is a page that still shows yesterday's.
+        with pytest.raises(NotDone, match="处理过"):
+            press(told=at(23, 22))
         change = press(new)
         # Pressed twice, or sent twice: put off once.
         assert press(new).id == change.id
+        # But the other button did something else, and must not look as if it had been done.
+        with pytest.raises(NotDone, match="处理过"):
+            press(new, "done")
         singles = [r.next_at for r in service.current(s, user) if r.id != int(id[1:])]
         assert singles == [at(24, 23, 5)]
 

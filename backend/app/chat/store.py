@@ -72,6 +72,7 @@ def say(
 ) -> tuple[Message, Turn]:
     """Store a message and the turn that will answer it. The same client_id again returns the
     first ones, whatever became of the pictures. Raises pictures.Missing."""
+    lock_user(session, user_id)
     seq = session.scalar(select(MESSAGE_SEQ.next_value()))
     message_id = session.scalar(
         insert(Message)
@@ -360,6 +361,7 @@ def _close(session: Session, turn: Turn) -> None:
 
 def retry(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
     """Queue a failed turn again. None when it is not this user's or did not fail."""
+    lock_user(session, user_id)
     turn = session.scalar(
         update(Turn)
         .where(Turn.id == turn_id, Turn.user_id == user_id, Turn.status == "failed")
@@ -380,8 +382,8 @@ def retry(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
 
 
 def put_back(session: Session) -> None:
-    """After a restart nothing is running: queue again what was cut off. The one writer without
-    the user's lock: nobody else is at work yet."""
+    """After a restart nothing is running: queue again what was cut off. It needs no user's
+    lock: nobody else is at work yet."""
     running = session.scalars(select(Turn).where(Turn.status == "running").with_for_update()).all()
     for turn in running:
         if turn.attempts < MOST_ATTEMPTS:

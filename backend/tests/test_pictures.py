@@ -1,7 +1,9 @@
 import asyncio
 import json
+from contextlib import suppress
 from datetime import timedelta
 from io import BytesIO
+from random import Random
 from uuid import UUID, uuid4
 
 import pytest
@@ -79,6 +81,26 @@ def test_a_long_screenshot_is_read_in_parts():
     assert len(pictures.parts(pictures.prepare(drawn((400, 900), "JPEG"))[0])) == 1
 
 
+@pytest.mark.parametrize("size", [(1, 3000), (45, 2000), (46, 2000), (60, 1200), (300, 16000)])
+def test_a_narrow_one_is_read_whole_and_in_few_parts(size):
+    found = [Image.open(BytesIO(p)).height for p in pictures.parts(drawn(size, "JPEG"))]
+    assert 1 <= len(found) <= pictures.MOST_PARTS and sum(found) >= size[1]
+
+
+def test_broken_notes_of_the_camera_do_not_matter():
+    """Changed at random they broke the reader in ways of their own."""
+    camera = Image.Exif()
+    camera[0x0112], camera[0x010F] = 6, "camera"
+    good = drawn((60, 40), "JPEG", exif=camera)
+    begin = good.index(b"Exif")
+    for seed in range(300):
+        chance, bad = Random(seed), bytearray(good)
+        for _ in range(3):
+            bad[begin + 6 + chance.randrange(60)] = chance.randrange(256)
+        with suppress(pictures.Unreadable):
+            assert {40, 60} == set(pictures.prepare(bytes(bad))[1:])
+
+
 # --- from the phone to the answer ---
 
 
@@ -143,6 +165,14 @@ async def test_missing_ones_are_named_and_nothing_is_said(serve, db):
         assert (await say(device, "再看", [mine])).json()["missing"] == [str(mine)]
 
 
+async def test_what_the_database_refuses_is_left_out(serve):
+    """Copied along with something. The phone would send it again and again."""
+    async with serve(FakeModel()) as device:
+        assert (await device.say("你\x00好"))["text"] == "你好"
+        empty = await say(device, "\x00", [])
+        assert empty.status_code == 422
+
+
 async def test_the_same_message_again_is_no_second_sending(serve):
     async with serve(FakeModel()) as device:
         id = uuid4()
@@ -156,20 +186,35 @@ async def test_the_same_message_again_is_no_second_sending(serve):
 
 async def test_one_that_cannot_be_read_is_said_so_and_tried_again(serve, db):
     refused = ModelError("refused", again=False, its_own=True)
-    model = FakeModel(Says("没看成。"), ModelError("away", again=False), Says("是猫。"))
-    model.sees = [refused, refused, refused, "一只猫"]
+    model = FakeModel(ModelError("away", again=False), Says("是猫。"))
+    # An empty answer counts like a refusal.
+    model.sees = [refused, "", refused, "一只猫"]
     async with serve(model, [domain.domain()]) as device:
         id = uuid4()
         await send(device, id=id)
-        await device.events((await say(device, "这是啥", [id])).json())
-        assert "没能读出来］" in model.asked[0][-1]["content"]
-        # A turn that failed and is asked for once more reads it anew.
-        failed = await device.ask("再看看")
+        turn = (await say(device, "这是啥", [id])).json()["turn"]["id"]
+        failed = await device.events({"turn": {"id": turn}})
         assert failed[-1]["kind"] == "failed"
-    with db.begin() as session:
-        turn = session.scalar(select(Turn).where(Turn.status == "done"))
-        pictures.read_again(session, turn.question_id)
-        assert session.scalar(select(Picture.tries)) == 0
+        assert "没能读出来］" in model.asked[0][-1]["content"] and len(model.looked) == 3
+        # The turn is asked for once more, and that reads it anew.
+        again = await device.http.post(f"/api/turns/{turn}/retry")
+        assert again.status_code == 202
+        done = await device.events({"turn": {"id": turn}}, after=failed[-1]["seq"])
+        assert done[-1]["message"]["text"] == "是猫。"
+        assert "一只猫" in model.asked[1][-1]["content"] and len(model.looked) == 4
+
+
+async def test_what_takes_too_long_is_kept_as_far_as_it_came(serve, monkeypatch):
+    monkeypatch.setattr(pictures, "READ_SECONDS", 0.2)
+    model = FakeModel()
+    model.sees = [Says("一张很长的清单", hold=asyncio.Event()), Says("半张", finish="length")]
+    async with serve(model, [domain.domain()]) as device:
+        for half in ("一张很", "半张"):
+            id = uuid4()
+            await send(device, id=id)
+            await device.events((await say(device, "看", [id])).json())
+            assert f"\n{half}{pictures.CUT}" in model.asked[-1][-1]["content"]
+    assert len(model.looked) == 2
 
 
 async def test_a_model_that_is_away_does_not_count(serve, db, monkeypatch):

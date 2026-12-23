@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.accounts import service
 from app.main import create_app
-from app.phone import api
+from app.phone import api, oldest
 from app.phone.models import Crash
 from tests.conftest import FakeModel
 
@@ -55,6 +55,16 @@ def test_nothing_but_the_package_is_served(phone, tmp_path, file):
     assert phone.get("/api/phone/release").json() is None
 
 
+def test_one_that_is_too_old_can_only_update_itself(phone, tmp_path, monkeypatch):
+    publish(tmp_path, 7)
+    monkeypatch.setattr(oldest, "OLDEST", 7)
+    for version, status in (("6", 426), ("7", 200), ("", 200), ("x" * 5000, 200)):
+        old = {"X-Phone-Version": version}
+        assert phone.get("/api/me", headers=old).status_code == status
+        for path in ("/api/health", "/api/phone/release", "/api/phone/release/7"):
+            assert phone.get(path, headers=old).status_code == 200
+
+
 def test_crashes_are_kept_once_and_not_for_ever(phone, db, monkeypatch):
     monkeypatch.setattr(api, "MOST_KEPT", 3)
     reports = [
@@ -72,5 +82,11 @@ def test_crashes_are_kept_once_and_not_for_ever(phone, db, monkeypatch):
     with db.begin() as session:
         assert session.scalar(select(func.count()).select_from(Crash)) == 3
         assert session.scalar(select(func.min(Crash.at))).day == 3
+    # The phone's clock was wrong for a while: what comes later is still kept.
+    early = [r | {"id": str(uuid4()), "at": "2001-01-01T10:00:00Z"} for r in reports[:3]]
+    for report in early:
+        phone.post("/api/phone/crashes", json=report)
+    with db.begin() as session:
+        assert session.scalar(select(func.max(Crash.at))).year == 2001
     too_long = reports[0] | {"trace": "x" * 9000}
     assert phone.post("/api/phone/crashes", json=too_long).status_code == 422

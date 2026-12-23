@@ -1,4 +1,3 @@
-import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
@@ -12,6 +11,7 @@ from app.accounts.api import Me
 from app.chat import pictures, store
 from app.core.clock import now
 from app.core.http import STILL_HERE, Db, News, event_stream, heard
+from app.core.text import Sent
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api", tags=["chat"])
 class Say(BaseModel):
     # Made by the device. Sending the same one again is safe.
     client_id: UUID
-    text: str = Field(default="", max_length=8000)
+    text: Sent = Field(default="", max_length=8000)
     # Sent before, see `send_picture`. A picture says enough without words.
     pictures: list[UUID] = Field(default_factory=list, max_length=pictures.MOST_AT_ONCE)
 
@@ -74,7 +74,7 @@ async def send_picture(id: UUID, me: Me, request: Request, db: Db) -> dict[str, 
         if len(body) > pictures.MOST_BYTES:
             raise HTTPException(413, "图片太大了，最大 8 MB")
     try:
-        ready = await asyncio.to_thread(pictures.prepare, bytes(body))
+        ready = await pictures.opened(pictures.prepare, bytes(body))
     except pictures.Unreadable:
         raise HTTPException(422, "这张图打不开") from None
     return await db.run(lambda s: pictures.shown(pictures.keep(s, me.user_id, id, *ready)))

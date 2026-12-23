@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.chat.pictures import named
 from app.chat.prompt import system_prompt
 from app.chat.store import Line, Work
 from app.core.dates import WEEKDAYS
@@ -69,6 +70,7 @@ def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
                 break
             if len(line.text) > BEFORE_PAUSE_CHARS:
                 line = replace(line, text=line.text[:BEFORE_PAUSE_CHARS] + "……")
+            line = replace(line, pictures=[named(words) for words in line.pictures])
         room -= len(line.text) + sum(map(len, line.pictures))
         if room < 0:
             break

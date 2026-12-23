@@ -174,13 +174,18 @@ def undo_this_time(session: Session, change: Change) -> None:
         reminder.told_at = reminder.told_at or datetime.fromisoformat(told)
 
 
+HANDLED = "这条提醒已经处理过，或者后来又提醒过了"
+
+
 def later(session: Session, user_id: UUID, reminder: Reminder, minutes: int) -> Change | None:
-    """Not now, in a while: the button under a notification."""
+    """Not now, in a while, once it has been told: the button under a notification."""
     at, when = now() + timedelta(minutes=minutes), reminder.schedule
     if when is None:
         raise NotDone("这条没有时间，不会提醒")
+    if reminder.told_at is None:
+        raise NotDone(HANDLED)
     if when.repeat != "once":
-        return this_time(session, None, reminder, at, rang=reminder.told_at is not None)[1]
+        return this_time(session, None, reminder, at, rang=True)[1]
     local = at.astimezone(zone_of(session, user_id)).replace(second=0, microsecond=0)
     new = Schedule(local.date(), local.time())
     text, instruction = reminder.text, reminder.instruction
@@ -191,12 +196,16 @@ def answer(
     session: Session,
     user_id: UUID,
     text: str,
-    notice: int | None,
+    action: str,
     do: Callable[[Session, Reminder], Change | None],
+    *,
+    notice: int | None = None,
+    told: datetime | None = None,
 ) -> Change | None:
-    """Something done with a reminder, maybe from the notification that told of it. That may be
-    yesterday's, and today's time is not to be ticked off with it. And the answer to the phone
-    may get lost, so the same notification again gets the same receipt."""
+    """Something done with a reminder by touching it on a phone. What was on the screen may be
+    yesterday's, and today's time is not to be ticked off with it: `notice` is the notification
+    that was touched, `told` when the page says it was told. And the answer to the phone may
+    get lost, so the same button of the same notification again gets the same receipt."""
     if notice is not None:
         done = session.scalar(
             select(Change).where(
@@ -207,15 +216,19 @@ def answer(
             )
         )
         if done is not None:
+            if done.before["action"] != action:
+                raise NotDone(HANDLED)
             return done
     reminder = by_ref(session, user_id, text)
     if notice is not None and (
         reminder.told_at is None or notices.latest_about(session, user_id, ref(reminder)) != notice
     ):
-        raise NotDone("这条提醒已经处理过，或者后来又提醒过了")
+        raise NotDone(HANDLED)
+    if told is not None and reminder.told_at != told:
+        raise NotDone(HANDLED)
     change = do(session, reminder)
     if change is not None and notice is not None:
-        change.before = {**change.before, "notice": notice}
+        change.before = {**change.before, "notice": notice, "action": action}
     return change
 
 

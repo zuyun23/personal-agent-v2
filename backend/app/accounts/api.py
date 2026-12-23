@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.accounts import service
+from app.core.text import Sent
 
 COOKIE = "agent_session"
 COOKIE_AGE = 60 * 60 * 24 * 365
@@ -44,7 +45,7 @@ Me = Annotated[SignedIn, Depends(signed_in)]
 
 class PairBody(BaseModel):
     code: str = Field(min_length=1, max_length=40)
-    device_name: str = Field(default="", max_length=80)
+    device_name: Sent = Field(default="", max_length=80)
     # A phone asks for the token itself; a browser gets a cookie that scripts cannot read.
     want_token: bool = False
 

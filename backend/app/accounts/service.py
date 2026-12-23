@@ -102,6 +102,11 @@ def signed_in(session: Session, token: str) -> tuple[User, UUID] | None:
     return user, device.id
 
 
+def let_in(session: Session, device_id: UUID) -> bool:
+    """Whether it still is."""
+    return session.get(Device, device_id) is not None
+
+
 def with_phone(session: Session) -> Sequence[User]:
     """The users that can be reached."""
     return session.scalars(select(User).where(_phones().exists())).all()

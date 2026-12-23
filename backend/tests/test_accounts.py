@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from app import cli
 from app.accounts import service
 from app.accounts.models import PairingCode
 from app.core.clock import now
+from app.kernel import api as shared
 from app.main import create_app
 from tests.conftest import FakeModel
 
@@ -99,3 +101,25 @@ def test_the_command_line_makes_accounts_and_codes(db, settings, monkeypatch, ca
     assert cli.main(["add", "小林"]) == 1
     assert cli.main(["pair", "小林"]) == 0
     assert "10 分钟内有效" in capsys.readouterr().out
+
+
+@pytest.mark.anyio
+async def test_one_that_was_shut_out_hears_no_more(serve, db, monkeypatch):
+    async def nothing_new(news, every):
+        await asyncio.sleep(0.02)
+        return False
+
+    monkeypatch.setattr(shared, "CHECK_SECONDS", 0)
+    monkeypatch.setattr(shared, "heard", nothing_new)
+    async with (
+        serve(FakeModel()) as device,
+        asyncio.timeout(5),
+        device.http.stream("GET", "/api/updates") as stream,
+    ):
+        lines = stream.aiter_lines()
+        for _ in range(6):
+            await anext(lines)
+        with db.begin() as session:
+            service.sign_out(session, service.devices(session, "小林")[0].id)
+        async for _ in lines:
+            pass

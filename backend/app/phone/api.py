@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.accounts.api import Me
 from app.core.http import Db
+from app.core.text import Sent
 from app.phone.models import MOST_TRACE, Crash
 
 MOST_KEPT = 50
@@ -63,17 +64,18 @@ def package(code: int, me: Me, request: Request) -> FileResponse:
 class Report(BaseModel):
     id: UUID
     at: AwareDatetime
-    version: str = Field(max_length=40)
-    system: str = Field("", max_length=80)
-    trace: str = Field(min_length=1, max_length=MOST_TRACE)
+    version: Sent = Field(max_length=40)
+    system: Sent = Field("", max_length=80)
+    trace: Sent = Field(min_length=1, max_length=MOST_TRACE)
 
 
 @router.post("/crashes", status_code=204)
 def crashed(report: Report, me: Me, db: Db) -> None:
-    new = report.model_dump() | {"trace": report.trace.replace("\x00", "")}
-    kept = select(Crash.id).where(Crash.user_id == me.user_id).order_by(Crash.at.desc())
+    new = insert(Crash).values(user_id=me.user_id, **report.model_dump())
+    # By the server's clock: the phone's may have been wrong.
+    kept = select(Crash.id).where(Crash.user_id == me.user_id).order_by(Crash.told_at.desc())
     with db.begin() as session:
-        session.execute(insert(Crash).values(user_id=me.user_id, **new).on_conflict_do_nothing())
+        session.execute(new.on_conflict_do_nothing())
         session.execute(
             delete(Crash)
             .where(Crash.user_id == me.user_id, Crash.id.not_in(kept.limit(MOST_KEPT)))

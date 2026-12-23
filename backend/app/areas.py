@@ -4,6 +4,7 @@ area is adding it here."""
 from collections.abc import Sequence
 
 from app.chat import domain as chat
+from app.chat.pictures import LOOK_AT
 from app.core.config import Settings
 from app.domains import web
 from app.domains.memory import domain as memory
@@ -29,7 +30,7 @@ def everything(settings: Settings) -> list[Domain]:
 def checked(domains: Sequence[Domain]) -> list[Domain]:
     """Two tools of the same name, or a receipt nobody can take back, are mistakes to find at
     the start and not when they are used."""
-    tools = [tool.name for domain in domains for tool in domain.tools]
+    tools = [LOOK_AT, *(tool.name for domain in domains for tool in domain.tools)]
     names = [domain.name for domain in domains]
     for found in (tools, names):
         if twice := {name for name in found if found.count(name) > 1}:

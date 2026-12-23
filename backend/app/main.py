@@ -26,6 +26,7 @@ from app.kernel.domain import Domain, Kit, agenda, briefs
 from app.kernel.loop import Loop
 from app.llm.model import HttpModel, Model
 from app.phone.api import router as phone
+from app.phone.oldest import TooOld
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 POLICY = (
@@ -102,7 +103,7 @@ def create_app(
     app.state.wrong_codes = WrongCodes()
     app.state.undo = {kind: how for domain in domains for kind, how in domain.undo.items()}
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
-
+    app.add_middleware(TooOld)
     app.add_middleware(Headers)
 
     @app.get("/api/health")

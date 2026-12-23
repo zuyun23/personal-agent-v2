@@ -96,7 +96,7 @@ class FakeModel:
         self.finds: dict[str, list[dict]] = {}
         self.judged: list[tuple[str, dict]] = []
         # What it sees on pictures, and how it was asked.
-        self.sees: list[str | ModelError] = []
+        self.sees: list[str | Says | ModelError] = []
         self.looked: list[list[dict]] = []
 
     async def stream(
@@ -116,7 +116,7 @@ class FakeModel:
             seen = self.sees.pop(0) if self.sees else "一张图"
             if isinstance(seen, ModelError):
                 raise seen
-            return Answer(seen)
+            return await self.say(seen if isinstance(seen, Says) else Says(seen), on_text)
         if as_json:
             return self.judge(purpose, json.loads(messages[-1]["content"]))
         self.asked.append(json.loads(json.dumps(list(messages))))
@@ -124,6 +124,9 @@ class FakeModel:
         says = self.script.pop(0) if self.script else Says("好的。")
         if isinstance(says, ModelError):
             raise says
+        return await self.say(says, on_text)
+
+    async def say(self, says: Says, on_text) -> Answer:
         half = max(1, len(says.text) // 2)
         for piece in (says.text[:half], None, says.text[half:]):
             if piece is None:
@@ -133,6 +136,8 @@ class FakeModel:
                     raise says.error
             elif piece and on_text:
                 await on_text(piece)
+        if not says.text.strip() and not says.calls:
+            raise ModelError("empty answer", again=True, its_own=True)
         return Answer(says.text, "", says.calls, says.finish, {"total_tokens": 1})
 
     def judge(self, purpose: str, material: dict) -> Answer:

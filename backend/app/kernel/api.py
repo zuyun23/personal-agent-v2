@@ -1,12 +1,14 @@
 """What every page needs whatever it shows: news that something changed, and taking a change
 back."""
 
+import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.accounts import service as accounts
 from app.accounts.api import Me
 from app.core.errors import NotDone
 from app.core.http import KEEP_ALIVE, STILL_HERE, Db, News, event_stream, heard
@@ -15,11 +17,12 @@ from app.kernel import changes, notices
 router = APIRouter(prefix="/api", tags=["shared"])
 
 MOST_NOTICES = 50
+CHECK_SECONDS = 300
 
 
 @router.get("/updates")
 async def updates(
-    me: Me, hub: News, every: Annotated[int, Query(ge=5, le=120)] = KEEP_ALIVE
+    me: Me, db: Db, hub: News, every: Annotated[int, Query(ge=5, le=120)] = KEEP_ALIVE
 ) -> StreamingResponse:
     """Says that something changed, not what: a new message, an answer, a receipt. The device
     then reads again what it shows. `every`: something comes at least that often, in seconds.
@@ -29,7 +32,13 @@ async def updates(
         with hub.listen(me.user_id) as news:
             # What changed between the last look and now was told to nobody.
             news.set()
+            checked = time.monotonic()
             while True:
+                # One that was shut out meanwhile hears no more.
+                if time.monotonic() - checked > CHECK_SECONDS:
+                    if not await db.run(lambda s: accounts.let_in(s, me.device_id)):
+                        return
+                    checked = time.monotonic()
                 if await heard(news, every):
                     news.clear()
                     yield "event: changed\ndata: {}\n\n"

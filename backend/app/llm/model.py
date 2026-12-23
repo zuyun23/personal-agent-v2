@@ -22,8 +22,11 @@ OnPiece = Callable[[str], Awaitable[None]]
 
 
 class ModelError(Exception):
-    """The call failed. `again` says whether the same call may work if repeated right away;
-    `its_own` that the fault is in what was asked, so that it never will."""
+    """The call failed. `again` says whether the same call may work if repeated right away.
+
+    `its_own` says whose fault it may be: of what was asked, or, when false, of a model that is
+    away. Work in the background counts the first kind and gives up after a few; the second
+    kind it waits out, however long that takes."""
 
     def __init__(self, reason: str, *, again: bool, its_own: bool = False) -> None:
         super().__init__(reason)
@@ -212,6 +215,6 @@ class _Reader:
             if call[1]
         ]
         if not text.strip() and not calls:
-            raise ModelError("empty answer", again=True)
+            raise ModelError("empty answer", again=True, its_own=True)
         thinking = "".join(self._parts["reasoning_content"])
         return Answer(text, thinking, calls, self._finish, self._usage)
