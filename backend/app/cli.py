@@ -3,6 +3,8 @@
 python -m app.cli add 小林      make an account
 python -m app.cli pair 小林     make a pairing code for a new device
 python -m app.cli list          list accounts
+python -m app.cli devices 小林  list the devices that were let in
+python -m app.cli remove 小林 3f2a91c0    shut one out, such as a lost phone
 """
 
 import argparse
@@ -25,6 +27,10 @@ def main(argv: list[str] | None = None) -> int:
     pair = commands.add_parser("pair", help="生成配对码")
     pair.add_argument("name")
     commands.add_parser("list", help="列出账号")
+    commands.add_parser("devices", help="列出配对过的设备").add_argument("name")
+    remove = commands.add_parser("remove", help="移除一台设备，比如丢了的手机")
+    remove.add_argument("name")
+    remove.add_argument("device", help="devices 列出的编号")
     args = parser.parse_args(argv)
 
     db = Database(get_settings().database_url)
@@ -36,6 +42,22 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "pair":
                 code = service.new_code(session, args.name)
                 print(f"配对码：{code}（10 分钟内有效，只能用一次）")
+            elif args.command == "devices":
+                for device in service.devices(session, args.name):
+                    kind = "手机" if device.is_phone else "网页"
+                    seen = f"{device.last_seen_at:%Y-%m-%d %H:%M} UTC"
+                    print(f"{str(device.id)[:8]}\t{kind}\t{device.name}\t最近使用 {seen}")
+            elif args.command == "remove":
+                found = [
+                    device
+                    for device in service.devices(session, args.name)
+                    if len(args.device) >= 8 and str(device.id).startswith(args.device.lower())
+                ]
+                if len(found) != 1:
+                    print(f"没有编号是 {args.device} 的设备", file=sys.stderr)
+                    return 1
+                service.sign_out(session, found[0].id)
+                print(f"已移除：{found[0].name}")
             else:
                 rows = session.execute(
                     select(User.name, func.count(Device.id))

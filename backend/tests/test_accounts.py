@@ -62,6 +62,19 @@ def test_guessing_codes_is_stopped(client, code):
     assert client.post("/api/pair", json={"code": code}).status_code == 429
 
 
+def test_a_lost_phone_is_shut_out(client, db, code, settings, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    token = client.post("/api/pair", json={"code": code, "want_token": True}).json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert cli.main(["devices", "小林"]) == 0
+    listed = capsys.readouterr().out
+    assert "手机" in listed and token not in listed
+    assert cli.main(["remove", "小林", "3"]) == cli.main(["devices", "小周"]) == 1
+    assert client.get("/api/me", headers=headers).status_code == 200
+    assert cli.main(["remove", "小林", listed.split()[0]]) == 0
+    assert client.get("/api/me", headers=headers).status_code == 401
+
+
 def test_secrets_are_not_stored(db, code):
     with db.begin() as session:
         _, token = service.pair(session, code, "手机")

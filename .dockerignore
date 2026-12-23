@@ -7,3 +7,4 @@ notes
 **/.pytest_cache
 **/.ruff_cache
 backend/tests
+data

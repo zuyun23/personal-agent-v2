@@ -115,5 +115,13 @@ def _phones() -> Select[tuple[UUID]]:
     return select(Device.id).where(Device.user_id == User.id, Device.is_phone).correlate(User)
 
 
+def devices(session: Session, name: str) -> Sequence[Device]:
+    user = session.scalar(select(User).where(User.name == name.strip()))
+    if user is None:
+        raise NoSuchUser(name)
+    query = select(Device).where(Device.user_id == user.id).order_by(Device.created_at)
+    return session.scalars(query).all()
+
+
 def sign_out(session: Session, device_id: UUID) -> None:
     session.execute(delete(Device).where(Device.id == device_id))

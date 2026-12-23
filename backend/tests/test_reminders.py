@@ -399,12 +399,14 @@ async def test_set_in_the_chat_told_on_the_phone(serve):
         assert notice["title"] == "关火" and notice["kind"] == "reminder"
         again = (await device.http.get(f"/api/notices?after={notice['id']}")).json()
         assert again == {"notices": [], "last": notice["id"]}
-        # Ticked off on the phone, and taken back.
-        id = rows[0]["id"]
-        receipt = (await device.http.post(f"/api/reminders/{id}/end", json={"why": "done"})).json()
+        # Ticked off from the notification. The answer got lost; and in the end it is taken back.
+        assert notice["ref"] == rows[0]["id"]
+        url = f"/api/reminders/{notice['ref']}/end"
+        body = {"why": "done", "notice": notice["id"]}
+        receipt = (await device.http.post(url, json=body)).json()["receipt"]
         assert receipt["text"].startswith("做完了：关火")
-        gone = await device.http.post(f"/api/reminders/{id}/end", json={"why": "done"})
-        assert gone.status_code == 409
+        assert (await device.http.post(url, json=body)).json()["receipt"] == receipt
+        assert (await device.http.post(url, json={"why": "done"})).status_code == 409
         assert (await device.http.post(f"/api/changes/{receipt['id']}/undo")).status_code == 200
 
 
@@ -682,6 +684,31 @@ def test_not_now_but_later(db, user):
             assert set(now_kept) == expected and len(now_kept) == 3
             with pytest.raises(NotDone, match="没有时间"):
                 service.later(s, user, service.by_ref(s, user, todo), 60)
+
+
+def test_the_buttons_of_an_old_notification(db, user):
+    """Yesterday's is still on the phone when today's comes."""
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+
+    def rung(day) -> int:
+        with clock.moved_to(at(day, 22)), db.begin() as s:
+            assert due.fire(s, int(id[1:]))
+            return notices.latest_about(s, user, id)
+
+    def press(notice, minutes=60):
+        return service.answer(s, user, id, notice, lambda s, r: service.later(s, user, r, minutes))
+
+    old, new = rung(23), rung(24)
+    assert old < new
+    with clock.moved_to(at(24, 22, 5)), db.begin() as s:
+        with pytest.raises(NotDone, match="处理过"):
+            press(old)
+        change = press(new)
+        # Pressed twice, or sent twice: put off once.
+        assert press(new).id == change.id
+        singles = [r.next_at for r in service.current(s, user) if r.id != int(id[1:])]
+        assert singles == [at(24, 23, 5)]
 
 
 def test_every_second_week_goes_on_from_the_time_after(db, user):

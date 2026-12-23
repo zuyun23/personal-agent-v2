@@ -115,6 +115,8 @@ class Chore:
     every: float = 5.0
     # Seconds one `do` may take.
     limit: float = 300.0
+    # The longest pause after failures in a row.
+    rest: float = 3600.0
 
 
 @dataclass(frozen=True)

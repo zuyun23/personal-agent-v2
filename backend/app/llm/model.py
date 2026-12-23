@@ -71,6 +71,7 @@ class Model(Protocol):
         may_call: bool = True,
         on_text: OnPiece | None = None,
         as_json: bool = False,
+        think: bool = True,
         purpose: str,
     ) -> Answer: ...
 
@@ -110,6 +111,7 @@ class HttpModel:
         may_call: bool = True,
         on_text: OnPiece | None = None,
         as_json: bool = False,
+        think: bool = True,
         purpose: str,
     ) -> Answer:
         """`purpose` is for the log: it has to show what the calls are spent on."""
@@ -119,9 +121,9 @@ class HttpModel:
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": self._max_tokens,
-            "thinking": {"type": "enabled"},
+            "thinking": {"type": "enabled" if think else "disabled"},
         }
-        if self._effort:
+        if self._effort and think:
             payload["reasoning_effort"] = self._effort
         if tools:
             payload["tools"] = [{"type": "function", "function": tool} for tool in tools]

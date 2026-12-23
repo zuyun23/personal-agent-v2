@@ -5,12 +5,14 @@ Skipped where there is no browser. scripts/test-page.sh runs these in a containe
 
 import asyncio
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.accounts import service
 from app.accounts.models import User
+from app.chat import domain as chat
 from app.chat.models import Turn
 from app.core.db import lock_user
 from app.domains.memory import domain as memory
@@ -18,6 +20,7 @@ from app.kernel import changes, notices
 from app.llm.model import ModelError
 from tests.conftest import FakeModel, Says, call
 from tests.test_chat import Shelf
+from tests.test_pictures import drawn
 
 playwright = pytest.importorskip("playwright.async_api")
 expect = playwright.expect
@@ -291,3 +294,16 @@ async def test_a_reminder_on_top_until_it_is_closed(serve, open_page, db):
         await page.reload()
         await expect(page.locator(".answer")).to_have_count(2)
         await expect(page.locator("#notices li")).to_have_count(0)
+
+
+async def test_pictures_from_the_phone_are_shown(serve, open_page, db):
+    async with serve(FakeModel(Says("一片红色。")), [chat.domain()]) as device:
+        id = uuid4()
+        await device.http.post("/api/pictures", params={"id": str(id)}, content=drawn((300, 200)))
+        wanted = {"client_id": str(uuid4()), "text": "", "pictures": [str(id)]}
+        await device.events((await device.http.post("/api/messages", json=wanted)).json())
+        async with open_page(device) as page:
+            image = page.locator(".user img")
+            await expect(image).to_be_visible()
+            assert await image.evaluate("i => i.decode().then(() => i.naturalWidth)") == 300
+            await expect(page.locator(".said")).to_have_count(0)

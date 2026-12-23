@@ -13,6 +13,9 @@ from app.chat.models import Message, Turn
 from app.chat.store import SILENT, post
 from app.core.clock import now
 
+# What stands for a message without words. What is on the pictures is not what the user said.
+ONLY_PICTURES = "（发来图片，没有写字）"
+
 __all__ = ["SILENT", "Exchange", "ask", "exchanges", "last_said", "post"]
 
 
@@ -57,7 +60,7 @@ def exchanges(
         Exchange(
             turn.closed_seq,
             turn.id,
-            asked.text if asked else None,
+            (asked.text or ONLY_PICTURES) if asked else None,
             said.text if said else None,
             (asked or said).created_at if asked or said else turn.created_at,
         )

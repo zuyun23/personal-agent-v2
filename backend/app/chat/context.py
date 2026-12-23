@@ -53,7 +53,8 @@ def _marked(line: Line, zone: ZoneInfo) -> dict[str, str]:
     mark = moment(line.at.astimezone(zone))
     if line.role == "task":
         mark += "，系统按对方的设置发起，不是对方刚说的话"
-    return {"role": "user", "content": f"［{mark}］\n{line.text}"}
+    said = filter(None, (f"［{mark}］", line.text, *line.pictures))
+    return {"role": "user", "content": "\n".join(said)}
 
 
 def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
@@ -68,7 +69,7 @@ def recent(earlier: Sequence[Line], at: datetime) -> list[Line]:
                 break
             if len(line.text) > BEFORE_PAUSE_CHARS:
                 line = replace(line, text=line.text[:BEFORE_PAUSE_CHARS] + "……")
-        room -= len(line.text)
+        room -= len(line.text) + sum(map(len, line.pictures))
         if room < 0:
             break
         kept.append(line)

@@ -16,7 +16,7 @@ LAYERS = [
     ("app.core",),
     ("app.accounts", "app.llm"),
     ("app.kernel",),
-    ("app.chat",),
+    ("app.chat", "app.phone"),
     ("app.domains",),
     ("app.areas", "app.cli", "app.main"),
 ]

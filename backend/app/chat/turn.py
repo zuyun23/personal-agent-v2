@@ -7,12 +7,13 @@ what the model says it did.
 import asyncio
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.chat import context, engine, store
+from app.chat import context, engine, pictures, store
 from app.chat.events import Teller
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
@@ -33,6 +34,7 @@ class Turn:
     ) -> None:
         self._db, self._model, self._work, self._domains = db, model, work, domains
         self._tools = [tool for domain in domains for tool in domain.tools]
+        self._tools.append(pictures.tool(db, model))
         self._asking = Asking(
             work.user_id, work.timezone, work.question.at, work.turn_id, work.question.text
         )
@@ -60,6 +62,11 @@ class Turn:
         if self._work.last_event:
             # Cut off by a restart: what was shown of an unfinished piece is written anew.
             await self._tell.text_is(engine.said(self._transcript))
+        if self._work.with_pictures:
+            await self._tell.status("pictures", "正在看图片")
+            sent = await pictures.read_in_time(self._db, self._work.with_pictures)
+            question = replace(self._work.question, pictures=tuple(map(pictures.words, sent)))
+            self._work = replace(self._work, question=question)
         # Refused the last time, with some of it done: nothing is done twice, only told.
         tools = [] if self._work.already_done else self._tools
         if self._work.unasked:

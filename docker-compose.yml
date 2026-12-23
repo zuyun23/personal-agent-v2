@@ -27,6 +27,10 @@ services:
     env_file: .env
     environment:
       AGENT_DATABASE_URL: postgresql+psycopg://agent:${AGENT_DB_PASSWORD}@db:5432/agent
+      AGENT_PHONE_RELEASES: /srv/phone
+    volumes:
+      # 手机 app 的新版本放在这里，手机自己会来取。
+      - ./data/phone:/srv/phone:ro
     ports:
       - "127.0.0.1:${AGENT_PORT:-8100}:8000"
 

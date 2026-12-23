@@ -3,7 +3,7 @@ area is adding it here."""
 
 from collections.abc import Sequence
 
-from app.chat import search
+from app.chat import domain as chat
 from app.core.config import Settings
 from app.domains import web
 from app.domains.memory import domain as memory
@@ -20,7 +20,7 @@ def everything(settings: Settings) -> list[Domain]:
             reminders.domain(),
             money.domain(),
             outreach.domain(),
-            search.domain(),
+            chat.domain(),
             web.domain(settings),
         ]
     )

@@ -543,3 +543,32 @@ def test_all_receipts_can_be_undone(db):
     }
     assert written == set(UNDO)
     assert Change.__table__.c.kind.type.length >= max(map(len, written))
+
+
+async def test_the_page_shows_it_and_strikes_out(serve, db):
+    async with serve(FakeModel(), [domain()]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            people.introduce(session, user, None, "阿青", "老婆", ("青青",))
+            people.set_day(
+                session, user, None, people.find(session, user, "老婆"), "生日", Yearly(5, 4)
+            )
+            add(session, user, "不吃香菜", quote="我不吃香菜的")
+            add(session, user, "在学游泳", about="阿青")
+        page = (await device.http.get("/api/memory")).json()
+        [person], [note] = page["people"], page["notes"]
+        assert (person["name"], person["other_names"]) == ("阿青", ["青青"])
+        assert person["days"][0]["date"] == "5月4日" and person["notes"][0]["text"] == "在学游泳"
+        assert (note["text"], note["quote"], note["doubted"]) == ("不吃香菜", "我不吃香菜的", False)
+        for url in (f"notes/{note['id']}", f"days/{person['days'][0]['id']}"):
+            done = await device.http.delete(f"/api/memory/{url}")
+            assert done.json()["receipt"]["can_undo"]
+            assert (await device.http.delete(f"/api/memory/{url}")).status_code == 409
+        page = (await device.http.get("/api/memory")).json()
+        assert page["notes"] == [] == page["people"][0]["days"]
+        receipt = done.json()["receipt"]["id"]
+        assert (await device.http.post(f"/api/changes/{receipt}/undo")).status_code == 200
+        assert (await device.http.get("/api/memory")).json()["people"][0]["days"]
+    async with serve(FakeModel(), [domain()], name="小周") as other:
+        assert (await other.http.get("/api/memory")).json() == {"people": [], "notes": []}
+        assert (await other.http.delete(f"/api/memory/notes/{note['id']}")).status_code == 409

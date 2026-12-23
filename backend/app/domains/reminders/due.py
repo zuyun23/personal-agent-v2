@@ -12,7 +12,7 @@ from app.chat import public as chat
 from app.core.clock import now
 from app.core.db import lock_user
 from app.domains.reminders.models import Reminder
-from app.domains.reminders.service import zone_of
+from app.domains.reminders.service import ref, zone_of
 from app.kernel import notices
 from app.kernel.domain import Chore, Kit
 
@@ -75,7 +75,7 @@ def fire(session: Session, reminder_id: int) -> UUID | None:
     late = f"原定{local.month}月{local.day}日 {local:%H:%M}" if at - meant > LATE else ""
     if reminder.instruction is None:
         reminder.told_at = at
-        notices.notify(session, user_id, key, "reminder", reminder.text, late)
+        notices.notify(session, user_id, key, "reminder", reminder.text, late, ref(reminder))
     else:
         chat.ask(
             session,

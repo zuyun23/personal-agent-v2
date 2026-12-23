@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Without a key the assistant has no web search and says so.
     search_api_key: SecretStr = SecretStr("")
 
+    # Where new versions of the Android app are put for the phones to find. See android/.
+    phone_releases: Path | None = None
+
     # Names this server answers to. Anything else is refused, so that a web page elsewhere
     # cannot reach a server on the user's own machine under a name of its choosing.
     allowed_hosts: list[str] = ["localhost", "127.0.0.1"]

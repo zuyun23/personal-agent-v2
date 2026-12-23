@@ -69,6 +69,7 @@ async def turn(
     earlier: Sequence[str] = (),
     known: str = "",
     task: bool = False,
+    pictures: tuple[str, ...] = (),
     pretend: Callable[[str, Any], Any] = lambda name, arguments: {"done": True},
 ) -> Done:
     """`earlier` are the messages before, the user's first; `known` stands for the briefs."""
@@ -82,7 +83,7 @@ async def turn(
         user_id=uuid4(),
         user_name="小林",
         timezone=ZONE,
-        question=Line("task" if task else "user", message, at),
+        question=Line("task" if task else "user", message, at, pictures=pictures),
         earlier=lines,
         transcript=[],
         steps=[],

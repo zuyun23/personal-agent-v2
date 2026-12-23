@@ -1,14 +1,15 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, model_validator
 
 from app.accounts.api import Me
-from app.chat import store
+from app.chat import pictures, store
 from app.core.clock import now
 from app.core.http import STILL_HERE, Db, News, event_stream, heard
 
@@ -18,14 +19,18 @@ router = APIRouter(prefix="/api", tags=["chat"])
 class Say(BaseModel):
     # Made by the device. Sending the same one again is safe.
     client_id: UUID
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(default="", max_length=8000)
+    # Sent before, see `send_picture`. A picture says enough without words.
+    pictures: list[UUID] = Field(default_factory=list, max_length=pictures.MOST_AT_ONCE)
 
-    @field_validator("text")
-    @classmethod
-    def not_blank(cls, text: str) -> str:
-        if not text.strip():
+    @model_validator(mode="after")
+    def not_empty(self) -> "Say":
+        self.text = self.text.strip()
+        if not self.text and not self.pictures:
             raise ValueError("消息是空的")
-        return text.strip()
+        if len(set(self.pictures)) < len(self.pictures):
+            raise ValueError("同一张图片写了两次")
+        return self
 
 
 @router.get("/messages")
@@ -47,13 +52,42 @@ def messages(
 
 
 @router.post("/messages", status_code=202)
-async def say(body: Say, me: Me, request: Request, db: Db, hub: News) -> dict[str, Any]:
-    message = await db.run(
-        lambda s: store.shown(*store.say(s, me.user_id, body.client_id, body.text))
-    )
+async def say(body: Say, me: Me, request: Request, db: Db, hub: News) -> Any:
+    try:
+        message = await db.run(
+            lambda s: store.told(s, me.user_id, body.client_id, body.text, body.pictures)
+        )
+    except pictures.Missing as missing:
+        ids = [str(id) for id in missing.ids]
+        return JSONResponse({"detail": "图片要重新上传", "missing": ids}, 409)
     request.app.state.runner.wake(me.user_id)
     hub.tell(me.user_id)  # The user's other devices show it too.
     return message
+
+
+@router.post("/pictures", status_code=201)
+async def send_picture(id: UUID, me: Me, request: Request, db: Db) -> dict[str, Any]:
+    """The body is the picture. The device names it, and then names it in a message."""
+    body = bytearray()
+    async for piece in request.stream():
+        body += piece
+        if len(body) > pictures.MOST_BYTES:
+            raise HTTPException(413, "图片太大了，最大 8 MB")
+    try:
+        ready = await asyncio.to_thread(pictures.prepare, bytes(body))
+    except pictures.Unreadable:
+        raise HTTPException(422, "这张图打不开") from None
+    return await db.run(lambda s: pictures.shown(pictures.keep(s, me.user_id, id, *ready)))
+
+
+@router.get("/pictures/{id}")
+def picture(id: UUID, me: Me, db: Db) -> Response:
+    with db.begin() as session:
+        jpeg = pictures.content(session, me.user_id, id)
+    if jpeg is None:
+        raise HTTPException(404, "没有这张图")
+    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+    return Response(jpeg, media_type="image/jpeg", headers=headers)
 
 
 @router.post("/turns/{turn_id}/retry", status_code=202)

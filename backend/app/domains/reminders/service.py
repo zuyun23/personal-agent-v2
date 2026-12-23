@@ -1,6 +1,7 @@
 """Keeping, changing and ending reminders and tasks, each with a receipt."""
 
 import re
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
 from app.domains.reminders.schedule import FARTHEST, Schedule
+from app.kernel import notices
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
 
@@ -183,6 +185,38 @@ def later(session: Session, user_id: UUID, reminder: Reminder, minutes: int) -> 
     new = Schedule(local.date(), local.time())
     text, instruction = reminder.text, reminder.instruction
     return save(session, user_id, None, text, new, instruction, reminder)[1]
+
+
+def answer(
+    session: Session,
+    user_id: UUID,
+    text: str,
+    notice: int | None,
+    do: Callable[[Session, Reminder], Change | None],
+) -> Change | None:
+    """Something done with a reminder, maybe from the notification that told of it. That may be
+    yesterday's, and today's time is not to be ticked off with it. And the answer to the phone
+    may get lost, so the same notification again gets the same receipt."""
+    if notice is not None:
+        done = session.scalar(
+            select(Change).where(
+                Change.user_id == user_id,
+                Change.kind.startswith("reminders."),
+                Change.before["notice"].as_integer() == notice,
+                Change.undone_at.is_(None),
+            )
+        )
+        if done is not None:
+            return done
+    reminder = by_ref(session, user_id, text)
+    if notice is not None and (
+        reminder.told_at is None or notices.latest_about(session, user_id, ref(reminder)) != notice
+    ):
+        raise NotDone("这条提醒已经处理过，或者后来又提醒过了")
+    change = do(session, reminder)
+    if change is not None and notice is not None:
+        change.before = {**change.before, "notice": notice}
+    return change
 
 
 def end(

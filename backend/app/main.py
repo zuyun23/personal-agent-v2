@@ -25,6 +25,7 @@ from app.kernel.api import router as shared
 from app.kernel.domain import Domain, Kit, agenda, briefs
 from app.kernel.loop import Loop
 from app.llm.model import HttpModel, Model
+from app.phone.api import router as phone
 
 WEB = Path(__file__).resolve().parents[2] / "web"
 POLICY = (
@@ -113,6 +114,7 @@ def create_app(
     app.include_router(accounts)
     app.include_router(chat)
     app.include_router(shared)
+    app.include_router(phone)
     for domain in domains:
         if domain.router is not None:
             app.include_router(domain.router)

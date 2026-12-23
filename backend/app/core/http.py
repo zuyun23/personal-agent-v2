@@ -27,10 +27,10 @@ Db = Annotated[Database, Depends(_db)]
 News = Annotated[Hub, Depends(_hub)]
 
 
-async def heard(news: asyncio.Event) -> bool:
+async def heard(news: asyncio.Event, every: float = KEEP_ALIVE) -> bool:
     """Wait for news, but no longer than the connection may stay silent."""
     try:
-        await asyncio.wait_for(news.wait(), KEEP_ALIVE)
+        await asyncio.wait_for(news.wait(), every)
         return True
     except TimeoutError:
         return False

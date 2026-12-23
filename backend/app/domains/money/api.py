@@ -16,7 +16,7 @@ from app.core.errors import NotDone
 from app.core.http import Db, News
 from app.domains.money import book
 from app.domains.money.models import TEXT, Entry
-from app.domains.money.tools import Category, Kind
+from app.domains.money.tools import CATEGORIES, Category, Kind
 from app.kernel import changes
 from app.kernel.changes import Change
 
@@ -89,6 +89,7 @@ def month(
             "unexplained": totals.unexplained,
             "waiting": totals.waiting,
             "categories": [{"name": n, "cents": c} for n, c in totals.categories.items()],
+            "all_categories": CATEGORIES,
             "entries": [_shown(entry, waits) for entry in rows],
         }
 

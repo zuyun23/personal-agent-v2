@@ -1,4 +1,5 @@
 from app.domains.memory import keeper, notes, people, tools
+from app.domains.memory.api import router
 from app.kernel.domain import Domain
 
 
@@ -20,4 +21,5 @@ def domain() -> Domain:
             "memory.day": people.undo_day,
             "memory.day_dropped": people.undo_drop_day,
         },
+        router=router,
     )

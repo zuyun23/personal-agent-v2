@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from app.accounts.api import Me
 from app.core.errors import NotDone
-from app.core.http import STILL_HERE, Db, News, event_stream, heard
+from app.core.http import KEEP_ALIVE, STILL_HERE, Db, News, event_stream, heard
 from app.kernel import changes, notices
 
 router = APIRouter(prefix="/api", tags=["shared"])
@@ -18,16 +18,19 @@ MOST_NOTICES = 50
 
 
 @router.get("/updates")
-async def updates(me: Me, hub: News) -> StreamingResponse:
+async def updates(
+    me: Me, hub: News, every: Annotated[int, Query(ge=5, le=120)] = KEEP_ALIVE
+) -> StreamingResponse:
     """Says that something changed, not what: a new message, an answer, a receipt. The device
-    then reads again what it shows."""
+    then reads again what it shows. `every`: something comes at least that often, in seconds.
+    A phone in a pocket wants it less often than a page, to save its battery."""
 
     async def stream() -> AsyncIterator[str]:
         with hub.listen(me.user_id) as news:
             # What changed between the last look and now was told to nobody.
             news.set()
             while True:
-                if await heard(news):
+                if await heard(news, every):
                     news.clear()
                     yield "event: changed\ndata: {}\n\n"
                 else:

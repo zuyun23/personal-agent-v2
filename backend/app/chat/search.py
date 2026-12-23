@@ -1,21 +1,18 @@
 """Finding something in the chat that is too long ago to be read along."""
 
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
-from sqlalchemy import case, select
+from sqlalchemy import ColumnElement, Row, Select, case, select
 from sqlalchemy.orm import Session
 
-from app.chat.models import Message
-from app.kernel.domain import Asking, Domain, Result, Tool
+from app.chat.models import Message, Picture
+from app.kernel.domain import Asking, Result, Tool
 
-MOST = 12
+MOST, MOST_PICTURES = 12, 4
 AROUND = 160
-
-GUIDE = """\
-# 以前的对话
-- 你只看得到最近的对话。对方提到更早说过的事而你看不到时，用 search_chat 查，不要猜。"""
 
 
 class Search(BaseModel):
@@ -33,23 +30,36 @@ def search(session: Session, asking: Asking, wanted: Search) -> Result:
     words = [word.strip() for word in wanted.words if word.strip()]
     if not words:
         return Result({"error": "要写至少一个词"}, ok=False)
-    has = [Message.text.icontains(word, autoescape=True) for word in words]
-    score = sum((case((one, 1), else_=0) for one in has[1:]), case((has[0], 1), else_=0))
-    query = select(Message).where(Message.user_id == asking.user_id, score > 0)
-    if wanted.after:
-        query = query.where(Message.created_at >= _start(wanted.after, zone))
-    if wanted.before:
-        query = query.where(Message.created_at < _start(wanted.before + timedelta(days=1), zone))
-    # The question itself holds the words too.
-    query = query.where(Message.created_at < asking.at)
-    found = session.scalars(query.order_by(score.desc(), Message.seq.desc()).limit(MOST)).all()
+
+    def best(query: Select, text: ColumnElement[str], most: int) -> Sequence[Row]:
+        """Those with the most of the words in them, the latest first."""
+        has = [case((text.icontains(word, autoescape=True), 1), else_=0) for word in words]
+        score = sum(has[1:], has[0])
+        query = query.where(Message.user_id == asking.user_id, score > 0)
+        if wanted.after:
+            query = query.where(Message.created_at >= _start(wanted.after, zone))
+        if wanted.before:
+            end = _start(wanted.before + timedelta(days=1), zone)
+            query = query.where(Message.created_at < end)
+        # The question itself holds the words too.
+        query = query.where(Message.created_at < asking.at)
+        return session.execute(query.order_by(score.desc(), Message.seq.desc()).limit(most)).all()
+
+    said = best(select(Message), Message.text, MOST)
+    on_pictures = best(
+        select(Message, Picture).join(Picture, Picture.message_id == Message.id),
+        Picture.text,
+        MOST_PICTURES,
+    )
+    found = [(m, "对方" if m.role == "user" else "你", m.text) for (m,) in said]
+    found += [(m, f"对方发的图片 p{p.number} 上", p.text) for m, p in on_pictures]
     lines = [
         {
-            "who": "对方" if message.role == "user" else "你",
+            "who": who,
             "at": f"{message.created_at.astimezone(zone):%Y-%m-%d %H:%M}",
-            "text": _around(message.text, words),
+            "text": _around(text, words),
         }
-        for message in sorted(found, key=lambda message: message.seq)
+        for message, who, text in sorted(found, key=lambda one: one[0].seq)
     ]
     return Result({"found": lines}, note=f"{len(lines)} 条" if lines else "没有找到")
 
@@ -66,19 +76,13 @@ def _around(text: str, words: list[str]) -> str:
     return ("……" if first else "") + piece + ("……" if first + len(piece) < len(text) else "")
 
 
-def domain() -> Domain:
-    return Domain(
-        "chat",
-        tools=[
-            Tool(
-                "search_chat",
-                "在你们以前的对话里找原话。最近的对话你已经看得到，不用查。",
-                Search,
-                "查对话",
-                lambda wanted: "、".join(wanted.words),
-                changes=False,
-                work=search,
-            )
-        ],
-        guide=GUIDE,
+def tool() -> Tool:
+    return Tool(
+        "search_chat",
+        "在你们以前的对话里找原话，也找对方发过的图里的字。最近的对话你已经看得到，不用查。",
+        Search,
+        "查对话",
+        lambda wanted: "、".join(wanted.words),
+        changes=False,
+        work=search,
     )

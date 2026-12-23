@@ -65,7 +65,11 @@ class Row {
       );
       return;
     }
-    this.element.replaceChildren(make("p", "said", message.text), ...receipts(message));
+    this.element.replaceChildren(
+      ...pictures(message),
+      ...(message.text ? [make("p", "said", message.text)] : []),
+      ...receipts(message),
+    );
     this.showWork();
   }
 
@@ -90,6 +94,19 @@ class Row {
     this.live?.close();
     this.live = null;
   }
+}
+
+/** What was sent from the phone. A click opens it whole. */
+function pictures({ pictures: list }) {
+  if (!list?.length) return [];
+  const links = list.map(({ id, width, height }) => {
+    const image = make("img");
+    Object.assign(image, { src: `/api/pictures/${id}`, width, height, loading: "lazy", alt: "发出的图片" });
+    const open = make("a", "", image);
+    Object.assign(open, { href: image.src, target: "_blank", rel: "noopener" });
+    return open;
+  });
+  return [make("div", "pictures", ...links)];
 }
 
 /** The steps of a finished answer, folded into one line. */

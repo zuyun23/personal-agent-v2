@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
     "lunar-python>=1.5,<2",
+    "pillow>=11,<13",
     "psycopg[binary]>=3.2,<4",
     "pydantic-settings>=2.7,<3",
     "sqlalchemy>=2.0.36,<3",
@@ -38,6 +39,8 @@ ignore = ["B008"]  # FastAPI declares dependencies in defaults.
 [tool.ruff.lint.per-file-ignores]
 # Prompts are prose; their lines break where paragraphs do.
 "app/chat/prompt.py" = ["E501"]
+"app/chat/domain.py" = ["E501"]
+"app/chat/pictures.py" = ["E501"]
 "app/domains/*" = ["E501"]
 "evals/*" = ["E501"]
 # Written by a tool, one line for each thing.

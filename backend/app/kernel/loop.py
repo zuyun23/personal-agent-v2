@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 AT_ONCE = 4  # of one kind
 # After a failure, wait this long before trying the same thing again, then longer and longer.
-FIRST_REST, LONGEST_REST = 10.0, 3600.0
+FIRST_REST = 10.0
 
 
 class Loop:
@@ -41,7 +41,7 @@ class Loop:
                 resting.pop(key, None)
             except Exception:
                 _, last = resting.get(key, (0.0, FIRST_REST / 4))
-                rest = min(last * 4, LONGEST_REST)
+                rest = min(last * 4, chore.rest)
                 resting[key] = (time.monotonic() + rest, rest)
                 log.exception("%s failed; trying again in %.0f s", chore.name, rest)
             finally:

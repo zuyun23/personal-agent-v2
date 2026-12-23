@@ -20,26 +20,40 @@ TITLE, BODY = 60, 300
 
 class Notice(Base):
     __tablename__ = "notices"
-    __table_args__ = (Index("uq_notices_user_id_key", "user_id", "key", unique=True),)
+    __table_args__ = (
+        Index("uq_notices_user_id_key", "user_id", "key", unique=True),
+        Index("ix_notices_ref", "user_id", "ref", postgresql_where="ref IS NOT NULL"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     key: Mapped[str] = mapped_column(String(120))
     # What it is about, which is also what a tap opens: chat, reminder or day.
     kind: Mapped[str] = mapped_column(String(20))
+    # The very thing, as its own page calls it: r12. For what can be done from the notice.
+    ref: Mapped[str | None] = mapped_column(String(20))
     title: Mapped[str] = mapped_column(String(TITLE))
     body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
-def notify(session: Session, user_id: UUID, key: str, kind: str, title: str, body: str) -> bool:
+def notify(
+    session: Session,
+    user_id: UUID,
+    key: str,
+    kind: str,
+    title: str,
+    body: str,
+    ref: str | None = None,
+) -> bool:
     """False when this occasion was told already. The transaction has to hold the user's lock;
     tell the hub after it."""
     title = title if len(title) <= TITLE else title[: TITLE - 1] + "…"
     body = body if len(body) <= BODY else body[: BODY - 1] + "…"
     stored = session.scalar(
         insert(Notice)
-        .values(user_id=user_id, key=key, kind=kind, title=title, body=body, created_at=now())
+        .values(user_id=user_id, key=key, kind=kind, ref=ref, title=title, body=body)
+        .values(created_at=now())
         .on_conflict_do_nothing(index_elements=["user_id", "key"])
         .returning(Notice.id)
     )
@@ -62,6 +76,12 @@ def since(session: Session, user_id: UUID, at: datetime) -> Sequence[Notice]:
     ).all()
 
 
+def latest_about(session: Session, user_id: UUID, ref: str) -> int | None:
+    return session.scalar(
+        select(func.max(Notice.id)).where(Notice.user_id == user_id, Notice.ref == ref)
+    )
+
+
 def last(session: Session, user_id: UUID) -> int:
     return session.scalar(select(func.max(Notice.id)).where(Notice.user_id == user_id)) or 0
 
@@ -70,6 +90,7 @@ def shown(notice: Notice) -> dict[str, Any]:
     return {
         "id": notice.id,
         "kind": notice.kind,
+        "ref": notice.ref,
         "title": notice.title,
         "body": notice.body,
         "at": notice.created_at.isoformat(),

@@ -2,6 +2,7 @@
 one of the caller's."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from app.accounts.models import User
+from app.chat import pictures
 from app.chat.models import MESSAGE_SEQ, Message, Turn, TurnEvent
 from app.core.clock import now
 from app.core.db import lock_user
@@ -23,6 +25,7 @@ MOST_ATTEMPTS = 5
 RESTS = [timedelta(minutes=m) for m in (2, 5, 15, 30)]
 # What the model answers when an instruction leaves it to it whether there is anything to say.
 SILENT = "没有要说的"
+EARLIER_PICTURES, EARLIER_PICTURE_CHARS = 6, 800
 
 
 class TakenOver(Exception):
@@ -38,6 +41,8 @@ class Line:
     at: datetime
     # Said by the assistant without a question before it.
     unasked: bool = False
+    # What is on the pictures sent with it, as `pictures.words` has it.
+    pictures: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,11 +63,15 @@ class Work:
     # What this turn had stored before the model refused to go on. Not to be done again.
     already_done: list[str]
     unasked: bool = False
+    # The question, when it came with pictures. They may still have to be read.
+    with_pictures: UUID | None = None
 
 
-def say(session: Session, user_id: UUID, client_id: UUID, text: str) -> tuple[Message, Turn]:
+def say(
+    session: Session, user_id: UUID, client_id: UUID, text: str, with_pictures: Sequence[UUID] = ()
+) -> tuple[Message, Turn]:
     """Store a message and the turn that will answer it. The same client_id again returns the
-    first ones."""
+    first ones, whatever became of the pictures. Raises pictures.Missing."""
     seq = session.scalar(select(MESSAGE_SEQ.next_value()))
     message_id = session.scalar(
         insert(Message)
@@ -73,6 +82,7 @@ def say(session: Session, user_id: UUID, client_id: UUID, text: str) -> tuple[Me
     if message_id is not None:
         session.add(Turn(user_id=user_id, question_id=message_id))
         session.flush()
+        pictures.bind(session, user_id, message_id, with_pictures)
     row = session.execute(
         select(Message, Turn)
         .join(Turn, Turn.question_id == Message.id)
@@ -96,7 +106,19 @@ def timeline(
         query = query.where(tuple_(Message.place, Message.seq) < before)
     found = session.execute(query).all()[::-1]
     receipts = changes.of_turns(session, [turn.id for _, turn in found if turn is not None])
-    return [shown(m, turn, receipts.get(turn.id, []) if turn else []) for m, turn in found]
+    sent = pictures.of_messages(session, [m.id for m, _ in found if m.role == "user"])
+    return [
+        shown(m, turn, receipts.get(turn.id, []) if turn else [], sent.get(m.id, ()))
+        for m, turn in found
+    ]
+
+
+def told(
+    session: Session, user_id: UUID, client_id: UUID, text: str, with_pictures: Sequence[UUID] = ()
+) -> dict[str, Any]:
+    """`say`, and the message as the device gets it back."""
+    message, turn = say(session, user_id, client_id, text, with_pictures)
+    return shown(message, turn, [], pictures.of_messages(session, [message.id])[message.id])
 
 
 def owned_turn(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
@@ -156,6 +178,9 @@ def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> W
     last_event = session.scalar(
         select(func.coalesce(func.max(TurnEvent.seq), 0)).where(TurnEvent.turn_id == turn.id)
     )
+    before = session.execute(earlier).all()
+    sent = pictures.of_messages(session, [m.id for m, _ in before] + [turn.question_id])
+    seen = _pictures_before([m.id for m, _ in before], sent)
     return Work(
         turn_id=turn.id,
         user_id=user_id,
@@ -163,8 +188,8 @@ def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> W
         timezone=user.timezone,
         question=question,
         earlier=[
-            Line(m.role, m.text, m.created_at, origin not in (None, "user"))
-            for m, origin in reversed(session.execute(earlier).all())
+            Line(m.role, m.text, m.created_at, origin not in (None, "user"), seen.get(m.id, ()))
+            for m, origin in reversed(before)
         ],
         transcript=list(turn.transcript),
         steps=list(turn.steps),
@@ -173,7 +198,21 @@ def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> W
         last_event=last_event or 0,
         unasked=not answers,
         already_done=[] if turn.transcript else changes.texts(session, _receipts(turn)),
+        with_pictures=turn.question_id if turn.question_id in sent else None,
     )
+
+
+def _pictures_before(
+    latest_first: Sequence[UUID], sent: dict[UUID, list[pictures.Picture]]
+) -> dict[UUID, tuple[str, ...]]:
+    """The last few of the chat with what is on them, shortened, and the others by name."""
+    left, seen = EARLIER_PICTURES, {}
+    for id in latest_first:
+        for picture in reversed(sent.get(id, ())):
+            most = EARLIER_PICTURE_CHARS if left > 0 else 0
+            seen[id] = (pictures.words(picture, most), *seen.get(id, ()))
+            left -= 1
+    return seen
 
 
 def _receipts(turn: Turn) -> list[int]:
@@ -329,6 +368,7 @@ def retry(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
         .returning(Turn)
     )
     if turn is not None:
+        pictures.read_again(session, turn.question_id)
         # The failure is no longer how it ends; the numbers go on, so no device misses one.
         last = session.scalar(select(func.max(TurnEvent.seq)).where(TurnEvent.turn_id == turn_id))
         session.execute(delete(TurnEvent).where(TurnEvent.turn_id == turn_id))
@@ -352,7 +392,10 @@ def put_back(session: Session) -> None:
 
 
 def shown(
-    message: Message, turn: Turn | None, receipts: list[dict[str, Any]] | None = None
+    message: Message,
+    turn: Turn | None,
+    receipts: list[dict[str, Any]] | None = None,
+    sent: Sequence[pictures.Picture] = (),
 ) -> dict[str, Any]:
     """A message as the devices get it. Receipts are under the answer; if there is none, with
     the question."""
@@ -378,5 +421,6 @@ def shown(
             "client_id": str(message.client_id),
             "turn": {"id": str(turn.id), "status": turn.status, "error": turn.error},
             "receipts": receipts or [] if turn.answer_id is None else [],
+            "pictures": [pictures.shown(picture) for picture in sent],
         }
     return line
