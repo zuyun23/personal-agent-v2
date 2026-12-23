@@ -166,7 +166,9 @@ async def test_unsent_messages_stay_with_their_account(serve, open_page, db):
         await page.click("#pair-form button")
         await say(page, "我是小周")
         await expect(page.locator("article")).to_have_text(["我是小周", "好的。"])
-        assert (await device.chat())["messages"] == []
+        # It may have been sent before the sign-out, and then to whom it belongs.
+        said = [m["text"] for m in (await device.chat())["messages"]]
+        assert said in ([], ["小林的话"], ["小林的话", "好的。"])
 
 
 HOSTILE = """

@@ -52,12 +52,12 @@ class _Notebook:
         arguments: BaseModel | None,
         result: Result | None,
         transcript: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         if arguments is not None:
             self._done.calls.append((call.name, arguments))
         if result is None:
             result = Result(self._pretend(call.name, arguments))
-        return engine.tool_message(call, result)
+        return engine.tool_message(call, result), result.ok
 
 
 async def turn(

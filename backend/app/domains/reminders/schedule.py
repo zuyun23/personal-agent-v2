@@ -95,3 +95,19 @@ def _monday(day: date) -> date:
 
 def _words(day: date) -> str:
     return f"{day.year}年{day.month}月{day.day}日"
+
+
+def moved(usual: datetime, later: bool, to: time) -> datetime:
+    """This one time at another hour. “晚点，十一点” of something at 22:00 is 23:00, and of
+    something at 23:30 “十二点半” is after midnight: the first such hour after the usual time, or
+    the last one before it."""
+    day = usual.date()
+    hours = {to, to.replace(hour=(to.hour + 12) % 24)} if to.hour <= 12 else {to}
+    times = [
+        datetime.combine(day + timedelta(days=n), hour, usual.tzinfo)
+        for n in (-1, 0, 1)
+        for hour in hours
+    ]
+    if later:
+        return min(at for at in times if at > usual)
+    return max(at for at in times if at < usual)

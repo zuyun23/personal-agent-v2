@@ -23,7 +23,7 @@ from app.domains.memory import people
 from app.domains.reminders import due, service, tools
 from app.domains.reminders.domain import domain
 from app.domains.reminders.models import Reminder
-from app.domains.reminders.schedule import Schedule
+from app.domains.reminders.schedule import Schedule, moved
 from app.kernel import changes, notices
 from app.kernel.domain import Asking, Domain, Kit, agenda, briefs
 from tests.conftest import FakeModel, Says, call
@@ -553,3 +553,59 @@ def test_in_a_while(db, user):
     assert late == Schedule(date(2027, 1, 1), time(0, 15))
     with pytest.raises(NotDone):
         tools.SaveReminder(text="关火", in_minutes=30, date="2026-12-24").schedule(START)
+
+
+@pytest.mark.parametrize(
+    ("usual", "later", "to", "meant"),
+    [
+        ((23, 22), True, "11:00", (23, 23)),
+        ((23, 22), True, "23:00", (23, 23)),
+        ((23, 23, 30), True, "00:30", (24, 0, 30)),
+        ((23, 23, 30), True, "12:30", (24, 0, 30)),
+        ((23, 7), True, "08:00", (23, 8)),
+        ((23, 19), True, "20:30", (23, 20, 30)),
+        ((23, 9), True, "03:00", (23, 15)),
+        ((23, 20), False, "07:00", (23, 19)),
+        ((23, 7), False, "06:30", (23, 6, 30)),
+        ((23, 0, 30), False, "11:00", (22, 23)),
+    ],
+)
+def test_this_one_time_at_another_hour(usual, later, to, meant):
+    assert moved(at(*usual), later, time.fromisoformat(to)) == at(*meant)
+
+
+def test_only_this_time(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        asking = Asking(user, "Asia/Shanghai", clock.now())
+        daily = {"text": "吃药", "date": "2026-12-23", "time": "22:00", "repeat": "daily"}
+        id = tools.save_reminder(s, asking, tools.SaveReminder(**daily)).data["id"]
+
+        def change(**wanted):
+            return tools.change_this_time(s, asking, tools.ThisTime(id=id, **wanted))
+
+        done = change(change="later", time="11:00")
+        assert "12月23日 23:00" in done.data["this_time"]
+        assert "12月24日 22:00" in done.data["usual"]
+        single, kept = service.current(s, user)
+        assert (kept.schedule.repeat, single.schedule.repeat) == ("daily", "once")
+        assert kept.next_at == at(24, 22) and single.next_at == at(23, 23)
+        assert change(change="skip").note == "这次不提醒" and kept.next_at == at(25, 22)
+        assert (
+            change(change="earlier", minutes=30)
+            .data["this_time"]
+            .startswith("2026年12月25日 21:30")
+        )
+        for wrong in ({"change": "later"}, {"change": "later", "time": "23:00", "minutes": 5}):
+            with pytest.raises(NotDone):
+                change(**wrong)
+        with pytest.raises(NotDone, match="不重复"):
+            tools.change_this_time(s, asking, tools.ThisTime(id=service.ref(single), change="skip"))
+
+
+def test_every_second_week_goes_on_from_the_time_after(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        asking = Asking(user, "Asia/Shanghai", clock.now())
+        wanted = {"text": "浇花", "date": "2026-12-24", "time": "9:00".zfill(5), "repeat": "weekly"}
+        saved = tools.save_reminder(s, asking, tools.SaveReminder(**wanted, every=2))
+        tools.change_this_time(s, asking, tools.ThisTime(id=saved.data["id"], change="skip"))
+        assert service.current(s, user)[0].next_at == at(7, 9, month=1, year=2027)

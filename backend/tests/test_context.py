@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 from app.chat import context
@@ -27,6 +27,8 @@ def test_the_model_knows_when_each_message_was_sent():
         already_done=[],
     )
     system, *rest = context.messages(work, ["搜网页"])
+    beside = rest.pop(-2)
+    assert beside["role"] == "system" and beside["content"].startswith("［日历］")
     assert "小林" in system["content"] and "搜网页" in system["content"]
     assert [m["content"] for m in rest] == [
         "［2026年12月23日 星期三 20:56］\n今天冷吗",
@@ -35,6 +37,15 @@ def test_the_model_knows_when_each_message_was_sent():
     ]
     # Without tools it says so rather than promise a search.
     assert "还不能上网" in context.messages(work, [])[0]["content"]
+
+
+def test_a_calendar_of_three_weeks():
+    lines = context.calendar(date(2026, 12, 23)).splitlines()
+    assert lines[1].startswith("上周：一 12月14日，") and lines[1].endswith("日 12月20日")
+    assert lines[2].startswith("这周：一 12月21日，") and lines[3].endswith("日 1月3日")
+    assert lines[4] == "今天是2026年12月23日。"
+    # On a Sunday the week is not over yet.
+    assert "这周：一 12月21日" in context.calendar(date(2026, 12, 27))
 
 
 def test_only_the_end_of_an_earlier_talk_is_kept():

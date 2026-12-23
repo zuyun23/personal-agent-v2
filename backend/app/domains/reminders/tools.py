@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date as Day
 from datetime import datetime, timedelta
 from datetime import time as Clock
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import NotDone
 from app.domains.reminders import service
 from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
-from app.domains.reminders.schedule import Repeat, Schedule
+from app.domains.reminders.schedule import Repeat, Schedule, moved
 from app.kernel.changes import Change
 from app.kernel.domain import Asking, Result, Tool
 
@@ -23,8 +24,8 @@ GUIDE = """\
 - 没说几点就按常理定一个，回复里说清楚定在几点。日子说得含糊（“过几天”“有空的时候”）又不是待办，先问是哪天。
 - 对方只是提到一件有日子的事，没有要你提醒，不要自己设，可以问一句要不要。
 - 改时间、推迟、换内容，用［提醒和定时任务］里原来那条的编号改，不要另设一条。原来那条说的是同一件事才改；换了一件事、一个城市、一个人，就新设一条，原来的留着。
-- 重复的只有这一次不用、或者要换时间：把原来那条的 date 写成再下一次的日子，其余照旧，这一次就不会响；换时间的再另设一个一次性的。推迟总是比原来那次晚：原定 20:00 的事“推到九点”是 21:00，不是上午。
-- 对方说做完了、不用了，用 end_reminders。标着“提醒过，还没说做没做”的，合适时可以顺口问一句。
+- 重复的只有这一次要推迟、提前或不用（“今晚晚点再叫我”“明天不用”），用 change_this_time，不要动原来那条。
+- 对方说做完了、不用了，用 end_reminders。标着“提醒过，还没说做没做”的，对方说到相关的事时可以问一句，别的时候不要追问。
 - 最短每天一次。一天要提醒几次，就设几条；做不到一直盯着，只能按定好的时间去查。
 - 家人朋友的生日、纪念日用 save_person 记，到那天会自动通知，不用再设提醒。"""
 
@@ -77,13 +78,16 @@ class When(BaseModel):
                 raise NotDone("写了 in_minutes 就不要再写日期、时间和重复")
             then = at + timedelta(minutes=self.in_minutes)
             return Schedule(then.date(), then.time().replace(second=0, microsecond=0))
-        if self.date is None:
+        first = self.date
+        if first is None and self.repeat in ("daily", "weekly"):
+            first = at.date()  # From now on.
+        if first is None:
             if self.time or self.repeat != "once":
                 raise NotDone("要写是哪天，重复的写第一次是哪天")
             return None
         at = Clock.fromisoformat(self.time) if self.time else NINE
         return Schedule(
-            self.date,
+            first,
             at.replace(second=0, microsecond=0, tzinfo=None),
             self.repeat,
             self.every,
@@ -109,6 +113,20 @@ class SaveTask(When):
     id: str | None = Field(
         None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
     )
+
+
+class ThisTime(BaseModel):
+    id: str = Field(description="重复的那条的编号，如 r3")
+    change: Literal["later", "earlier", "skip"] = Field(description="这一次推迟、提前，还是不用了")
+    time: str | None = Field(
+        None, description="改到几点，照对方说的写，如 11:00；是早上还是晚上由程序按平时的时间算"
+    )
+    minutes: int | None = Field(None, ge=1, le=1440, description="只说了晚多久、早多久时写")
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, value: str | None) -> str | None:
+        return value and f"{Clock.fromisoformat(value.zfill(5)):%H:%M}"
 
 
 class EndReminders(BaseModel):
@@ -166,6 +184,46 @@ def save_task(session: Session, asking: Asking, wanted: SaveTask) -> Result:
     return _saved(session, asking, *saved)
 
 
+def change_this_time(session: Session, asking: Asking, wanted: ThisTime) -> Result:
+    """The next time only: the repeating one goes on with the time after it, and a single one
+    takes its place."""
+    old = service.by_ref(session, asking.user_id, wanted.id)
+    usual, when = old.next_at, old.schedule
+    if usual is None or when is None or when.repeat == "once":
+        raise NotDone("这条不重复，直接改它")
+    zone = ZoneInfo(asking.timezone)
+    after = when.next(usual, zone)
+    if after is None:
+        raise NotDone("这是最后一次了，直接改它")
+    usual = usual.astimezone(zone)
+    single = None
+    if wanted.change != "skip":
+        if (wanted.time is None) == (wanted.minutes is None):
+            raise NotDone("写改到几点，或者早晚多少分钟，写一个")
+        later = wanted.change == "later"
+        if wanted.time:
+            single = moved(usual, later, Clock.fromisoformat(wanted.time))
+        else:
+            single = usual + timedelta(minutes=wanted.minutes) * (1 if later else -1)
+        if single <= asking.at:
+            raise NotDone(f"{single:%H:%M} 已经过去了")
+    # The day it begins says where a repetition counts from, so it moves to the next time.
+    rest = replace(when, first=after.astimezone(zone).date())
+    user_id, turn_id = asking.user_id, asking.turn_id
+    service.save(session, user_id, turn_id, old.text, rest, old.instruction, old)
+    told: dict[str, object] = {"usual": f"{old.text}照旧，下次 {_moment(asking, after)}"}
+    if single:
+        once = Schedule(single.date(), single.time())
+        service.save(session, user_id, turn_id, old.text, once, old.instruction)
+        told["this_time"] = _moment(asking, single)
+    note = f"这次改到 {told['this_time']}" if single else "这次不提醒"
+    return Result(told, about=old.text, note=note)
+
+
+def _moment(asking: Asking, at: datetime) -> str:
+    return service.moment(at, ZoneInfo(asking.timezone), _here(asking).date())
+
+
 def end_reminders(session: Session, asking: Asking, wanted: EndReminders) -> Result:
     found = [service.by_ref(session, asking.user_id, id) for id in dict.fromkeys(wanted.ids)]
     done = wanted.why == "done"
@@ -191,6 +249,15 @@ def tools() -> list[Tool]:
             "设定时任务",
             lambda w: w.title,
             work=save_task,
+            changes=True,
+        ),
+        Tool(
+            "change_this_time",
+            "重复的提醒或定时任务，只有接下来这一次推迟、提前或者不用，以后照旧。",
+            ThisTime,
+            "改这一次",
+            lambda w: "",
+            work=change_this_time,
             changes=True,
         ),
         Tool(

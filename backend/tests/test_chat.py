@@ -276,9 +276,11 @@ async def test_messages_sent_meanwhile_wait_their_turn(serve):
         two = await device.say("第二条")
         hold.set()
         assert written(await device.events(two)) == "第二个回答。"
-        said = [m["content"].split("\n")[-1] for m in model.asked[1][1:]]
-        assert said == ["第一条", "第一个回答。", "第二条"]
-        assert [m["content"].split("\n")[-1] for m in model.asked[0][1:]] == ["第一条"]
+        read = [
+            [m["content"].split("\n")[-1] for m in asked if m["role"] != "system"]
+            for asked in model.asked
+        ]
+        assert read == [["第一条"], ["第一条", "第一个回答。", "第二条"]]
         texts = [m["text"] for m in (await device.chat())["messages"]]
         assert texts == ["第一条", "第一个回答。", "第二条", "第二个回答。"]
 
@@ -437,7 +439,11 @@ async def test_a_turn_that_keeps_stopping_the_server_is_given_up(serve, db):
         turn = store.say(session, user, uuid4(), "坏的")[1]
         turn.status, turn.attempts = "running", store.MOST_ATTEMPTS
     async with serve(FakeModel()) as device:
-        turn = (await device.chat())["messages"][-1]["turn"]
+        for _ in range(100):  # The server looks at what was left right after it has started.
+            turn = (await device.chat())["messages"][-1]["turn"]
+            if turn["status"] != "running":
+                break
+            await asyncio.sleep(0.05)
         assert (turn["status"], turn["error"]) == ("failed", "internal")
 
 

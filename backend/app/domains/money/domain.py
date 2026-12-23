@@ -1,0 +1,55 @@
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from app.domains.money import api, book, tools
+from app.kernel.domain import Asking, Domain
+
+RECENT, OPEN = 5, 3
+# How far back a payment nobody explained is still worth asking about.
+LOOK_BACK = timedelta(days=14)
+
+
+def brief(session: Session, asking: Asking) -> str:
+    """Short, for it is read before every answer: the rest is a tool call away."""
+    zone = ZoneInfo(asking.timezone)
+    today = asking.at.astimezone(zone).date()
+    first, last = book.month_of(today)
+    rows = book.between(session, asking.user_id, min(first, today - LOOK_BACK), last)
+    if not rows:
+        return ""
+    waits = book.waiting(session, rows)
+    totals = book.add_up([entry for entry in rows if entry.day >= first], waits)
+    month = f"{today.month}月到今天支出 {book.yuan(totals.net)} 元"
+    if totals.unexplained:
+        month += f"，其中 {book.yuan(totals.unexplained)} 元没说明用途"
+    if totals.waiting:
+        month += f"，另有 {book.yuan(totals.waiting)} 元可能重复，没算进来"
+    if totals.earned:
+        month += f"；收入 {book.yuan(totals.earned)} 元"
+    lines = ["［账本］", month + "。", "最近几笔："]
+    recent = rows[:RECENT]
+    lines += [f"- {tools.line(entry, zone, waits)}" for entry in recent]
+    unclear = [e for e in rows if (e.text is None or e.id in waits) and e not in recent]
+    if unclear:
+        lines.append(f"更早还有 {len(unclear)} 笔没弄清的付款：")
+        lines += [f"- {tools.line(entry, zone, waits)}" for entry in unclear[:OPEN]]
+    return "\n".join(lines)
+
+
+def domain() -> Domain:
+    """What the user spends and earns, told in the chat or read from payment notices."""
+    return Domain(
+        "money",
+        tools=tools.tools(),
+        guide=tools.GUIDE,
+        brief=brief,
+        undo={
+            "money.saved": book.undo_saved,
+            "money.changed": book.undo_changed,
+            "money.removed": book.undo_removed,
+            "money.merged": book.undo_merged,
+        },
+        router=api.router,
+    )

@@ -91,7 +91,7 @@ class Turn:
         arguments: BaseModel | None,
         result: Result | None,
         transcript: list[dict[str, Any]],
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         def store_it(session: Session, result: Result | None):
             if result is None:
                 lock_user(session, self._work.user_id)
@@ -102,7 +102,7 @@ class Turn:
                 step["receipts"] = changes.made_in(session)
             steps = self._steps if step is None else [*self._steps, step]
             self._save(session, [*transcript, message], steps)
-            return message, steps, step
+            return message, steps, step, result.ok
 
         try:
             stored = await self._db.run(lambda s: store_it(s, result))
@@ -115,10 +115,10 @@ class Turn:
                 log.exception("tool %s failed", tool.name)
                 failure = Result({"error": "没有成功，原因不明"}, ok=False, note="没有成功")
             stored = await self._db.run(lambda s: store_it(s, failure))
-        message, self._steps, step = stored
+        message, self._steps, step, ok = stored
         if step is not None:
             await self._tell.step(step)
-        return message
+        return message, ok
 
     def _save(self, session: Session, transcript: list[dict], steps: list[dict]) -> None:
         store.save_progress(session, self._work, transcript, steps, self._usage)

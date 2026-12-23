@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -32,8 +32,19 @@ def messages(
         done = "\n".join(f"- {text}" for text in work.already_done)
         known += f"\n\n这条消息已经做好了这些：\n{done}\n"
         known += "现在不能再做别的，只告诉对方做好了什么、什么没做。"
-    beside = [{"role": "system", "content": known.strip()}] if known else []
-    return [system, *marked[:-1], *beside, marked[-1]]
+    known = f"{calendar(work.question.at.astimezone(zone).date())}\n\n{known}".strip()
+    return [system, *marked[:-1], {"role": "system", "content": known}, marked[-1]]
+
+
+def calendar(today: date) -> str:
+    """Three weeks, one line each: the model is bad at finding out which day 上周日 was."""
+    monday = today - timedelta(days=today.weekday())
+    lines = ["［日历］"]
+    for name, first in (("上周", -7), ("这周", 0), ("下周", 7)):
+        days = [monday + timedelta(days=first + n) for n in range(7)]
+        said = (f"{WEEKDAYS[d.weekday()]} {d.month}月{d.day}日" for d in days)
+        lines.append(f"{name}：{'，'.join(said)}")
+    return "\n".join([*lines, f"今天是{today.year}年{today.month}月{today.day}日。"])
 
 
 def _marked(line: Line, zone: ZoneInfo) -> dict[str, str]:

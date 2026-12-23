@@ -324,6 +324,8 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     if _sound(finding, material):
         if finding.use == "lasting":
             return note
+        if finding.use == "plan":
+            return note.model_copy(update={"until": finding.until or note.until})
         if finding.use == "event":
             until = finding.until or note.until or material.today + UNDATED
             return note.model_copy(update={"until": until})
