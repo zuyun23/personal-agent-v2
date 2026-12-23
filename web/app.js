@@ -58,6 +58,7 @@ class Row {
     this.message = message;
     if (message.role === "assistant") {
       this.element.replaceChildren(
+        ...(message.title ? [make("p", "title", message.title)] : []),
         ...trail(message),
         make("div", "answer", markdown(message.text)),
         ...receipts(message),
@@ -433,7 +434,59 @@ const news = {
   },
 };
 
+// ---- Reminders and other news ----
+
+/** What the server tells unasked. A phone shows it as a notification; here it is a line on top
+ * that stays until it is closed. */
+const notices = {
+  key: "", // One for each account.
+  looking: Promise.resolve(),
+  look() {
+    // One look after the other, so that none of them shows what another one showed.
+    this.looking = this.looking.then(() => this.read()).catch(() => {});
+  },
+  /** The number of the last one, and those not closed yet. The same for all tabs. */
+  get state() {
+    try {
+      return JSON.parse(localStorage.getItem(this.key)) ?? { open: [] };
+    } catch {
+      return { open: [] };
+    }
+  },
+  set state(state) {
+    localStorage.setItem(this.key, JSON.stringify(state));
+    this.show();
+  },
+  async read() {
+    const { last } = this.state;
+    const told = await call("GET", last === undefined ? "/notices" : `/notices?after=${last}`);
+    // What a task wrote is on this page anyway. Another tab may have been here first.
+    const known = new Set(this.state.open.map((notice) => notice.id));
+    const fresh = told.notices.filter(({ id, kind }) => kind !== "chat" && !known.has(id));
+    this.state = { last: told.last, open: [...this.state.open, ...fresh] };
+    if (told.notices.length) await this.read();
+  },
+  show() {
+    const lines = this.state.open.map(({ id, title, body }) => {
+      const line = make("li", "", make("strong", "", title));
+      if (body) line.append(make("span", "note", body));
+      const close = make("button", "quiet", "知道了");
+      close.type = "button";
+      close.onclick = () => {
+        const { last, open } = this.state;
+        this.state = { last, open: open.filter((notice) => notice.id !== id) };
+      };
+      line.append(close);
+      return line;
+    });
+    $("notices").replaceChildren(...lines);
+  },
+};
+
+window.addEventListener("storage", ({ key }) => key === notices.key && notices.show());
+
 async function refresh() {
+  notices.look();
   const page = await call("GET", "/messages");
   // So much was said meanwhile that some of it is missing in between: start from the end again.
   if (page.more && !page.messages.some((message) => rows.has(message.id))) clear();
@@ -452,6 +505,7 @@ function clear() {
 function askToPair() {
   news.close();
   clear();
+  $("notices").replaceChildren();
   $("chat").hidden = true;
   $("pair").hidden = false;
   $("code").focus();
@@ -461,6 +515,8 @@ async function begin(tries = 0) {
   try {
     const me = await call("GET", "/me");
     outbox.key = `unsent ${me.name}`;
+    notices.key = `notices ${me.name}`;
+    notices.show();
     $("pair").hidden = true;
     $("chat").hidden = false;
     await refresh();

@@ -62,8 +62,10 @@ def chores(kit: Kit) -> Sequence[Chore]:
         if unread is None:
             return
         try:
-            async with asyncio.timeout(READ_SECONDS):
-                outcome = await read(kit.model, unread.material)
+            outcome = Outcome()
+            if unread.material.done or any(p.by_user for p in unread.material.passages):
+                async with asyncio.timeout(READ_SECONDS):
+                    outcome = await read(kit.model, unread.material)
             await kit.db.run(lambda s: write(s, unread, outcome))
         except ModelError as error:
             # No answer, no credit, no connection: the piece is not to blame and can wait.

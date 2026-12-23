@@ -111,6 +111,7 @@ def tools() -> list[Tool]:
             "改记忆",
             lambda w: "、".join([*(f.text for f in w.add), *w.end])[:40],
             work=update_notes,
+            changes=True,
         ),
         Tool(
             "save_person",
@@ -119,5 +120,6 @@ def tools() -> list[Tool]:
             "记人物",
             lambda w: w.name,
             work=save_person,
+            changes=True,
         ),
     ]

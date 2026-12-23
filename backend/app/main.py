@@ -22,7 +22,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import Database
 from app.core.hub import Hub
 from app.kernel.api import router as shared
-from app.kernel.domain import Domain, Kit, briefs
+from app.kernel.domain import Domain, Kit, agenda, briefs
 from app.kernel.loop import Loop
 from app.llm.model import HttpModel, Model
 
@@ -79,7 +79,7 @@ def create_app(
                 max_tokens=settings.llm_max_tokens,
             )
         hub = Hub()
-        kit = Kit(db, hub, model or own, partial(briefs, domains))
+        kit = Kit(db, hub, model or own, partial(briefs, domains), partial(agenda, domains))
         runner = Runner(db, hub, kit.model, domains)
         loop = Loop(
             db, [chore for domain in domains if domain.chores for chore in domain.chores(kit)]

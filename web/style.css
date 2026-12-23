@@ -50,9 +50,13 @@ a { color: var(--accent); text-underline-offset: 3px; overflow-wrap: anywhere; }
 #pair-form label { font-size: 0.9rem; }
 #code { padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--field); font-size: 1.25rem; letter-spacing: 0.12em; text-transform: uppercase; }
 
-#chat { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; position: relative; }
+#chat { height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; position: relative; }
 header .quiet { margin-right: -0.5rem; }
 header { display: flex; align-items: center; justify-content: space-between; padding: 0.6rem max(1rem, calc(50% - 21rem)); border-bottom: 1px solid var(--line); }
+#notices { list-style: none; margin: 0; padding: 0; max-height: 30dvh; overflow-y: auto; background: var(--bubble); }
+#notices li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.35rem max(1rem, calc(50% - 21rem)); overflow-wrap: anywhere; }
+#notices .note { margin: 0; color: var(--soft); font-size: 0.9rem; }
+#notices .quiet { margin-left: auto; flex: none; }
 #scroll { overflow-y: auto; overscroll-behavior: contain; }
 #messages { width: min(44rem, 100%); margin: 0 auto; padding: 1.25rem 1rem 2rem; display: flex; flex-direction: column; gap: 1.25rem; }
 article { min-width: 0; }
@@ -84,6 +88,7 @@ article { min-width: 0; }
 .undone > span:first-child { text-decoration: line-through; }
 .note { margin-left: 0.25rem; }
 
+.title { margin: 0 0 0.35rem; color: var(--soft); font-size: 0.9rem; }
 .answer { overflow-wrap: anywhere; }
 .live .answer:not(:empty) { margin-top: 0.75rem; }
 .answer > :first-child { margin-top: 0; }

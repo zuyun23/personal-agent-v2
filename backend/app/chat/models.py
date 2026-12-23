@@ -74,7 +74,12 @@ class Turn(Base):
     # Who began it: "user", or what the assistant did it for, such as "task".
     origin: Mapped[str] = mapped_column(String(20), default="user")
     key: Mapped[str | None] = mapped_column(String(120))
+    title: Mapped[str | None] = mapped_column(String(60))
     instruction: Mapped[str | None] = mapped_column(Text)
+    # Tried again after a failure, but not before this.
+    rests_until: Mapped[datetime | None]
+    # What nobody asked for is of no use later than this.
+    expires_at: Mapped[datetime | None]
     status: Mapped[str] = mapped_column(String(10), default="queued")
     # Counts the times it was taken up. Whoever took it up last may write to it, nobody else.
     attempts: Mapped[int] = mapped_column(default=0)

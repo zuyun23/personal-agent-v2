@@ -1,0 +1,555 @@
+"""Reminders and tasks: when they are due, what happens then, and that it happens once."""
+
+import asyncio
+import json
+from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from app.accounts import service as accounts
+from app.chat import store
+from app.chat.models import Message, Turn
+from app.chat.public import ask
+from app.core import clock
+from app.core.dates import Yearly
+from app.core.db import lock_user
+from app.core.errors import NotDone
+from app.core.hub import Hub
+from app.domains.memory import domain as memory
+from app.domains.memory import people
+from app.domains.reminders import due, service, tools
+from app.domains.reminders.domain import domain
+from app.domains.reminders.models import Reminder
+from app.domains.reminders.schedule import Schedule
+from app.kernel import changes, notices
+from app.kernel.domain import Asking, Domain, Kit, agenda, briefs
+from tests.conftest import FakeModel, Says, call
+from tests.test_chat import Shelf
+
+pytestmark = pytest.mark.anyio
+ZONE = ZoneInfo("Asia/Shanghai")
+START = datetime(2026, 12, 23, 10, 0, tzinfo=ZONE)  # A Wednesday
+UNDO = domain().undo
+
+
+@pytest.fixture
+def user(db):
+    with db.begin() as session:
+        return accounts.add_user(session, "小林").id
+
+
+@pytest.fixture(autouse=True)
+def start():
+    with clock.moved_to(START):
+        yield
+
+
+def at(day, hour, minute=0, month=12, year=2026):
+    return datetime(year, month, day, hour, minute, tzinfo=ZONE)
+
+
+def nexts(schedule, count=4, after=START):
+    found = schedule.checked().times(after, ZONE)
+    return [f"{next(found):%m-%d %H:%M}" for _ in range(count)]
+
+
+# --- when ---
+
+
+@pytest.mark.parametrize(
+    ("schedule", "expected", "words"),
+    [
+        (
+            Schedule(date(2026, 12, 23), time(9), "daily"),
+            ["12-24 09:00", "12-25 09:00", "12-26 09:00", "12-27 09:00"],
+            "每天 09:00",
+        ),
+        (
+            Schedule(date(2026, 12, 23), time(18), "daily", 3),
+            ["12-23 18:00", "12-26 18:00", "12-29 18:00", "01-01 18:00"],
+            "每3天 18:00",
+        ),
+        (
+            Schedule(date(2026, 12, 23), time(8), "weekly", 1, "12345"),
+            ["12-24 08:00", "12-25 08:00", "12-28 08:00", "12-29 08:00"],
+            "工作日 08:00",
+        ),
+        (
+            Schedule(date(2026, 12, 25), time(19), "weekly"),
+            ["12-25 19:00", "01-01 19:00", "01-08 19:00", "01-15 19:00"],
+            "每周的周五 19:00",
+        ),
+        (
+            Schedule(date(2026, 12, 23), time(19), "weekly", 2, "13"),
+            ["12-23 19:00", "01-04 19:00", "01-06 19:00", "01-18 19:00"],
+            "每2周的周一、周三 19:00",
+        ),
+        (
+            Schedule(date(2026, 12, 31), time(9), "monthly"),
+            ["12-31 09:00", "01-31 09:00", "02-28 09:00", "03-31 09:00"],
+            "每月31日 09:00",
+        ),
+        (
+            Schedule(date(2027, 1, 15), time(9), "monthly", 3),
+            ["01-15 09:00", "04-15 09:00", "07-15 09:00", "10-15 09:00"],
+            "每3个月的15日 09:00",
+        ),
+        (
+            Schedule(date(2028, 2, 29), time(9), "yearly"),
+            ["02-29 09:00", "02-28 09:00", "02-28 09:00", "02-28 09:00"],
+            "每年2月29日 09:00",
+        ),
+    ],
+)
+def test_when_it_comes_next(schedule, expected, words):
+    assert nexts(schedule) == expected
+    assert str(schedule.checked()) == words
+
+
+def test_it_ends_on_the_last_day():
+    schedule = Schedule(date(2026, 12, 23), time(9), "daily", last=date(2026, 12, 25))
+    assert [f"{t:%d}" for t in schedule.times(START, ZONE)] == ["24", "25"]
+    assert str(schedule) == "每天 09:00，到2026年12月25日为止"
+
+
+def test_the_clock_on_the_wall_counts_when_the_hour_changes():
+    sydney = ZoneInfo("Australia/Sydney")
+    schedule = Schedule(date(2027, 4, 1), time(9), "daily")
+    found = schedule.times(datetime(2027, 4, 3, 12, tzinfo=sydney), sydney)
+    assert [next(found).astimezone(UTC).hour for _ in range(2)] == [23, 23]
+    found = schedule.times(datetime(2027, 4, 2, 12, tzinfo=sydney), sydney)
+    assert next(found).astimezone(UTC).hour == 22
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        Schedule(date(2026, 12, 23), time(9), "daily", weekdays="1"),
+        Schedule(date(2026, 12, 23), time(9), "daily", last=date(2026, 12, 22)),
+        Schedule(date(2026, 12, 23), time(9)),  # An hour ago
+        Schedule(date(9999, 12, 23), time(9)),
+        Schedule(date(2027, 1, 1), time(9), "yearly", 12),
+    ],
+)
+def test_times_that_make_no_sense(db, user, wrong):
+    with db.begin() as session, pytest.raises(NotDone):
+        service.save(session, user, None, "喝水", wrong)
+
+
+# --- keeping them ---
+
+
+def once(day, hour, minute=0):
+    return Schedule(date(2026, 12, day), time(hour, minute))
+
+
+def save(session, user, text, when=None, instruction=None, old=None):
+    return service.save(session, user, None, text, when, instruction, old)
+
+
+def kept(session, user):
+    return [service.describe(r) for r in service.current(session, user)]
+
+
+def test_the_same_thing_is_not_set_twice(db, user):
+    with db.begin() as session:
+        first, change = save(session, user, "带妈妈去复查", once(24, 15))
+        assert change.text == "设了提醒：带妈妈去复查，2026年12月24日（星期四）15:00"
+        again, nothing = save(session, user, "带妈妈去复查。", once(24, 15))
+        assert again is first and nothing is None
+        other, change = save(session, user, "带妈妈去复查", once(25, 15))
+        assert other is not first and change is not None
+
+
+def test_changing_and_taking_back(db, user):
+    with db.begin() as session:
+        reminder, made = save(session, user, "交房租", once(24, 9))
+        moved = save(session, user, "交房租", once(26, 9), old=reminder)[1]
+        assert "24日（星期四）09:00 → 交房租，2026年12月26日" in moved.text
+        assert save(session, user, "交房租", once(26, 9), old=reminder)[1] is None
+        with pytest.raises(NotDone):
+            changes.undo(session, user, made.id, UNDO)
+        changes.undo(session, user, moved.id, UNDO)
+        assert reminder.next_at == at(24, 9)
+        changes.undo(session, user, made.id, UNDO)
+        assert kept(session, user) == []
+
+
+def test_cancelled_and_taken_back(db, user):
+    with db.begin() as session:
+        daily = save(session, user, "吃药", Schedule(date(2026, 12, 23), time(8), "daily"))[0]
+        single = save(session, user, "取快递", once(23, 18))[0]
+        ended = [service.end(session, user, None, r, done=False) for r in (daily, single)]
+        assert ended[0].text == "取消了提醒：吃药，每天 08:00"
+        assert kept(session, user) == []
+    with clock.moved_to(at(25, 12)), db.begin() as session:
+        # It goes on with the next time. What was for a time that has passed does not.
+        changes.undo(session, user, ended[0].id, UNDO)
+        assert session.get(Reminder, daily.id).next_at == at(26, 8)
+        with pytest.raises(NotDone, match="已经过去"):
+            changes.undo(session, user, ended[1].id, UNDO)
+
+
+def test_something_to_do_some_time(db, user):
+    with db.begin() as session:
+        todo, change = save(session, user, "换灯泡")
+        assert change.text == "设了待办：换灯泡"
+        assert service.end(session, user, None, todo, done=True).text == "做完了：换灯泡"
+        assert kept(session, user) == []
+
+
+def test_only_ones_own(db, user):
+    with db.begin() as session:
+        other = accounts.add_user(session, "小陈").id
+        reminder, _ = save(session, other, "交房租", once(24, 9))
+        for ref in (service.ref(reminder), "r999", "x", "r" + "9" * 30, "r²"):
+            with pytest.raises(NotDone):
+                service.by_ref(session, user, ref)
+
+
+def test_the_same_from_today_or_tomorrow(db, user):
+    with db.begin() as session:
+        for first in (23, 24, 1):
+            daily = Schedule(date(2026, 12, first), time(8), "daily")
+            save(session, user, "吃药", daily)
+        assert len(kept(session, user)) == 1
+        # With a pause of a day, it matters which one it begins with.
+        for first in (24, 25):
+            save(session, user, "浇花", Schedule(date(2026, 12, first), time(8), "daily", 2))
+        assert len(kept(session, user)) == 3
+
+
+def test_other_words_do_not_put_it_off(db, user):
+    daily = Schedule(date(2026, 12, 23), time(8), "daily")
+    with db.begin() as session:
+        reminder = save(session, user, "吃药", daily)[0]
+    with clock.moved_to(at(24, 8)), db.begin() as session:
+        # Due this very moment, and not told yet.
+        reminder = session.get(Reminder, reminder.id)
+        change = save(session, user, "吃降压药", daily, old=reminder)[1]
+        assert reminder.next_at == at(24, 8)
+        changes.undo(session, user, change.id, UNDO)
+        assert reminder.text == "吃药" and reminder.next_at == at(24, 8)
+
+
+def test_what_was_told_since_stays_told(db, user):
+    with db.begin() as session:
+        id = save(session, user, "吃药", Schedule(date(2026, 12, 23), time(20), "daily"))[0].id
+    with clock.moved_to(at(23, 20)):
+        fire_due(db)
+        with db.begin() as session:
+            done = service.end(session, user, None, session.get(Reminder, id), done=True)
+    with clock.moved_to(at(24, 20)):
+        fire_due(db)
+        with db.begin() as session:
+            changes.undo(session, user, done.id, UNDO)
+            assert session.get(Reminder, id).told_at >= at(24, 20)
+
+
+def test_the_next_time_only_skipped(db, user):
+    with db.begin() as session:
+        reminder = save(session, user, "吃药", Schedule(date(2026, 12, 23), time(20), "daily"))[0]
+        change = save(
+            session, user, "吃药", Schedule(date(2026, 12, 24), time(20), "daily"), old=reminder
+        )[1]
+        assert reminder.next_at == at(24, 20) and change.text == "吃药：下次改到12月24日 20:00"
+        changes.undo(session, user, change.id, UNDO)
+        assert reminder.next_at == at(23, 20)
+
+
+# --- when the time has come ---
+
+
+def told(session, user):
+    return [(n.title, n.body) for n in notices.after(session, user, 0, 99)]
+
+
+def fire_due(db):
+    with db.begin() as session:
+        ready = list(due._due(session, clock.now()))
+    for id in ready:
+        with db.begin() as session:
+            due.fire(session, id)
+    return len(ready)
+
+
+def test_told_once_and_kept_in_view_until_done(db, user):
+    with db.begin() as session:
+        reminder = save(session, user, "带妈妈去复查", once(23, 15))[0]
+    with clock.moved_to(at(23, 14, 59)):
+        assert fire_due(db) == 0
+    with clock.moved_to(at(23, 15)):
+        assert fire_due(db) == 1 and fire_due(db) == 0
+        with db.begin() as session:
+            assert due.fire(session, reminder.id) is None
+            assert told(session, user) == [("带妈妈去复查", "")]
+            brief = service.brief(session, Asking(user, "Asia/Shanghai", clock.now()))
+            assert "12月23日 15:00 提醒过，还没说做没做" in brief
+    with clock.moved_to(at(27, 15)), db.begin() as session:
+        assert service.current(session, user) == []
+
+
+def test_done_this_time_only(db, user):
+    with db.begin() as session:
+        reminder = save(session, user, "吃药", Schedule(date(2026, 12, 23), time(20), "daily"))[0]
+        with pytest.raises(NotDone, match="还没到"):
+            service.end(session, user, None, reminder, done=True)
+    with clock.moved_to(at(23, 20)):
+        fire_due(db)
+        with db.begin() as session:
+            reminder = session.get(Reminder, reminder.id)
+            assert reminder.told_at and reminder.next_at == at(24, 20)
+            done = service.end(session, user, None, reminder, done=True)
+            assert done.text == "这次做完了：吃药" and reminder.told_at is None
+            assert reminder.next_at == at(24, 20) and reminder.ended_at is None
+
+
+def test_after_days_without_a_server(db, user):
+    with db.begin() as session:
+        save(session, user, "取快递", once(23, 18))
+        save(session, user, "吃药", Schedule(date(2026, 12, 23), time(8), "daily"))
+        weather = Schedule(date(2026, 12, 23), time(7), "daily")
+        save(session, user, "天气", weather, "查苏州今天的天气")
+        save(session, user, "看汇率", once(24, 9), "查一次汇率")
+    with clock.moved_to(at(26, 9, 30)):
+        assert fire_due(db) == 4 and fire_due(db) == 0
+        with db.begin() as session:
+            found = dict(told(session, user))
+            assert found["取快递"] == "原定12月23日 18:00"
+            assert found["吃药"] == "原定12月26日 08:00"
+            assert len(told(session, user)) == 2
+            assert len(session.scalars(select(Turn)).all()) == 2
+            assert [r.text for r in service.current(session, user)] == ["天气", "吃药", "取快递"]
+            # Both too late to be of use: said, and not done.
+            for _ in range(2):
+                assert store.take_next(session, user, answers=False, history=5) is None
+            assert store.waiting(session) == []
+            found = dict(told(session, user))
+            assert "已经太晚了" in found["天气"] and "已经太晚了" in found["看汇率"]
+
+
+def test_changed_since_it_was_looked_up(db, user):
+    with db.begin() as session:
+        reminder = save(session, user, "取快递", once(23, 18))[0]
+    with clock.moved_to(at(23, 18)):
+        with db.begin() as session:
+            moved = session.get(Reminder, reminder.id)
+            save(session, user, "取快递", once(23, 19), old=moved)
+        with db.begin() as session:
+            assert due.fire(session, reminder.id) is None
+            assert told(session, user) == []
+
+
+def kit(db, model=None):
+    domains = [memory.domain(), domain()]
+    return Kit(db, Hub(), model, partial(briefs, domains), partial(agenda, domains))
+
+
+async def test_days_are_told_in_the_morning_and_once(db, user):
+    with db.begin() as session:
+        wife = people.introduce(session, user, None, "小禾", "老婆")[0]
+        people.set_day(session, user, None, wife, "生日", Yearly(12, 25))
+    days = due.chores(kit(db))[1]
+    for hour, day, count in ((8, 25, 0), (9, 25, 1), (12, 25, 0), (12, 26, 0)):
+        with clock.moved_to(at(day, hour)):
+            with db.begin() as session:
+                found = days.find(session, clock.now())
+            assert len(found) == count, (hour, day)
+            for item in found:
+                await days.do(item)
+    with db.begin() as session:
+        assert told(session, user) == [("今天是小禾的生日", "")]
+
+
+# --- through the chat, and what the assistant does by itself ---
+
+
+async def settled(device, check, seconds=8):
+    async with asyncio.timeout(seconds):
+        while True:
+            if (found := await check()) is not None:
+                return found
+            await asyncio.sleep(0.05)
+
+
+async def test_set_in_the_chat_told_on_the_phone(serve):
+    model = FakeModel(
+        Says("", call("save_reminder", {"text": "关火", "date": "2026-12-23", "time": "10:01"})),
+        Says("好，10:01 提醒你。"),
+    )
+    async with serve(model, [domain()]) as device:
+        # A phone paired now does not want to hear of what was before.
+        last = (await device.http.get("/api/notices")).json()["last"]
+        done = (await device.ask("一分钟后提醒我关火"))[-1]["message"]
+        assert done["steps"][0]["about"] == "关火"
+        assert done["steps"][0]["note"] == "2026年12月23日 10:01（今天，星期三）"
+        assert done["receipts"][0]["can_undo"]
+        rows = (await device.http.get("/api/reminders")).json()["reminders"]
+        assert rows[0]["kind"] == "reminder" and rows[0]["next"].startswith("2026-12-23T02:01")
+
+        async def heard():
+            url = f"/api/notices?after={last}"
+            return (await device.http.get(url)).json()["notices"] or None
+
+        with clock.moved_to(at(23, 10, 1)):
+            notice = (await settled(device, heard))[0]
+        assert notice["title"] == "关火" and notice["kind"] == "reminder"
+        again = (await device.http.get(f"/api/notices?after={notice['id']}")).json()
+        assert again == {"notices": [], "last": notice["id"]}
+        # Ticked off on the phone, and taken back.
+        id = rows[0]["id"]
+        receipt = (await device.http.post(f"/api/reminders/{id}/end", json={"why": "done"})).json()
+        assert receipt["text"].startswith("做完了：关火")
+        gone = await device.http.post(f"/api/reminders/{id}/end", json={"why": "done"})
+        assert gone.status_code == 409
+        assert (await device.http.post(f"/api/changes/{receipt['id']}/undo")).status_code == 200
+
+
+TASK = {
+    "title": "苏州天气",
+    "instruction": "查苏州今天的天气，写两句",
+    "date": "2026-12-24",
+    "time": "07:30",
+    "repeat": "daily",
+}
+
+
+async def unasked(device):
+    found = (await device.chat())["messages"]
+    return next((m for m in found if m["role"] == "assistant" and m["origin"] == "task"), None)
+
+
+async def test_a_task_looks_things_up_and_writes(serve, db):
+    model = FakeModel(
+        Says("", call("save_task", TASK)),
+        Says("好，每天 7:30 发你。"),
+        Says("", call("end_reminders", {"ids": ["r1"], "why": "cancelled"})),
+        Says("**今天晴**，2 到 9 度。[天气网](https://example.com/w)"),
+    )
+    async with serve(model, [domain(), Domain("shelf", tools=[Shelf().tool()])]) as device:
+        await device.ask("每天早上七点半告诉我苏州天气")
+        with clock.moved_to(at(24, 7, 30)):
+            said = await settled(device, lambda: unasked(device))
+        assert said["title"] == "苏州天气" and said["text"].startswith("**今天晴**")
+        assert said["receipts"] == []
+        order = model.asked[2][-1]["content"]
+        assert "查苏州今天的天气，写两句" in order and "不是对方刚说的话" in order
+        # Nothing it reads on the web can make it change anything.
+        assert "没有叫 end_reminders 的工具" in json.dumps(model.asked[3], ensure_ascii=False)
+        with db.begin() as session:
+            user_id = session.scalar(select(Reminder.user_id))
+            assert told(session, user_id) == [("苏州天气", "今天晴，2 到 9 度。天气网")]
+            assert session.scalar(select(Reminder.next_at)) == at(25, 7, 30)
+
+
+async def test_nothing_to_say(serve, db):
+    model = FakeModel(
+        Says("", call("save_task", TASK)),
+        Says("好。"),
+        Says("我先查一下价格。", call("look", {"what": "价格"})),
+        Says("目前没有要说的。"),
+    )
+    async with serve(model, [domain(), Domain("shelf", tools=[Shelf().tool()])]) as device:
+        await device.ask("降到 3000 以下再告诉我")
+
+        async def over():
+            with db.begin() as session:
+                found = session.scalar(select(Turn).where(Turn.origin == "task"))
+                return found if found and found.status == "done" else None
+
+        with clock.moved_to(at(24, 7, 30)):
+            turn = await settled(device, over)
+        assert turn.answer_id is None and turn.closed_seq
+        with db.begin() as session:
+            assert told(session, turn.user_id) == []
+        assert await unasked(device) is None
+
+
+def test_no_answer_is_tried_again_later_and_then_said(db, user):
+    with db.begin() as session:
+        lock_user(session, user)
+        wanted = {"key": "k", "origin": "task", "title": "天气", "instruction": "查天气"}
+        wanted["expires_at"] = START + timedelta(hours=3)
+        assert ask(session, user, **wanted) and not ask(session, user, **wanted)
+    moment = START
+    for attempt in range(1, store.MOST_ATTEMPTS + 1):
+        with clock.moved_to(moment), db.begin() as session:
+            assert (user, False) in store.waiting(session)
+            work = store.take_next(session, user, answers=False, history=5)
+            assert work.attempt == attempt and work.unasked
+            store.fail(session, work, 1, "model", start_over=False)
+            assert store.waiting(session) == []
+        moment += timedelta(minutes=31)
+    with db.begin() as session:
+        turn = session.scalar(select(Turn))
+        assert turn.status == "failed"
+        assert session.get(Message, turn.answer_id).text == "天气这次没有做成。"
+        assert told(session, user) == [("天气", "天气这次没有做成。")]
+        assert store.retry(session, user, turn.id) is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "silent"),
+    [
+        ("没有要说的", True),
+        ("现价 912，高于 900。\n\n**没有要说的。**", True),
+        ("降到 887 了。", False),
+        ("降到 887 了，别的没有要说的。", False),
+        ("没有要说的\n\n（查到的是晴天。）", True),
+    ],
+)
+def test_when_there_is_nothing_to_say(answer, silent):
+    assert store._nothing_to_say(answer) is silent
+
+
+def test_an_answer_as_a_notice():
+    text = "## 今天\n\n- **晴**，见[天气网](https://a.b/c)\n\n| 时间 | 度 |\n|---|---|\n| 早 | 2 |"
+    assert store.plain(text) == "今天\n- 晴，见天气网\n| 时间 | 度 |\n| 早 | 2 |"
+
+
+def test_tasks_are_changed_with_their_own_tool(db, user):
+    asking = Asking(user, "Asia/Shanghai", START)
+    with db.begin() as session:
+        task = tools.save_task(session, asking, tools.SaveTask(**TASK)).data
+        reminder = tools.save_reminder(session, asking, tools.SaveReminder(text="换灯泡")).data
+        with pytest.raises(NotDone, match="save_task"):
+            tools.save_reminder(session, asking, tools.SaveReminder(text="天气", id=task["id"]))
+        with pytest.raises(NotDone, match="save_reminder"):
+            tools.save_task(session, asking, tools.SaveTask(**TASK, id=reminder["id"]))
+        later = tools.SaveTask(**{**TASK, "time": "08:00"}, id=task["id"])
+        assert "每天 07:30 → 苏州天气，每天 08:00" in _last(session, user)(
+            tools.save_task(session, asking, later)
+        )
+        gone = tools.end_reminders(
+            session, asking, tools.EndReminders(ids=[task["id"], reminder["id"]], why="cancelled")
+        )
+        assert gone.about == "苏州天气、换灯泡"
+
+
+def _last(session, user):
+    def text(_):
+        query = select(changes.Change.text).where(changes.Change.user_id == user)
+        return session.scalar(query.order_by(changes.Change.id.desc()).limit(1))
+
+    return text
+
+
+def test_a_time_needs_a_day(db, user):
+    with pytest.raises(NotDone, match="哪天"):
+        tools.SaveReminder(text="喝水", time="09:00").schedule(START)
+    with pytest.raises(ValueError):
+        tools.SaveReminder(text="喝水", time="九点")
+    with pytest.raises(ValueError):
+        tools.SaveReminder(text="喝水", date="2026-12-25", repeat="weekly", weekdays=[0])
+
+
+def test_in_a_while(db, user):
+    soon = tools.SaveReminder(text="关火", in_minutes=30).schedule(START)
+    assert soon == Schedule(date(2026, 12, 23), time(10, 30))
+    late = tools.SaveReminder(text="关火", in_minutes=30).schedule(at(31, 23, 45))
+    assert late == Schedule(date(2027, 1, 1), time(0, 15))
+    with pytest.raises(NotDone):
+        tools.SaveReminder(text="关火", in_minutes=30, date="2026-12-24").schedule(START)

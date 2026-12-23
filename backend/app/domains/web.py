@@ -62,7 +62,17 @@ def tools(settings: Settings, transport: httpx.AsyncBaseTransport | None = None)
             links=tuple(Link(page["title"], page["url"]) for page in pages),
         )
 
-    return [Tool("search_web", DESCRIPTION, Search, "搜网页", lambda search: search.query, run=run)]
+    return [
+        Tool(
+            "search_web",
+            DESCRIPTION,
+            Search,
+            "搜网页",
+            lambda search: search.query,
+            run=run,
+            changes=False,
+        )
+    ]
 
 
 def domain(settings: Settings) -> Domain:

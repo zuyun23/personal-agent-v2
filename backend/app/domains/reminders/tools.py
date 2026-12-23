@@ -1,0 +1,205 @@
+from datetime import date as Day
+from datetime import datetime, timedelta
+from datetime import time as Clock
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.orm import Session
+
+from app.core.errors import NotDone
+from app.domains.reminders import service
+from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
+from app.domains.reminders.schedule import Repeat, Schedule
+from app.kernel.changes import Change
+from app.kernel.domain import Asking, Result, Tool
+
+NINE = Clock(9)
+
+GUIDE = """\
+# 提醒和定时任务
+- 对方要你到时候提醒，就用 save_reminder 直接设，不用先确认；说好某个时间由你去查、去写的（每天早上的天气、每周的总结、价格降到多少告诉我），用 save_task。到点以后会发到对方手机上。
+- 对方让你记下要买的、要做的，又没有日子，就是待办：用 save_reminder，不写日期。
+- 没说几点就按常理定一个，回复里说清楚定在几点。日子说得含糊（“过几天”“有空的时候”）又不是待办，先问是哪天。
+- 对方只是提到一件有日子的事，没有要你提醒，不要自己设，可以问一句要不要。
+- 改时间、推迟、换内容，用［提醒和定时任务］里原来那条的编号改，不要另设一条。原来那条说的是同一件事才改；换了一件事、一个城市、一个人，就新设一条，原来的留着。
+- 重复的只有这一次不用、或者要换时间：把原来那条的 date 写成再下一次的日子，其余照旧，这一次就不会响；换时间的再另设一个一次性的。推迟总是比原来那次晚：原定 20:00 的事“推到九点”是 21:00，不是上午。
+- 对方说做完了、不用了，用 end_reminders。标着“提醒过，还没说做没做”的，合适时可以顺口问一句。
+- 最短每天一次。一天要提醒几次，就设几条；做不到一直盯着，只能按定好的时间去查。
+- 家人朋友的生日、纪念日用 save_person 记，到那天会自动通知，不用再设提醒。"""
+
+
+class When(BaseModel):
+    date: Day | None = Field(
+        None,
+        description="哪天。重复的写第一次是哪天；每月、每年重复就按这天的几号、"
+        "几月几号；每月最后一天，就写一个 31 号",
+    )
+    time: str | None = Field(
+        None,
+        description="几点，24 小时制，如 08:30。没说就不写，按 09:00。对方说的“九点”是早上还是晚上，"
+        "看这件事平时在什么时候、原来那条提醒是几点",
+    )
+    in_minutes: int | None = Field(
+        None, ge=1, le=2880, description="“半小时后”这种，写多少分钟以后，不写 date 和 time"
+    )
+    repeat: Repeat = "once"
+    every: int = Field(1, ge=1, le=30, description="每隔几天、几周、几个月、几年；每两周写 2")
+    weekdays: list[int] = Field(
+        default_factory=list, max_length=7, description="每周重复时写，周一是 1，周日是 7"
+    )
+    until: Day | None = Field(None, description="重复到哪天为止，那天也算")
+
+    @field_validator("id", mode="before", check_fields=False)
+    @classmethod
+    def _id(cls, value: str | None) -> str | None:
+        # "null" and "" are how some calls say that there is none.
+        return value if value and any(map(str.isdecimal, value)) else None
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, value: str | None) -> str | None:
+        if value is not None:
+            Clock.fromisoformat(value)
+        return value
+
+    @field_validator("weekdays")
+    @classmethod
+    def _weekdays(cls, value: list[int]) -> list[int]:
+        if any(not 1 <= day <= 7 for day in value):
+            raise ValueError("周一是 1，周日是 7")
+        return sorted(set(value))
+
+    def schedule(self, at: datetime) -> Schedule | None:
+        """`at` is now, on the user's clock."""
+        if self.in_minutes:
+            if self.date or self.time or self.repeat != "once":
+                raise NotDone("写了 in_minutes 就不要再写日期、时间和重复")
+            then = at + timedelta(minutes=self.in_minutes)
+            return Schedule(then.date(), then.time().replace(second=0, microsecond=0))
+        if self.date is None:
+            if self.time or self.repeat != "once":
+                raise NotDone("要写是哪天，重复的写第一次是哪天")
+            return None
+        at = Clock.fromisoformat(self.time) if self.time else NINE
+        return Schedule(
+            self.date,
+            at.replace(second=0, microsecond=0, tzinfo=None),
+            self.repeat,
+            self.every,
+            "".join(map(str, self.weekdays)),
+            self.until,
+        )
+
+
+class SaveReminder(When):
+    text: str = Field(max_length=TEXT, description="到时候要做什么，短句，如“带妈妈去复查”")
+    id: str | None = Field(
+        None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
+    )
+
+
+class SaveTask(When):
+    title: str = Field(max_length=TEXT, description="短名字，如“苏州天气”")
+    instruction: str = Field(
+        max_length=INSTRUCTION,
+        description="到点时要做什么，写给到时候的自己看，要完整：查什么、哪个城市、写哪些内容、多长、"
+        "什么情况下才告诉对方",
+    )
+    id: str | None = Field(
+        None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
+    )
+
+
+class EndReminders(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=20, description="编号，如 r3")
+    why: Literal["done", "cancelled"] = Field(description="做完了，还是不要了")
+
+
+def _here(asking: Asking) -> datetime:
+    return asking.at.astimezone(ZoneInfo(asking.timezone))
+
+
+def _saved(session: Session, asking: Asking, reminder: Reminder, change: Change | None) -> Result:
+    zone = ZoneInfo(asking.timezone)
+    today = _here(asking).date()
+    told: dict[str, object] = {"id": service.ref(reminder), "is": service.describe(reminder)}
+    if reminder.next_at:
+        told["next"] = service.moment(reminder.next_at, zone, today)
+    if change is None:
+        told["note"] = "已经有一样的了，没有再设"
+    when = service.moment(reminder.next_at, zone, today) if reminder.next_at else "没有时间"
+    return Result(told, note=when)
+
+
+def save_reminder(session: Session, asking: Asking, wanted: SaveReminder) -> Result:
+    old = service.by_ref(session, asking.user_id, wanted.id) if wanted.id else None
+    if old is not None and old.instruction:
+        raise NotDone(f"{wanted.id} 是定时任务，用 save_task 改")
+    saved = service.save(
+        session,
+        asking.user_id,
+        asking.turn_id,
+        wanted.text,
+        wanted.schedule(_here(asking)),
+        old=old,
+    )
+    return _saved(session, asking, *saved)
+
+
+def save_task(session: Session, asking: Asking, wanted: SaveTask) -> Result:
+    old = service.by_ref(session, asking.user_id, wanted.id) if wanted.id else None
+    if old is not None and not old.instruction:
+        raise NotDone(f"{wanted.id} 是提醒，用 save_reminder 改")
+    when = wanted.schedule(_here(asking))
+    if when is None:
+        raise NotDone("定时任务要有时间")
+    saved = service.save(
+        session,
+        asking.user_id,
+        asking.turn_id,
+        wanted.title,
+        when,
+        wanted.instruction.strip(),
+        old,
+    )
+    return _saved(session, asking, *saved)
+
+
+def end_reminders(session: Session, asking: Asking, wanted: EndReminders) -> Result:
+    found = [service.by_ref(session, asking.user_id, id) for id in dict.fromkeys(wanted.ids)]
+    done = wanted.why == "done"
+    told = [service.end(session, asking.user_id, asking.turn_id, r, done=done).text for r in found]
+    return Result({"done": told}, about="、".join(r.text for r in found))
+
+
+def tools() -> list[Tool]:
+    return [
+        Tool(
+            "save_reminder",
+            "设一个提醒：到时间在手机上通知对方。不写日期就是没有时间的待办。也用来改已有的提醒。",
+            SaveReminder,
+            "设提醒",
+            lambda w: w.text,
+            work=save_reminder,
+            changes=True,
+        ),
+        Tool(
+            "save_task",
+            "设一个定时任务：到时间由你自己去查、去写，把结果发给对方。也用来改已有的定时任务。",
+            SaveTask,
+            "设定时任务",
+            lambda w: w.title,
+            work=save_task,
+            changes=True,
+        ),
+        Tool(
+            "end_reminders",
+            "提醒、待办做完了，或者提醒、定时任务不要了。",
+            EndReminders,
+            "清提醒",
+            lambda w: "、".join(w.ids),
+            work=end_reminders,
+            changes=True,
+        ),
+    ]

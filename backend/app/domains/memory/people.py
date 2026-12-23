@@ -17,6 +17,7 @@ from app.core.dates import Yearly
 from app.core.errors import NotDone
 from app.domains.memory.models import NAME, WHAT, Note, OtherName, Person, PersonDay
 from app.kernel.changes import Change, record
+from app.kernel.domain import Occasion
 
 # Words for the same close relative. Only words that can mean one person.
 KIN = (
@@ -262,7 +263,7 @@ def _day(session: Session, change: Change) -> PersonDay:
 
 
 def called(session: Session, person: Person) -> str:
-    """小雨（老婆，也叫雨雨）."""
+    """阿青（老婆，也叫青青）."""
     others = session.scalars(select(OtherName.name).where(OtherName.person_id == person.id)).all()
     more = [person.relation] if person.relation else []
     if others:
@@ -279,6 +280,14 @@ def coming(session: Session, user_id: UUID, today: date) -> list[tuple[date, Per
     )
     found = [(day.yearly.on_or_after(today), day, person) for day, person in rows]
     return sorted(found, key=lambda item: (item[0], item[2].name))
+
+
+def agenda(session: Session, user_id: UUID, first: date, last: date) -> list[Occasion]:
+    return [
+        Occasion(f"day:{day.id}:{when}", when, f"{person.name}的{day.what}")
+        for when, day, person in coming(session, user_id, first)
+        if when <= last
+    ]
 
 
 def known(session: Session, user_id: UUID, today: date, noted: Collection[UUID]) -> list[str]:

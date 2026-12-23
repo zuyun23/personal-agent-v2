@@ -41,7 +41,9 @@ class Shelf:
         )
 
     def tool(self) -> Tool:
-        return Tool("look", "看看", Look, "查资料", lambda look: look.what, run=self.run)
+        return Tool(
+            "look", "看看", Look, "查资料", lambda look: look.what, run=self.run, changes=False
+        )
 
 
 async def test_an_answer_arrives_in_pieces_and_stays(serve):

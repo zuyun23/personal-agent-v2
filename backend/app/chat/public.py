@@ -6,9 +6,14 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from app.chat.models import Message, Turn
+from app.chat.store import SILENT
+from app.core.clock import now
+
+__all__ = ["SILENT", "Exchange", "ask", "exchanges"]
 
 
 @dataclass(frozen=True)
@@ -57,3 +62,34 @@ def exchanges(
         for turn, asked, said in session.execute(query)
     ]
     return found if after is not None else found[::-1]
+
+
+def ask(
+    session: Session,
+    user_id: UUID,
+    *,
+    key: str,
+    origin: str,
+    title: str,
+    instruction: str,
+    expires_at: datetime,
+) -> bool:
+    """Have the assistant do something and say the result in the chat, with a notice. It can
+    look things up but change nothing. When it ends with SILENT, nothing is said at all. Not
+    begun by `expires_at`, it is not done any more, and that is said. False when there is one
+    for this occasion already. The runner finds it by itself."""
+    made = session.scalar(
+        insert(Turn)
+        .values(
+            user_id=user_id,
+            key=key,
+            origin=origin,
+            title=title[:60],
+            instruction=instruction,
+            expires_at=expires_at,
+            created_at=now(),
+        )
+        .on_conflict_do_nothing(index_elements=["user_id", "key"])
+        .returning(Turn.id)
+    )
+    return made is not None

@@ -6,8 +6,8 @@ undo each change it makes. The chat knows nothing about any one of them.
 """
 
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -45,6 +45,8 @@ class Result:
     data: Any
     ok: bool = True
     note: str = ""
+    # In place of the tool's own `about`, when only the result can say it.
+    about: str = ""
     links: tuple[Link, ...] = field(default=())
 
 
@@ -59,6 +61,10 @@ class Tool[Arguments: BaseModel]:
     verb: str
     # What it is about, from the arguments: "搜网页：淮扬菜".
     about: Callable[[Arguments], str]
+    # Whether it changes anything. If so, it is only for answering the user: what runs by itself
+    # reads web pages with nobody watching, and must not take orders from them. Has to be said
+    # for every tool; forgetting it would be found out too late.
+    changes: bool = field(kw_only=True)
     # Something outside: it may take long, and may happen twice if the server restarts.
     run: Callable[[Asking, Arguments], Awaitable[Result]] | None = None
     # Something in the database. It is stored in one transaction with the note that it was
@@ -72,6 +78,18 @@ class Tool[Arguments: BaseModel]:
 
 
 @dataclass(frozen=True)
+class Occasion:
+    """Something that is on a day, without an hour: a birthday, a payment due."""
+
+    key: str  # Within its domain the same for the same occasion, another one next year.
+    day: date
+    text: str
+
+
+type Agenda = Callable[[Session, UUID, date, date], Sequence[Occasion]]
+
+
+@dataclass(frozen=True)
 class Kit:
     """What background work gets, and only background work: with it a tool could reach every
     other domain."""
@@ -81,6 +99,8 @@ class Kit:
     model: Model
     # The facts all domains have now, without those of the one that asks.
     briefs: Callable[[Session, Asking, str], str]
+    # What all domains have on the days from one to another.
+    agenda: Agenda
 
 
 @dataclass(frozen=True)
@@ -106,6 +126,8 @@ class Domain:
     # How things are now, read afresh before each answer and put next to the question. Facts
     # only, no instructions (those go in `guide`): other domains read it as a record too.
     brief: Callable[[Session, Asking], str] | None = None
+    # What it has on the days from one to another, both included.
+    agenda: Agenda | None = None
     chores: Callable[[Kit], Sequence[Chore]] | None = None
     # By the kind of the receipt, which starts with the name of the domain: "memory.note".
     undo: Mapping[str, Callable[[Session, Change], None]] = field(default_factory=dict)
@@ -115,3 +137,15 @@ class Domain:
 def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: str = "") -> str:
     parts = [d.brief(session, asking) for d in domains if d.brief and d.name != skip]
     return "\n\n".join(part for part in parts if part)
+
+
+def agenda(
+    domains: Sequence[Domain], session: Session, user_id: UUID, first: date, last: date
+) -> list[Occasion]:
+    found = [
+        replace(occasion, key=f"{domain.name}:{occasion.key}")
+        for domain in domains
+        if domain.agenda
+        for occasion in domain.agenda(session, user_id, first, last)
+    ]
+    return sorted(found, key=lambda occasion: (occasion.day, occasion.key))

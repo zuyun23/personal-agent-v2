@@ -2,17 +2,19 @@
 back."""
 
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.accounts.api import Me
 from app.core.errors import NotDone
 from app.core.http import STILL_HERE, Db, News, event_stream, heard
-from app.kernel import changes
+from app.kernel import changes, notices
 
 router = APIRouter(prefix="/api", tags=["shared"])
+
+MOST_NOTICES = 50
 
 
 @router.get("/updates")
@@ -32,6 +34,22 @@ async def updates(me: Me, hub: News) -> StreamingResponse:
                     yield STILL_HERE
 
     return event_stream(stream())
+
+
+@router.get("/notices")
+def told(
+    me: Me, db: Db, after: Annotated[int | None, Query(ge=0)] = None
+) -> dict[str, list[dict[str, Any]] | int]:
+    """What came after the notice numbered `after`. Without it, only the number to go on from:
+    a new device does not want to hear of everything there ever was."""
+    with db.begin() as session:
+        if after is None:
+            return {"notices": [], "last": notices.last(session, me.user_id)}
+        found = notices.after(session, me.user_id, after, MOST_NOTICES)
+        return {
+            "notices": [notices.shown(notice) for notice in found],
+            "last": found[-1].id if found else after,
+        }
 
 
 @router.post("/changes/{change_id}/undo")

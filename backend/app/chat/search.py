@@ -76,6 +76,7 @@ def domain() -> Domain:
                 Search,
                 "查对话",
                 lambda wanted: "、".join(wanted.words),
+                changes=False,
                 work=search,
             )
         ],

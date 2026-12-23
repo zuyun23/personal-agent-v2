@@ -1,12 +1,13 @@
 """Everything the chat reads and writes. Each function is one transaction's work, or part of
 one of the caller's."""
 
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, exists, func, select, tuple_, update
+from sqlalchemy import ColumnElement, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
@@ -14,10 +15,14 @@ from app.accounts.models import User
 from app.chat.models import MESSAGE_SEQ, Message, Turn, TurnEvent
 from app.core.clock import now
 from app.core.db import lock_user
-from app.kernel import changes
+from app.kernel import changes, notices
 
 # Taken up this often without an end, it is given up: it may be what stops the server.
 MOST_ATTEMPTS = 5
+# Before what nobody waits for is tried again.
+RESTS = [timedelta(minutes=m) for m in (2, 5, 15, 30)]
+# What the model answers when an instruction leaves it to it whether there is anything to say.
+SILENT = "没有要说的"
 
 
 class TakenOver(Exception):
@@ -52,6 +57,7 @@ class Work:
     last_event: int
     # What this turn had stored before the model refused to go on. Not to be done again.
     already_done: list[str]
+    unasked: bool = False
 
 
 def say(session: Session, user_id: UUID, client_id: UUID, text: str) -> tuple[Message, Turn]:
@@ -100,21 +106,31 @@ def owned_turn(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
 def waiting(session: Session) -> list[tuple[UUID, bool]]:
     """Whose turns wait, and whether they are answers (True) or done in the background."""
     asked = Turn.question_id.is_not(None)
-    found = select(Turn.user_id, asked).where(Turn.status == "queued").distinct()
+    found = select(Turn.user_id, asked).where(Turn.status == "queued", _rested()).distinct()
     return [(user_id, answers) for user_id, answers in session.execute(found)]
+
+
+def _rested() -> ColumnElement[bool]:
+    return or_(Turn.rests_until.is_(None), Turn.rests_until <= now())
 
 
 def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> Work | None:
     """Take up the user's oldest waiting turn of one of the two sorts."""
+    if not answers:
+        lock_user(session, user_id)  # It may turn out to be too late, and that is said.
     asked = Turn.question_id.is_not(None)
     turn = session.scalar(
         select(Turn)
         .where(Turn.user_id == user_id, Turn.status == "queued", asked if answers else ~asked)
+        .where(_rested())
         .order_by(Turn.created_at)
         .limit(1)
         .with_for_update(skip_locked=True)
     )
     if turn is None:
+        return None
+    if turn.expires_at and turn.expires_at < now():
+        _end_badly(session, turn, 1, "late")
         return None
     turn.status = "running"
     turn.started_at = turn.started_at or now()
@@ -155,6 +171,7 @@ def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> W
         usage=list(turn.usage),
         attempt=turn.attempts,
         last_event=last_event or 0,
+        unasked=not answers,
         already_done=[] if turn.transcript else changes.texts(session, _receipts(turn)),
     )
 
@@ -202,11 +219,23 @@ def finish(session: Session, work: Work, seq: int, text: str) -> None:
     turn = session.get_one(Turn, work.turn_id, with_for_update=True)
     if turn.status != "running" or turn.attempts != work.attempt:
         raise TakenOver
-    answer = _say_for(session, turn, text)
     turn.status, turn.error, turn.transcript = "done", None, []
+    if not turn.question_id and _nothing_to_say(text):
+        _close(session, turn)
+        return
+    answer = _say_for(session, turn, text)
     _close(session, turn)
+    if not turn.question_id:
+        notices.notify(session, turn.user_id, turn.key, "chat", turn.title or "", plain(text))
     receipts = changes.of_turns(session, [turn.id]).get(turn.id, [])
     add_event(session, turn.id, seq, "done", {"message": shown(answer, turn, receipts)})
+
+
+def _nothing_to_say(text: str) -> bool:
+    """The answer also holds what was said along the way ("我先查一下"), and sometimes a reason,
+    so one line that says it is enough."""
+    lines = (line.strip(" 。.*") for line in text.splitlines())
+    return any(line.endswith(SILENT) and len(line) <= len(SILENT) + 5 for line in lines)
 
 
 def _say_for(session: Session, turn: Turn, text: str) -> Message:
@@ -231,6 +260,10 @@ def fail(session: Session, work: Work, seq: int, error: str, *, start_over: bool
     turn = session.get_one(Turn, work.turn_id, with_for_update=True)
     if turn.status != "running" or turn.attempts != work.attempt:
         return  # The answer was stored after all; only the word of it was lost.
+    if not turn.question_id and not start_over and turn.attempts < MOST_ATTEMPTS:
+        # Nobody is waiting: the model may be back in a while.
+        turn.status, turn.rests_until = "queued", now() + RESTS[turn.attempts - 1]
+        return
     if start_over:
         turn.transcript = []
         # Steps that stored something stay: a retry only tells of them, see `already_done`.
@@ -240,8 +273,22 @@ def fail(session: Session, work: Work, seq: int, error: str, *, start_over: bool
 
 def _end_badly(session: Session, turn: Turn, seq: int, error: str) -> None:
     turn.status, turn.error = "failed", error
+    if not turn.question_id:
+        # There is no question to show it under.
+        text = f"{turn.title}这次没有做成。"
+        if error == "late":
+            text = f"{turn.title}这次没有做：等到能做的时候，已经太晚了。"
+        _say_for(session, turn, text)
+        notices.notify(session, turn.user_id, turn.key, "chat", turn.title or "", text)
     _close(session, turn)
     add_event(session, turn.id, seq, "failed", {"error": error})
+
+
+def plain(text: str) -> str:
+    """Without the marks that only make sense on a page."""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"^[ \t]*(#+|>|\|?[-:| ]{3,}$)[ \t]*", "", text, flags=re.MULTILINE)
+    return re.sub(r"\n{2,}", "\n", re.sub(r"[*`]", "", text)).strip()
 
 
 def _close(session: Session, turn: Turn) -> None:
@@ -257,6 +304,7 @@ def retry(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
     turn = session.scalar(
         update(Turn)
         .where(Turn.id == turn_id, Turn.user_id == user_id, Turn.status == "failed")
+        .where(Turn.question_id.is_not(None))
         .values(status="queued", error=None, started_at=None, finished_at=None)
         .returning(Turn)
     )
@@ -302,6 +350,7 @@ def shown(
             "steps": turn.steps,
             "seconds": turn.seconds,
             "origin": turn.origin,
+            "title": turn.title,
             "receipts": receipts or [],
         }
     else:

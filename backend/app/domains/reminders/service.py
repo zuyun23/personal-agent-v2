@@ -1,0 +1,221 @@
+"""Keeping, changing and ending reminders and tasks, each with a receipt."""
+
+import re
+from datetime import date, datetime, time, timedelta
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.accounts.models import User
+from app.core import dates
+from app.core.clock import now
+from app.core.errors import NotDone
+from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
+from app.domains.reminders.schedule import FARTHEST, Schedule
+from app.kernel.changes import Change, record
+from app.kernel.domain import Asking
+
+MOST, MOST_TASKS = 200, 10
+# Told but not said to be done: it stays in view this long.
+IN_VIEW = timedelta(days=3)
+SHOWN = 40
+
+
+def zone_of(session: Session, user_id: UUID) -> ZoneInfo:
+    return ZoneInfo(session.get_one(User, user_id).timezone)
+
+
+def ref(reminder: Reminder) -> str:
+    return f"r{reminder.id}"
+
+
+def by_ref(session: Session, user_id: UUID, text: str) -> Reminder:
+    number = text.strip().lower().removeprefix("r")
+    known = number.isdecimal() and len(number) < 18
+    reminder = session.get(Reminder, int(number)) if known else None
+    if reminder is None or reminder.user_id != user_id or reminder.ended_at is not None:
+        raise NotDone(f"没有编号是 {text} 的提醒或任务")
+    return reminder
+
+
+def current(session: Session, user_id: UUID) -> list[Reminder]:
+    """What is still to come or to be done, soonest first; then what has no time."""
+    rows = session.scalars(
+        select(Reminder)
+        .where(Reminder.user_id == user_id, Reminder.ended_at.is_(None))
+        .order_by(Reminder.next_at.asc().nulls_last(), Reminder.id)
+    )
+    since = now() - IN_VIEW
+    return [r for r in rows if r.next_at or r.first is None or (r.told_at and r.told_at > since)]
+
+
+def what(reminder: Reminder) -> str:
+    return "定时任务" if reminder.instruction else "提醒" if reminder.first else "待办"
+
+
+def describe(reminder: Reminder) -> str:
+    when = reminder.schedule
+    return f"{reminder.text}，{when}" if when else reminder.text
+
+
+def save(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    text: str,
+    when: Schedule | None,
+    instruction: str | None = None,
+    old: Reminder | None = None,
+) -> tuple[Reminder, Change | None]:
+    """A new one, or another version of `old`. No receipt when it is there already."""
+    text = " ".join(text.split())[:TEXT]
+    if not text:
+        raise NotDone("没有写是什么事")
+    if instruction is not None and not 0 < len(instruction) <= INSTRUCTION:
+        raise NotDone("任务的要求要写清楚，不超过 1000 字")
+    when = when.checked() if when else None
+    if when and when.first > now().date() + FARTHEST:
+        raise NotDone("日子太远了")
+    if old is not None and old.next_at and old.schedule == when:
+        next_at = old.next_at  # It may be due this very moment; other words do not put it off.
+    else:
+        next_at = when.next(now(), zone_of(session, user_id)) if when else None
+    if when and next_at is None:
+        raise NotDone(f"{when} 已经过去了")
+    kept = current(session, user_id)
+    if old is None:
+        for other in kept:
+            # In words: "every day" is the same from today or from tomorrow.
+            same = (_plain(other.text), str(other.schedule), other.next_at, other.instruction)
+            if same == (_plain(text), str(when), next_at, instruction):
+                return other, None
+        if len(kept) >= MOST:
+            raise NotDone("提醒太多了，先清掉一些不用的")
+        if instruction and sum(r.instruction is not None for r in kept) >= MOST_TASKS:
+            raise NotDone(f"定时任务最多 {MOST_TASKS} 个，先停掉一个")
+        reminder = Reminder(user_id=user_id)
+        session.add(reminder)
+        before = None
+    else:
+        reminder, before = old, _as_data(old)
+        was = describe(old)
+    if reminder.next_at != next_at:
+        reminder.told_at = None
+    reminder.text, reminder.instruction, reminder.schedule = text, instruction, when
+    reminder.next_at = next_at
+    session.flush()
+    if before is None:
+        words = f"设了{what(reminder)}：{describe(reminder)}"
+    elif before == _as_data(reminder):
+        return reminder, None
+    else:
+        words = f"改了{what(reminder)}：{was} → {describe(reminder)}"
+        if was == describe(reminder):
+            words = f"改了{what(reminder)}的要求：{text}"
+            if next_at and before["first"] != when.first.isoformat():
+                local = next_at.astimezone(zone_of(session, user_id))
+                words = f"{text}：下次改到{local.month}月{local.day}日 {local:%H:%M}"
+    return reminder, _receipt(session, turn_id, reminder, "saved", words, before)
+
+
+def end(
+    session: Session, user_id: UUID, turn_id: UUID | None, reminder: Reminder, *, done: bool
+) -> Change:
+    """Done, or not wanted any more. One time of several being done ends nothing."""
+    before = _as_data(reminder)
+    if done and reminder.next_at is not None and reminder.schedule.repeat != "once":
+        if reminder.told_at is None:
+            raise NotDone(f"{reminder.text}这一次还没到时间")
+        reminder.told_at = None
+        words = f"这次做完了：{reminder.text}"
+    else:
+        reminder.ended_at, reminder.next_at = now(), None
+        verb = "做完了" if done else f"取消了{what(reminder)}"
+        words = f"{verb}：{describe(reminder)}"
+    return _receipt(session, turn_id, reminder, "ended", words, before)
+
+
+def _receipt(
+    session: Session,
+    turn_id: UUID | None,
+    reminder: Reminder,
+    kind: str,
+    words: str,
+    before: dict[str, Any] | None,
+) -> Change:
+    return record(
+        session,
+        reminder.user_id,
+        turn_id,
+        f"reminders.{kind}",
+        f"reminder:{reminder.id}",
+        words,
+        {"id": reminder.id, "old": before},
+    )
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def _as_data(reminder: Reminder) -> dict[str, Any]:
+    kept = ("text", "instruction", "first", "at", "repeat", "every", "weekdays", "last", "told_at")
+    return {
+        key: value.isoformat() if isinstance(value, date | time) else value
+        for key in kept
+        for value in [getattr(reminder, key)]
+    }
+
+
+def undo(session: Session, change: Change) -> None:
+    reminder = session.get(Reminder, change.before["id"])
+    if reminder is None:
+        raise NotDone("这条提醒已经不在了")
+    old = change.before["old"]
+    if old is None:
+        reminder.ended_at, reminder.next_at = now(), None
+        return
+    read = {"first": date, "at": time, "last": date, "told_at": datetime}
+    was, told = reminder.schedule, reminder.told_at
+    for key, value in old.items():
+        setattr(reminder, key, read[key].fromisoformat(value) if value and key in read else value)
+    # What was told since then stays told.
+    reminder.told_at = max(filter(None, (told, reminder.told_at)), default=None)
+    when = reminder.schedule
+    if reminder.next_at is None or when != was:
+        reminder.next_at = when.next(now(), zone_of(session, change.user_id)) if when else None
+    if when and reminder.next_at is None and reminder.told_at is None:
+        raise NotDone("原来的时间已经过去了，要的话重新设一个")
+    reminder.ended_at = None
+
+
+def moment(at: datetime, zone: ZoneInfo, today: date) -> str:
+    local = at.astimezone(zone)
+    return f"{dates.written(local.date())} {local:%H:%M}（{dates.away(local.date(), today)}）"
+
+
+def brief(session: Session, asking: Asking) -> str:
+    zone = ZoneInfo(asking.timezone)
+    today = asking.at.astimezone(zone).date()
+    rows = current(session, asking.user_id)
+    lines = ["［提醒和定时任务］"]
+    for reminder in rows[:SHOWN]:
+        parts = [f"{ref(reminder)} {what(reminder)}：{reminder.text}"]
+        if reminder.next_at:
+            if reminder.schedule.repeat != "once":
+                parts.append(str(reminder.schedule))
+            parts.append(f"下次 {moment(reminder.next_at, zone, today)}")
+        if reminder.told_at and not reminder.instruction:
+            told = reminder.told_at.astimezone(zone)
+            parts.append(f"{told.month}月{told.day}日 {told:%H:%M} 提醒过，还没说做没做")
+        if reminder.instruction:
+            parts.append(f"要求：{reminder.instruction}")
+        lines.append("- " + "，".join(parts))
+    if not rows:
+        lines.append("一个都没有。")
+    if len(rows) > SHOWN:
+        lines.append(f"还有 {len(rows) - SHOWN} 条时间更晚的没有列出。")
+    return "\n".join(lines)

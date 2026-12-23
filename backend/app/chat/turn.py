@@ -62,6 +62,8 @@ class Turn:
             await self._tell.text_is(engine.said(self._transcript))
         # Refused the last time, with some of it done: nothing is done twice, only told.
         tools = [] if self._work.already_done else self._tools
+        if self._work.unasked:
+            tools = [tool for tool in tools if not tool.changes]
         opening = context.messages(
             self._work,
             [tool.verb for tool in tools],
@@ -145,7 +147,7 @@ def _step(id: str, tool: Tool, arguments: BaseModel, result: Result) -> dict[str
     return {
         "id": id,
         "verb": tool.verb,
-        "about": tool.about(arguments),
+        "about": result.about or tool.about(arguments),
         "ok": result.ok,
         "note": result.note,
         "links": [{"title": link.title, "url": link.url} for link in result.links],

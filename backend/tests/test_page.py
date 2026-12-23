@@ -12,8 +12,9 @@ from sqlalchemy import select
 from app.accounts import service
 from app.accounts.models import User
 from app.chat.models import Turn
+from app.core.db import lock_user
 from app.domains.memory import domain as memory
-from app.kernel import changes
+from app.kernel import changes, notices
 from app.llm.model import ModelError
 from tests.conftest import FakeModel, Says, call
 from tests.test_chat import Shelf
@@ -266,3 +267,25 @@ async def test_an_old_receipt_can_be_taken_back(serve, open_page, db):
             await expect(line).to_contain_text("记下：不吃香菜")
             await line.get_by_role("button", name="撤销").click()
             await expect(line).to_contain_text("已撤销")
+
+
+async def test_a_reminder_on_top_until_it_is_closed(serve, open_page, db):
+    async with serve(FakeModel(), []) as device, open_page(device) as page:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+        await say(page, "在吗")
+        await expect(page.locator(".answer")).to_have_count(1)
+        for key, kind, title in (("a", "reminder", "关火"), ("b", "chat", "天气")):
+            with db.begin() as session:
+                lock_user(session, user)
+                notices.notify(session, user, key, kind, title, "原定12月23日 10:00")
+        await device.ask("二")  # Any news makes the page look again.
+        await expect(page.locator("#notices li")).to_have_count(1)
+        await expect(page.locator("#notices")).to_contain_text("关火原定12月23日 10:00")
+        await page.reload()
+        await expect(page.locator("#notices li")).to_have_count(1)
+        await page.get_by_role("button", name="知道了").click()
+        await expect(page.locator("#notices li")).to_have_count(0)
+        await page.reload()
+        await expect(page.locator(".answer")).to_have_count(2)
+        await expect(page.locator("#notices li")).to_have_count(0)

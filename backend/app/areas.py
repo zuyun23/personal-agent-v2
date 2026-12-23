@@ -7,11 +7,12 @@ from app.chat import search
 from app.core.config import Settings
 from app.domains import web
 from app.domains.memory import domain as memory
+from app.domains.reminders import domain as reminders
 from app.kernel.domain import Domain
 
 
 def everything(settings: Settings) -> list[Domain]:
-    return checked([memory.domain(), search.domain(), web.domain(settings)])
+    return checked([memory.domain(), reminders.domain(), search.domain(), web.domain(settings)])
 
 
 def checked(domains: Sequence[Domain]) -> list[Domain]:

@@ -9,6 +9,7 @@ def domain() -> Domain:
         tools=tools.tools(),
         guide=tools.GUIDE,
         brief=notes.brief,
+        agenda=people.agenda,
         chores=keeper.chores,
         undo={
             "memory.note": notes.undo_add,
