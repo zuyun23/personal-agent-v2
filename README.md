@@ -2,7 +2,51 @@
 
 一个懂你、会主动帮你的个人助手，部署在自己的服务器上，主要在安卓手机上用。
 
-**刚开始做，还不能用。** 想做成什么、怎么做，见[设计文档](docs/design.zh-CN.md)。
+**还在做，现在只能对话。** 已经有：账号和配对码、一个连续的对话、联网搜索、网页对话页。等回复的时候看得到它正在做什么、做完了哪几步；断网、换设备或服务器中途重启，回来都能接着看。手机 app、记忆、提醒、记账还没有，顺序见[设计文档](docs/design.zh-CN.md)。
+
+## 运行
+
+需要 Docker，以及一个兼容 OpenAI chat completions 的模型服务。目前只在 DeepSeek 的模型上试过。
+
+```bash
+cp .env.example .env    # 填数据库密码、模型的地址和 key；搜索的 key 可以不填
+docker compose up -d --build
+docker compose exec app python -m app.cli add 小林     # 建账号
+docker compose exec app python -m app.cli pair 小林    # 生成配对码
+```
+
+打开 <http://127.0.0.1:8100>，填配对码。
+
+它只监听本机。装在远程服务器上时，在自己的电脑上开一条 SSH 隧道再打开上面的地址：
+
+```bash
+ssh -N -L 8100:127.0.0.1:8100 用户名@服务器
+```
+
+不要直接把端口开到公网。用 HTTPS 反向代理时，在 `.env` 里设 `AGENT_ALLOWED_HOSTS=["你的域名","127.0.0.1"]` 和 `AGENT_COOKIE_SECURE=true`。
+
+对话内容存在自己的数据库里。为了回答，最近的对话会发给所填的模型服务；搜索时，关键词会发给搜索服务。
+
+## 开发
+
+后端是 Python 3.13、FastAPI 和 Postgres，用 [uv](https://docs.astral.sh/uv/) 管理。网页是几个静态文件，不用构建。
+
+```bash
+docker compose up -d db
+cd backend
+uv run pytest                  # 用真的 Postgres 和假的模型；没有浏览器时跳过网页的测试
+uv run ruff check . && uv run ruff format --check .
+../scripts/test-page.sh        # 在带浏览器的容器里测网页
+```
+
+| 位置 | 内容 |
+|---|---|
+| `backend/app/chat/` | 对话：`turn.py` 是主线，`runner.py` 管排队和重启，`events.py` 把过程推给设备 |
+| `backend/app/domains/` | 各个领域的工具，现在只有联网搜索 |
+| `backend/app/llm/` | 调用模型 |
+| `backend/app/accounts/` | 账号、配对码、设备 |
+| `backend/evals/` | 用真模型做的测量，要花钱，不在自动测试里 |
+| `web/` | 网页对话页 |
 
 ## 来历
 
