@@ -1,0 +1,438 @@
+import { link, markdown } from "./markdown.js";
+
+const $ = (id) => document.getElementById(id);
+const make = (name, className = "", ...children) => {
+  const element = document.createElement(name);
+  if (className) element.className = className;
+  element.append(...children);
+  return element;
+};
+
+const FAILURES = {
+  model: "模型一直没有回应",
+  refused: "模型没有接受这次请求",
+  internal: "服务器出了错",
+};
+// Waits between tries to reach the server again, in seconds; the last one repeats.
+const AGAIN = [1, 2, 4, 8, 15];
+const wait = (tries) => AGAIN[Math.min(tries, AGAIN.length - 1)] * 1000;
+
+// ---- Talking to the server ----
+
+class Refused extends Error {
+  constructor(status, detail) {
+    super(typeof detail === "string" ? detail : "没有成功");
+    this.status = status;
+  }
+}
+
+async function call(method, path, body) {
+  const response = await fetch(`/api${path}`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body && JSON.stringify(body),
+  });
+  const answer = response.status === 204 ? null : await response.json().catch(() => ({}));
+  if (response.ok) return answer;
+  if (response.status === 401) askToPair();
+  throw new Refused(response.status, answer?.detail);
+}
+
+// ---- The chat on screen ----
+
+const rows = new Map(); // message id -> Row
+let more = false;
+
+/** One message on screen, and for a question also the work of answering it. */
+class Row {
+  constructor(message) {
+    this.element = make("article", message.role);
+    this.update(message);
+  }
+
+  update(message) {
+    this.message = message;
+    if (message.role === "assistant") {
+      this.element.replaceChildren(...trail(message), make("div", "answer", markdown(message.text)));
+      return;
+    }
+    this.element.replaceChildren(make("p", "said", message.text));
+    this.showWork();
+  }
+
+  showWork() {
+    const { turn, unsent } = this.message;
+    this.work?.remove();
+    this.work = null;
+    if (unsent) this.element.append((this.work = make("p", "unsent", unsent)));
+    else if (turn.status === "failed") {
+      const again = make("button", "quiet", "重试");
+      again.type = "button";
+      again.onclick = () => retry(this, again);
+      const reason = FAILURES[turn.error] ?? FAILURES.internal;
+      this.element.append((this.work = make("p", "problem", `没有完成：${reason}。`, again)));
+    } else if (turn.status !== "done") {
+      this.live ??= new Live(this);
+      this.element.append((this.work = this.live.element));
+    }
+  }
+
+  end() {
+    this.live?.close();
+    this.live = null;
+  }
+}
+
+/** The steps of a finished answer, folded into one line. */
+function trail({ steps, seconds }) {
+  if (!steps?.length) return [];
+  const counts = new Map();
+  for (const step of steps) if (step.ok) counts.set(step.verb, (counts.get(step.verb) ?? 0) + 1);
+  const parts = [`用时 ${duration(seconds)}`];
+  for (const [verb, n] of counts) parts.push(did(verb) + (n > 1 ? ` ${n} 次` : ""));
+  const failed = steps.filter((step) => !step.ok).length;
+  if (failed) parts.push(`${failed} 步没有成功`);
+  const details = make("details", "trail", make("summary", "", parts.join(" · ")));
+  details.append(make("ul", "steps", ...steps.map(stepLine)));
+  return [details];
+}
+
+const did = (verb) => `${verb[0]}了${verb.slice(1)}`;
+const duration = (seconds) => (seconds < 60 ? `${Math.max(1, seconds)} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`);
+
+function stepLine(step) {
+  const what = (step.ok ? did(step.verb) : step.verb) + (step.about ? `：${step.about}` : "");
+  const line = make("li", step.ok ? "ok" : "failed", what);
+  if (step.note) line.append(make("span", "note", `（${step.note}）`));
+  if (step.links?.length) {
+    const links = step.links.map(({ title, url }) => {
+      const item = make("li");
+      link(item, url).textContent = title;
+      return item;
+    });
+    line.append(make("ul", "links", ...links));
+  }
+  return line;
+}
+
+/** An answer being worked on: what is happening now, the steps done, the text so far. */
+class Live {
+  constructor(row) {
+    this.row = row;
+    this.last = 0;
+    this.tries = 0;
+    this.text = "";
+    const waiting = [...rows.values()].some((other) => other !== row && other.live);
+    this.label = waiting ? "等前面的先答完" : "已收到";
+    this.since = performance.now();
+    this.dot = make("span", "dot");
+    this.words = make("span");
+    this.status = make("p", "status", this.dot, this.words);
+    this.status.setAttribute("role", "status");
+    this.steps = make("ul", "steps");
+    this.answer = make("div", "answer");
+    this.element = make("div", "live", this.status, this.steps, this.answer);
+    this.clock = setInterval(() => this.tick(), 500);
+    this.tick();
+    this.open();
+  }
+
+  open() {
+    const source = new EventSource(`/api/turns/${this.row.message.turn.id}/events?after=${this.last}`);
+    this.source = source;
+    const on = (kind, act) =>
+      source.addEventListener(kind, (event) => {
+        this.last = Number(event.lastEventId);
+        this.tries = 0;
+        this.lost = false;
+        const following = nearEnd();
+        act(JSON.parse(event.data));
+        if (following) toEnd();
+      });
+    source.onopen = () => {
+      this.lost = false;
+      this.tick();
+    };
+    on("status", ({ label, age }) => {
+      this.label = label;
+      this.since = performance.now() - age;
+      this.tick();
+    });
+    on("step", (step) => this.steps.append(stepLine(step)));
+    on("text", ({ add }) => this.write(this.text + add));
+    on("text_is", ({ text }) => this.write(text));
+    on("done", ({ message }) => {
+      this.row.message.turn.status = "done";
+      this.row.end();
+      this.row.showWork();
+      show([message]);
+    });
+    on("failed", ({ error }) => {
+      Object.assign(this.row.message.turn, { status: "failed", error });
+      this.row.end();
+      this.row.showWork();
+    });
+    source.onerror = () => {
+      // The browser would try again by itself, but from the start and without saying so.
+      source.close();
+      if (this.closed) return;
+      this.lost = true;
+      this.tick();
+      this.again = setTimeout(async () => {
+        await call("GET", "/me").catch(() => {});
+        if (!this.closed) this.open();
+      }, wait(this.tries++));
+    };
+  }
+
+  write(text) {
+    this.text = text;
+    this.answer.replaceChildren(markdown(text));
+  }
+
+  tick() {
+    const seconds = Math.floor((performance.now() - this.since) / 1000);
+    this.status.classList.toggle("lost", Boolean(this.lost));
+    const words = this.lost ? "连接断开，正在重连" : this.label + (seconds >= 1 ? ` · ${duration(seconds)}` : "");
+    if (this.words.textContent !== words) this.words.textContent = words;
+  }
+
+  close() {
+    this.closed = true;
+    this.source?.close();
+    clearTimeout(this.again);
+    clearInterval(this.clock);
+  }
+}
+
+const later = (a, b) => a.place[0] - b.place[0] || a.place[1] - b.place[1];
+
+/** Put messages on screen, each where it belongs in the chat. */
+function show(messages) {
+  for (const message of messages) {
+    // A message sent from here is first shown under the name this page gave it.
+    const waiting = message.client_id && rows.get(message.client_id);
+    if (waiting) {
+      rows.delete(message.client_id);
+      rows.set(message.id, waiting);
+    }
+    const known = rows.get(message.id);
+    if (known) {
+      if (known.live && message.turn && ["queued", "running"].includes(message.turn.status)) continue;
+      if (!message.turn || ["done", "failed"].includes(message.turn.status)) known.end();
+      known.update(message);
+    } else rows.set(message.id, new Row(message));
+    place(rows.get(message.id));
+  }
+}
+
+function place(row) {
+  const after = [...rows.values()]
+    .filter((other) => other !== row && other.element.isConnected && later(other.message, row.message) > 0)
+    .sort((a, b) => later(a.message, b.message))[0];
+  $("messages").insertBefore(row.element, after?.element ?? null);
+}
+
+// ---- Scrolling ----
+
+const scroll = $("scroll");
+const nearEnd = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+const toEnd = () => scroll.scrollTo({ top: scroll.scrollHeight });
+
+let loading = false;
+async function older() {
+  if (loading || !more) return;
+  loading = true;
+  try {
+    const first = [...rows.values()].map((row) => row.message).filter((m) => !m.unsent).sort(later)[0];
+    const page = await call("GET", `/messages?before=${first.place.join("-")}`);
+    const height = scroll.scrollHeight;
+    more = page.more;
+    show(page.messages);
+    scroll.scrollTop += scroll.scrollHeight - height;
+  } catch {
+    // Scrolling again asks again.
+  } finally {
+    loading = false;
+  }
+}
+
+scroll.addEventListener("scroll", () => {
+  $("to-end").hidden = nearEnd();
+  if (scroll.scrollTop < 200) older();
+});
+$("to-end").onclick = toEnd;
+
+// ---- Saying something ----
+
+// What was written but has not reached the server, kept here so that closing the page does not
+// lose it. Sending one twice is safe: the server knows it by its id.
+const outbox = {
+  key: "", // One for each account, so that nothing is said in someone else's name.
+  read() {
+    try {
+      return JSON.parse(localStorage.getItem(this.key)) ?? [];
+    } catch {
+      return [];
+    }
+  },
+  write(list) {
+    localStorage.setItem(this.key, JSON.stringify(list));
+  },
+};
+
+function showUnsent({ client_id, text }, unsent) {
+  const message = { id: client_id, client_id, role: "user", text, unsent, place: [Infinity, 0] };
+  const row = rows.get(client_id);
+  if (row) row.update(message);
+  else rows.set(client_id, new Row(message));
+  if (!row) $("messages").append(rows.get(client_id).element);
+}
+
+let sending = false;
+let resend;
+async function sendAll(tries = 0) {
+  if (sending) return;
+  sending = true;
+  clearTimeout(resend);
+  try {
+    for (let next; (next = outbox.read()[0]); ) {
+      try {
+        const message = await call("POST", "/messages", next);
+        show([message]);
+        toEnd();
+      } catch (error) {
+        if (error instanceof Refused && error.status !== 401 && error.status < 500) {
+          showUnsent(next, `没有发出去：${error.message}`);
+          rows.get(next.client_id).work.className = "problem";
+        } else {
+          for (const one of outbox.read()) showUnsent(one, "还没发出去，连上以后会自动发送");
+          resend = setTimeout(() => sendAll(tries + 1), wait(tries));
+          return;
+        }
+      }
+      outbox.write(outbox.read().filter((one) => one.client_id !== next.client_id));
+    }
+  } finally {
+    sending = false;
+  }
+}
+
+function newId() {
+  // crypto.randomUUID exists only on HTTPS and localhost.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+}
+
+async function retry(row, button) {
+  button.disabled = true;
+  try {
+    row.message.turn = await call("POST", `/turns/${row.message.turn.id}/retry`);
+    row.showWork();
+  } catch {
+    button.disabled = false;
+    refresh();
+  }
+}
+
+const text = $("text");
+function fit() {
+  text.style.height = "auto";
+  text.style.height = `${text.scrollHeight}px`;
+  $("send").disabled = !text.value.trim();
+}
+text.addEventListener("input", fit);
+text.addEventListener("keydown", (event) => {
+  // Enter also confirms a word in a Chinese keyboard; that one is not for us.
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    $("say").requestSubmit();
+  }
+});
+$("say").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!text.value.trim()) return;
+  const message = { client_id: newId(), text: text.value.trim() };
+  outbox.write([...outbox.read(), message]);
+  showUnsent(message, "正在发送");
+  text.value = "";
+  fit();
+  toEnd();
+  sendAll();
+});
+
+// ---- Coming in ----
+
+async function refresh() {
+  const page = await call("GET", "/messages");
+  // So much was said meanwhile that some of it is missing in between: start from the end again.
+  if (page.more && !page.messages.some((message) => rows.has(message.id))) clear();
+  const following = !rows.size || nearEnd();
+  if (!rows.size) more = page.more;
+  show(page.messages);
+  if (following) toEnd();
+}
+
+function clear() {
+  for (const row of rows.values()) row.end();
+  rows.clear();
+  $("messages").replaceChildren();
+}
+
+function askToPair() {
+  clear();
+  $("chat").hidden = true;
+  $("pair").hidden = false;
+  $("code").focus();
+}
+
+async function begin(tries = 0) {
+  try {
+    const me = await call("GET", "/me");
+    outbox.key = `unsent ${me.name}`;
+    $("pair").hidden = true;
+    $("chat").hidden = false;
+    await refresh();
+    toEnd();
+    // On a phone this would bring up the keyboard before anyone asked for it.
+    if (matchMedia("(pointer: fine)").matches) text.focus();
+    sendAll();
+  } catch (error) {
+    if (error.status === 401) return;
+    $("chat").hidden = false;
+    setTimeout(() => begin(tries + 1), wait(tries));
+  }
+}
+
+$("pair-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("pair-problem").textContent = "";
+  try {
+    await call("POST", "/pair", { code: $("code").value, device_name: browserName() });
+    $("code").value = "";
+    begin();
+  } catch (error) {
+    $("pair-problem").textContent = error instanceof Refused ? error.message : "连不上服务器";
+  }
+});
+
+function browserName() {
+  const agent = navigator.userAgent;
+  const name = [["Edg/", "Edge"], ["Firefox/", "Firefox"], ["Chrome/", "Chrome"], ["Safari/", "Safari"]].find(([mark]) => agent.includes(mark));
+  return `网页（${name?.[1] ?? "浏览器"}）`;
+}
+
+$("sign-out").onclick = async () => {
+  await call("POST", "/sign-out").catch(() => {});
+  askToPair();
+};
+// Something may have been said on another device meanwhile.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !$("chat").hidden) refresh().catch(() => {});
+});
+window.addEventListener("online", () => sendAll());
+
+begin();

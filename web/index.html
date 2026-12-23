@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>个人助手</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main id="pair" hidden>
+      <form id="pair-form">
+        <h1>配对这台设备</h1>
+        <p>在服务器上生成一个配对码，填在这里。配对码 10 分钟内有效，只能用一次。</p>
+        <label for="code">配对码</label>
+        <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" maxlength="20" required />
+        <p id="pair-problem" class="problem" role="alert"></p>
+        <button class="main">配对</button>
+      </form>
+    </main>
+    <main id="chat" hidden>
+      <header>
+        <strong>个人助手</strong>
+        <button id="sign-out" class="quiet">退出这台设备</button>
+      </header>
+      <div id="scroll">
+        <div id="messages" role="log" aria-label="对话"></div>
+      </div>
+      <button id="to-end" class="round" hidden aria-label="回到最新">↓</button>
+      <form id="say">
+        <textarea id="text" rows="1" maxlength="8000" placeholder="说点什么" aria-label="消息"></textarea>
+        <button id="send" class="main" disabled>发送</button>
+      </form>
+    </main>
+  </body>
+</html>
