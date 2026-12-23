@@ -1,0 +1,20 @@
+# Build environment for the phone app: JDK 17, Gradle and the Android SDK. Used by build.sh;
+# nothing here is installed on the server itself.
+FROM ubuntu:24.04
+ARG GRADLE_VERSION=8.10.2
+ARG TOOLS_VERSION=11076708
+ENV ANDROID_HOME=/opt/android \
+    GRADLE_USER_HOME=/cache/gradle \
+    PATH=/opt/gradle/bin:/opt/android/cmdline-tools/latest/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openjdk-17-jdk-headless unzip curl ca-certificates openssh-server \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /tmp/g.zip https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip \
+    && unzip -q /tmp/g.zip -d /opt && mv /opt/gradle-${GRADLE_VERSION} /opt/gradle && rm /tmp/g.zip
+RUN curl -fsSL -o /tmp/t.zip https://dl.google.com/android/repository/commandlinetools-linux-${TOOLS_VERSION}_latest.zip \
+    && mkdir -p /opt/android/cmdline-tools && unzip -q /tmp/t.zip -d /opt/android/cmdline-tools \
+    && mv /opt/android/cmdline-tools/cmdline-tools /opt/android/cmdline-tools/latest && rm /tmp/t.zip \
+    && yes | sdkmanager --licenses >/dev/null \
+    && sdkmanager --install platform-tools "platforms;android-35" "build-tools;35.0.0" >/dev/null \
+    && rm -rf /opt/android/emulator /root/.android/cache
+WORKDIR /src

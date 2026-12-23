@@ -39,3 +39,7 @@ local.properties
 .idea/
 .vscode/
 .DS_Store
+
+# 本机的打包设置（见 android/own.env.example）
+android/own.env
+.kotlin/
