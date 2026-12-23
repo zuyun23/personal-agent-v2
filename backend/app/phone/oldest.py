@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 # Raise it to the first version that can follow, when an endpoint changes in a way that older
-# ones cannot. Versions count the minutes since 1970: see android/build.sh.
+# ones cannot. Versions count the minutes since 1970: see android/release.sh.
 OLDEST = 1
 STAYS_OPEN = ("/api/health", "/api/phone/")
 

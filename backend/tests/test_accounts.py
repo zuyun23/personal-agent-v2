@@ -1,4 +1,5 @@
 import asyncio
+import re
 from datetime import timedelta
 
 import pytest
@@ -36,6 +37,21 @@ def test_a_code_lets_a_browser_in_once(client, code):
     assert client.get("/api/me").json()["name"] == "小林"
     client.cookies.clear()
     assert client.post("/api/pair", json={"code": code}).status_code == 400
+
+
+def test_without_a_token_nothing_else_answers(db, settings):
+    """On the phone, other apps can reach the port of its tunnel as well."""
+    app = create_app(settings, FakeModel())
+    with TestClient(app, base_url="http://localhost") as client:
+        open_ones, all_ones = set(), 0
+        for path, operations in app.openapi()["paths"].items():
+            for method in operations:
+                all_ones += 1
+                answer = client.request(method, re.sub(r"{\w+}", "1", path))
+                if answer.status_code != 401:
+                    open_ones.add(f"{method.upper()} {path}")
+    assert open_ones == {"GET /api/health", "POST /api/pair"}
+    assert all_ones > 25
 
 
 def test_a_phone_gets_a_token_and_signing_out_ends_it(client, code):
