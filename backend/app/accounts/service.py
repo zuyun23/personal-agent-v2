@@ -3,10 +3,11 @@ server, and a device gets in with a pairing code made there too."""
 
 import hashlib
 import secrets
+from collections.abc import Sequence
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.orm import Session
 
 from app.accounts.models import Device, PairingCode, User
@@ -58,7 +59,9 @@ def new_code(session: Session, name: str) -> str:
     return f"{code[:4]}-{code[4:]}"
 
 
-def pair(session: Session, code: str, device_name: str) -> tuple[Device, str] | None:
+def pair(
+    session: Session, code: str, device_name: str, is_phone: bool = False
+) -> tuple[Device, str] | None:
     """Trade a code for a device token. None when the code is wrong, used or too old."""
     user_id = session.scalar(
         update(PairingCode)
@@ -74,7 +77,10 @@ def pair(session: Session, code: str, device_name: str) -> tuple[Device, str] | 
         return None
     token = secrets.token_urlsafe(32)
     device = Device(
-        user_id=user_id, name=device_name.strip()[:80] or "设备", token_hash=_hash(token)
+        user_id=user_id,
+        name=device_name.strip()[:80] or "设备",
+        token_hash=_hash(token),
+        is_phone=is_phone,
     )
     session.add(device)
     session.flush()
@@ -94,6 +100,19 @@ def signed_in(session: Session, token: str) -> tuple[User, UUID] | None:
     if now() - device.last_seen_at > SEEN_EVERY:
         device.last_seen_at = now()
     return user, device.id
+
+
+def with_phone(session: Session) -> Sequence[User]:
+    """The users that can be reached."""
+    return session.scalars(select(User).where(_phones().exists())).all()
+
+
+def has_phone(session: Session, user_id: UUID) -> bool:
+    return bool(session.scalar(select(User.id).where(User.id == user_id, _phones().exists())))
+
+
+def _phones() -> Select[tuple[UUID]]:
+    return select(Device.id).where(Device.user_id == User.id, Device.is_phone).correlate(User)
 
 
 def sign_out(session: Session, device_id: UUID) -> None:

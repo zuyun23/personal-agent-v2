@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select
 
 from app.accounts import service as accounts
+from app.chat.engine import UNCHECKED
 from app.core import clock
 from app.core.errors import NotDone
 from app.domains.money import book, tools
@@ -300,8 +301,8 @@ def test_undoing_the_words_leaves_the_payment(s, user):
 
 
 def test_undoing_after_a_merge(s, user):
-    said = [say(s, user, text, 25, other=other) for text, other in (("午饭", ()), ("吃饭", (1,)))]
-    first, second = said[0], say(s, user, "请客", 25, other=[said[0].entry.id])
+    first = say(s, user, "午饭", 25)
+    second = say(s, user, "请客", 25, other=[first.entry.id])
     kept, merged = book.merge(s, user, None, [first.entry, second.entry])
     assert kept is first.entry
     # Neither of the two may be taken back before the merge is.
@@ -560,7 +561,8 @@ async def test_what_it_claims_is_made_true(serve):
     calls = call("save_entries", {"entries": [lunch | {"day": "2026-12-23"}]})
     script = [
         Says("午饭 25 元记好了。"),  # And no call.
-        Says("我漏了。", calls),
+        Says("我漏了。", call("read_entries", {"first": "2026-12-22", "last": "2026-12-23"})),
+        Says("看过了。", calls),  # Not done before this.
         Says("昨天那笔已经改好了。"),  # That was so.
         Says("没有"),
         Says("记好了。"),
@@ -576,7 +578,22 @@ async def test_what_it_claims_is_made_true(serve):
         assert second["text"] == "昨天那笔已经改好了。" and not second["steps"]
         third = (await device.ask("午饭25"))[-1]["message"]
         assert third["text"] == "记好了。\n\n其实账上已经有这一笔。" and not third["receipts"]
-        assert (await device.ask("在吗"))[-1]["message"]["text"] == "记好了。"
+        assert (await device.ask("在吗"))[-1]["message"]["text"] == f"记好了。\n\n{UNCHECKED}"
+
+
+def test_what_was_confirmed_stays_confirmed(s, user):
+    """Four payments of 2 and something else of 4: two pairs make it up, and it is neither."""
+    for n in range(4):
+        pay(s, user, 2, at(8 + n), payee="自动售货机")
+    asking = Asking(user, "Asia/Shanghai", clock.now())
+    bus = {"amount": "4", "text": "公交", "kind": "spent", "category": "交通", "day": TODAY}
+    confirm = None
+    for saved in (False, False, True):
+        wanted = tools.SaveEntries(entries=[bus | {"confirm": confirm}])
+        [entry] = tools.save_entries(s, asking, wanted).data["entries"]
+        assert entry["saved"] is saved
+        confirm = entry.get("if_another")
+    assert spent(s, user) == 12
 
 
 async def test_told_paid_and_read(serve):

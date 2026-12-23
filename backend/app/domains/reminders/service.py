@@ -118,7 +118,71 @@ def save(
             if next_at and before["first"] != when.first.isoformat():
                 local = next_at.astimezone(zone_of(session, user_id))
                 words = f"{text}：下次改到{local.month}月{local.day}日 {local:%H:%M}"
+    before = {"id": reminder.id, "old": before}
     return reminder, _receipt(session, turn_id, reminder, "saved", words, before)
+
+
+def this_time(
+    session: Session, turn_id: UUID | None, reminder: Reminder, at: datetime | None, *, rang: bool
+) -> tuple[Reminder | None, Change]:
+    """One time of a repeating one at another hour, or not at all: a single one takes its place
+    and the rest goes on as it was. `rang`: the time that was told already, not the next one."""
+    when, usual = reminder.schedule, reminder.next_at
+    if when is None or when.repeat == "once":
+        raise NotDone("这条不重复，直接改它")
+    zone, before, single = zone_of(session, reminder.user_id), _as_data(reminder), None
+    if rang:
+        reminder.told_at = None
+    else:
+        reminder.next_at = usual and when.next(usual, zone)
+        if reminder.next_at is None:
+            raise NotDone("这是最后一次了，直接改它")
+    words = f"{reminder.text}：这一次不用了"
+    if at is not None:
+        if at <= now():
+            raise NotDone(f"{at.astimezone(zone):%H:%M} 已经过去了")
+        at = at.astimezone(zone).replace(second=0, microsecond=0)
+        single = Reminder(user_id=reminder.user_id, text=reminder.text, next_at=at)
+        single.instruction, single.schedule = reminder.instruction, Schedule(at.date(), at.time())
+        session.add(single)
+        session.flush()
+        words = f"{reminder.text}：这一次改到{at.month}月{at.day}日 {at:%H:%M}，以后照旧"
+    before = {
+        "id": reminder.id,
+        "old": before,
+        "single": single.id if single else None,
+        "usual": None if rang else usual.isoformat(),
+    }
+    return single, _receipt(session, turn_id, reminder, "this_time", words, before)
+
+
+def undo_this_time(session: Session, change: Change) -> None:
+    before = change.before
+    reminder = session.get(Reminder, before["id"])
+    if reminder is None or reminder.ended_at:
+        raise NotDone("这条提醒已经不在了")
+    if before["usual"]:
+        usual = datetime.fromisoformat(before["usual"])
+        if usual <= now():
+            raise NotDone("原来的时间已经过去了，要的话重新设一个")
+        reminder.next_at = usual
+    if before["single"] and (single := session.get(Reminder, before["single"])):
+        single.ended_at, single.next_at = single.ended_at or now(), None
+    if told := before["old"]["told_at"]:
+        reminder.told_at = reminder.told_at or datetime.fromisoformat(told)
+
+
+def later(session: Session, user_id: UUID, reminder: Reminder, minutes: int) -> Change | None:
+    """Not now, in a while: the button under a notification."""
+    at, when = now() + timedelta(minutes=minutes), reminder.schedule
+    if when is None:
+        raise NotDone("这条没有时间，不会提醒")
+    if when.repeat != "once":
+        return this_time(session, None, reminder, at, rang=reminder.told_at is not None)[1]
+    local = at.astimezone(zone_of(session, user_id)).replace(second=0, microsecond=0)
+    new = Schedule(local.date(), local.time())
+    text, instruction = reminder.text, reminder.instruction
+    return save(session, user_id, None, text, new, instruction, reminder)[1]
 
 
 def end(
@@ -135,6 +199,7 @@ def end(
         reminder.ended_at, reminder.next_at = now(), None
         verb = "做完了" if done else f"取消了{what(reminder)}"
         words = f"{verb}：{describe(reminder)}"
+    before = {"id": reminder.id, "old": before}
     return _receipt(session, turn_id, reminder, "ended", words, before)
 
 
@@ -144,17 +209,10 @@ def _receipt(
     reminder: Reminder,
     kind: str,
     words: str,
-    before: dict[str, Any] | None,
+    before: dict[str, Any],
 ) -> Change:
-    return record(
-        session,
-        reminder.user_id,
-        turn_id,
-        f"reminders.{kind}",
-        f"reminder:{reminder.id}",
-        words,
-        {"id": reminder.id, "old": before},
-    )
+    subject = f"reminder:{reminder.id}"
+    return record(session, reminder.user_id, turn_id, f"reminders.{kind}", subject, words, before)
 
 
 def _plain(text: str) -> str:

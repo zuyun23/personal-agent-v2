@@ -124,12 +124,15 @@ def save_entries(session: Session, asking: Asking, wanted: SaveEntries) -> Resul
         came = book.save(session, asking.user_id, asking.turn_id, said)
         if came.entry is None:
             waits = book.waiting(session, came.looks_like)
+            looks = [ref(entry) for entry in came.looks_like]
             items.append(
                 {
                     "saved": False,
                     "what": f"{new.text} {yuan(said.cents)} 元",
                     "looks_like": [line(entry, zone, waits) for entry in came.looks_like],
-                    "if_another": "another than " + " ".join(map(ref, came.looks_like)),
+                    # Those confirmed before stay in it, or they would be found again.
+                    "if_another": "another than "
+                    + " ".join(dict.fromkeys([f"e{id}" for id in others] + looks)),
                 }
             )
         else:

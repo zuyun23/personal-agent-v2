@@ -223,7 +223,12 @@ def set_day(
 
 
 def drop_day(
-    session: Session, user_id: UUID, turn_id: UUID | None, person: Person, what: str
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    person: Person,
+    what: str,
+    how: str = "删了",
 ) -> Change:
     row = session.scalar(
         select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
@@ -237,7 +242,7 @@ def drop_day(
         turn_id,
         "memory.day_dropped",
         f"day:{row.id}",
-        f"删了：{person.name}的{what}（{row.yearly}）",
+        f"{how}：{person.name}的{what}（{row.yearly}）",
         {"id": str(row.id)},
     )
 

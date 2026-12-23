@@ -10,6 +10,10 @@ def domain() -> Domain:
         guide=tools.GUIDE,
         brief=service.brief,
         chores=due.chores,
-        undo={"reminders.saved": service.undo, "reminders.ended": service.undo},
+        undo={
+            "reminders.saved": service.undo,
+            "reminders.ended": service.undo,
+            "reminders.this_time": service.undo_this_time,
+        },
         router=api.router,
     )

@@ -118,6 +118,18 @@ class NewPerson(BaseModel):
         return "，".join(parts)
 
 
+class Over(BaseModel):
+    """A day nobody should bring up any more: she has died, they are divorced."""
+
+    name: str
+    what: str
+    ref: str = ""
+    quote: str = ""
+
+    def in_words(self) -> str:
+        return f"以后不要再提起{self.name}的{self.what}"
+
+
 class Ending(BaseModel):
     note: str
     state: Literal["ended", "doubtful"]
@@ -129,6 +141,7 @@ class Read(BaseModel):
     end: list[Ending] = Field(default_factory=list)
     add: list[NewNote] = Field(default_factory=list)
     people: list[NewPerson] = Field(default_factory=list)
+    over: list[Over] = Field(default_factory=list)
 
 
 class _Detail(BaseModel):
@@ -164,6 +177,7 @@ class Outcome:
     end: tuple[Ending, ...] = ()
     add: tuple[NewNote, ...] = ()
     people: tuple[NewPerson, ...] = ()
+    over: tuple[Over, ...] = ()
     # What the first step found, for looking into mistakes.
     found: Read = field(default_factory=Read)
 
@@ -174,7 +188,8 @@ async def read(model: Model, material: Material) -> Outcome:
     end, (add, people) = await asyncio.gather(
         _check_endings(model, material, sound.end), _check_new(model, material, sound)
     )
-    return Outcome(end, add, people, found)
+    # Not checked a second time: the day has to be there, and the user can undo it.
+    return Outcome(end, add, people, tuple(sound.over), found)
 
 
 def _as_data(material: Material) -> dict[str, Any]:
@@ -226,7 +241,7 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
             # What it replaces has to pass the check on endings like any other.
             end.append(Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote))
     people = [p for p in found.people if p.in_words() and real(p)]
-    return Read(end=end, add=add, people=people)
+    return Read(end=end, add=add, people=people, over=[o for o in found.over if real(o)])
 
 
 async def _check_endings(

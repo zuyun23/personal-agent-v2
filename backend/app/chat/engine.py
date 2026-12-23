@@ -27,14 +27,20 @@ MAX_CALLS_AT_ONCE = 6
 PAUSES = (1.0, 3.0)
 TOOL_SECONDS = 40
 # Words that say something was stored or changed.
+_DOES = "记|补|改|设|删|存|停|标|加|清|换|挪|登记|设置|更新|取消|合并|推迟|提前|延后|安排|调整|关"
 CLAIM = re.compile(
-    "(记|补|改|设|删|存|停|标|加|更新|取消|合并)(好|上|下|成|掉|进|到|为|完)?了|"
-    "已经?(帮你|给你|为你|把.{1,20})?(记|补|改|设|删|停|标|更新|取消|合并)"
+    rf"(?<!忘)({_DOES})(好|上|下来|下|成|掉|进|到|为|完|住)[^，。！？；\n]{{0,14}}了|"
+    "(?<!忘)(记|补|改|删|清|更新|取消|合并|推迟|提前|延后|(?<![雨雪风])停)了|不再?提醒了|"
+    rf"已经?(帮你|给你|为你|把.{{1,20}})?({_DOES})"
 )
 NOTHING_DONE = """\
-（系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有调用过会改动的工具，实际上什么都没有变。
+（系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
 对方这条消息要你记、改、设的事如果还没做，现在就调用工具做掉，不用再写回复。如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
+UNCHECKED = "（刚才说的改动没能核对。下面没有回执的话，就是没有改成，再说一次就行。）"
 CUT_OFF = "（太长了，写到这里断了。说“继续”，我接着写。）"
+
+# In the result of a call that did not go well.
+FAILED = "failed"
 
 type Messages = list[dict[str, Any]]
 
@@ -57,10 +63,10 @@ class Keep(Protocol):
         arguments: BaseModel | None,
         result: Result | None,
         transcript: Messages,
-    ) -> tuple[dict[str, Any], bool]:
-        """Store the result of a call and return it as a message, and whether it went well.
-        Without a result, the tool is one that works in the database, and its work is to be done
-        here, in the transaction that stores it. One call at a time gets here."""
+    ) -> dict[str, Any]:
+        """Store the result of a call and return it as a message. Without a result, the tool is
+        one that works in the database, and its work is to be done here, in the transaction that
+        stores it. One call at a time gets here."""
 
 
 async def run(
@@ -78,7 +84,8 @@ async def run(
 
 
 def tool_message(call: ToolCall, result: Result) -> dict[str, Any]:
-    content = json.dumps(result.data, ensure_ascii=False, default=str)
+    data = result.data if result.ok else {FAILED: True, **result.data}
+    content = json.dumps(data, ensure_ascii=False, default=str)
     return {"role": "tool", "tool_call_id": call.id, "content": content}
 
 
@@ -109,17 +116,21 @@ class _Engine:
             rounds += 1
             before = said(self._transcript)
             may_call = bool(self._tools) and rounds < MAX_ROUNDS
-            # What it says to the check is not for the user.
-            checking = _is_check(self._transcript[-1:])
+            checked = next((n for n, m in enumerate(self._transcript) if _is_check(m)), None)
+            tried = [] if checked is None else self._changes(self._transcript[checked:])
+            if tried and all(tried):
+                return before  # Now it is true.
+            # What it says to the check is not for the user, unless it did not work out.
+            unheard = checked is not None and not tried
             try:
-                answer = await self._ask([*opening, *self._transcript], before, may_call, checking)
+                answer = await self._ask([*opening, *self._transcript], before, may_call, unheard)
             except ModelError:
-                if checking:
-                    return before
+                if checked is not None:
+                    return _join(before, UNCHECKED)
                 raise
-            if checking:
+            if unheard:
                 answer.text = ""
-                if not answer.calls:
+                if not answer.calls or not may_call:
                     return before
             if answer.calls and not may_call:
                 # Told to answer, it called all the same. What it said has to do.
@@ -128,7 +139,7 @@ class _Engine:
                 answer.calls = []
             if answer.calls:
                 self._transcript.append(answer.as_message())
-            elif may_call and self._only_claims(answer.text):
+            elif may_call and checked is None and self._only_claims(answer):
                 log.info("says that something was done, without having done it")
                 check = {"role": "system", "content": NOTHING_DONE}
                 self._transcript += [answer.as_message(), check]
@@ -137,21 +148,29 @@ class _Engine:
             await self._keep.answered(answer, self._transcript)
             if not answer.calls:
                 return _join(before, answer.text, CUT_OFF if answer.finish == "length" else "")
-            all_well = await self._finish_calls()
-            if checking and all_well:
-                return before  # Now it is true.
+            await self._finish_calls()
 
-    def _only_claims(self, text: str) -> bool:
+    def _only_claims(self, answer: Answer) -> bool:
         """It happens now and then: the chat is full of answers like "记好了", and the calls that
         came with them are not to be seen in it."""
-        changing = {name for name, tool in self._tools.items() if tool.changes}
-        called = {
-            call["function"]["name"]
-            for message in self._transcript
+        could = any(tool.changes for tool in self._tools.values())
+        whole = answer.finish != "length"
+        claims = could and whole and CLAIM.search(answer.text)
+        return bool(claims) and not any(self._changes(self._transcript))
+
+    def _changes(self, messages: Messages) -> list[bool]:
+        """The calls that change something, and whether each went well."""
+        changing = {
+            call["id"]
+            for message in messages
             for call in message.get("tool_calls") or []
+            if (tool := self._tools.get(call["function"]["name"])) and tool.changes
         }
-        checked = any(_is_check([message]) for message in self._transcript)
-        return bool(changing and not changing & called and not checked and CLAIM.search(text))
+        return [
+            FAILED not in json.loads(message["content"])
+            for message in messages
+            if message["role"] == "tool" and message["tool_call_id"] in changing
+        ]
 
     async def _ask(
         self, messages: Messages, before: str, may_call: bool, unheard: bool = False
@@ -191,36 +210,31 @@ class _Engine:
                     raise
         raise AssertionError("unreachable")
 
-    async def _finish_calls(self) -> bool:
+    async def _finish_calls(self) -> None:
         """Run the calls of the last answer that have no result yet. After a restart those that
-        finished before it are not run again. True when all of them went well."""
+        finished before it are not run again."""
         calls, answered = _open_calls(self._transcript)
         if not calls:
-            return True
+            return
         known = [doing for call in calls if (doing := self._doing(call)) is not None]
         if known:
             more = f"，还有 {len(known) - 1} 项" if len(known) > 1 else ""
             await self._tell.status("tool", f"正在{known[0]}{more}")
         # Each result is stored as soon as it is there: a restart repeats only the others.
         storing = asyncio.Lock()
-        all_well = True
 
         async def finish(call: ToolCall, too_many: bool) -> None:
-            nonlocal all_well
             tool, arguments, result = self._prepare(call, too_many)
             if tool is not None and tool.run is not None:
                 result = await self._run(tool, arguments)
             async with storing:
-                message, ok = await self._keep.settle(
-                    call, tool, arguments, result, self._transcript
+                self._transcript.append(
+                    await self._keep.settle(call, tool, arguments, result, self._transcript)
                 )
-                self._transcript.append(message)
-                all_well = all_well and ok
 
         async with asyncio.TaskGroup() as group:
             for i, call in enumerate(calls):
                 group.create_task(finish(call, answered + i >= MAX_CALLS_AT_ONCE))
-        return all_well
 
     def _prepare(
         self, call: ToolCall, too_many: bool
@@ -257,8 +271,8 @@ class _Engine:
         return f"{tool.verb}：{about}" if about else tool.verb
 
 
-def _is_check(messages: Messages) -> bool:
-    return any(message["role"] == "system" for message in messages)
+def _is_check(message: dict[str, Any]) -> bool:
+    return message["role"] == "system"
 
 
 def _open_calls(transcript: Messages) -> tuple[list[ToolCall], int]:

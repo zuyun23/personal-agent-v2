@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.domains import web
 from app.domains.memory import domain as memory
 from app.domains.money import domain as money
+from app.domains.outreach import domain as outreach
 from app.domains.reminders import domain as reminders
 from app.kernel.domain import Domain
 
@@ -18,6 +19,7 @@ def everything(settings: Settings) -> list[Domain]:
             memory.domain(),
             reminders.domain(),
             money.domain(),
+            outreach.domain(),
             search.domain(),
             web.domain(settings),
         ]

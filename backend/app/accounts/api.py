@@ -78,7 +78,7 @@ def pair(body: PairBody, request: Request, response: Response) -> PairAnswer:
     if wrong.too_many():
         raise HTTPException(429, "试错太多次了，过十分钟再来")
     with request.app.state.db.begin() as session:
-        paired = service.pair(session, body.code, body.device_name)
+        paired = service.pair(session, body.code, body.device_name, body.want_token)
         if paired is None:
             wrong.add()
             raise HTTPException(400, "配对码不对，或者已经过期")

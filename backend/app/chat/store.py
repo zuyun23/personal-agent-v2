@@ -231,6 +231,26 @@ def finish(session: Session, work: Work, seq: int, text: str) -> None:
     add_event(session, turn.id, seq, "done", {"message": shown(answer, turn, receipts)})
 
 
+def post(session: Session, user_id: UUID, *, key: str, origin: str, text: str) -> bool:
+    """The assistant says something unasked, in the chat and with a notice. A turn of its own,
+    already done: so it is read, found and shown like any other answer. The caller holds the
+    user's lock. False when there is one for this occasion already."""
+    turn_id = session.scalar(
+        insert(Turn)
+        .values(user_id=user_id, key=key, origin=origin, status="done")
+        .values(created_at=now(), started_at=now())
+        .on_conflict_do_nothing(index_elements=["user_id", "key"])
+        .returning(Turn.id)
+    )
+    if turn_id is None:
+        return False
+    turn = session.get_one(Turn, turn_id)
+    _say_for(session, turn, text)
+    _close(session, turn)
+    notices.notify(session, user_id, key, "chat", plain(text), "")
+    return True
+
+
 def _nothing_to_say(text: str) -> bool:
     """The answer also holds what was said along the way ("我先查一下"), and sometimes a reason,
     so one line that says it is enough."""

@@ -56,6 +56,12 @@ def after(session: Session, user_id: UUID, number: int, limit: int) -> Sequence[
     ).all()
 
 
+def since(session: Session, user_id: UUID, at: datetime) -> Sequence[Notice]:
+    return session.scalars(
+        select(Notice).where(Notice.user_id == user_id, Notice.created_at >= at).order_by(Notice.id)
+    ).all()
+
+
 def last(session: Session, user_id: UUID) -> int:
     return session.scalar(select(func.max(Notice.id)).where(Notice.user_id == user_id)) or 0
 

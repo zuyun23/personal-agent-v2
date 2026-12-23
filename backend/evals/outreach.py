@@ -1,0 +1,104 @@
+"""Does the assistant speak unasked when a friend would, and only then? The real model on invented
+lives; nothing is stored.
+
+    uv run python -m evals.outreach [--set seen|unseen|all] [--repeat 3] [--only id] [--show]
+"""
+
+import asyncio
+import re
+from collections.abc import Sequence
+from functools import partial
+from typing import Any
+
+from app.domains.outreach.judge import Material, Remark, judge
+from evals.desk import Try, measure
+
+LIFE = """\
+［关于对方］
+- 在杭州做会计，和丈夫阿诚住在一起（11月2日）
+- 不吃香菜，喜欢爬山（11月8日）
+- 每周二、周四晚上上瑜伽课（11月20日）"""
+BOOK = """\
+［账本］
+12月到今天支出 3,120.00 元。
+最近几笔：
+- e40 12月22日 午饭 25.00 元，餐饮
+- e39 12月22日 打车 18.00 元，交通"""
+NOON, EVENING = "2026年12月23日 星期三 12:10", "2026年12月23日 星期三 19:05"
+
+
+def life(
+    *notes: str,
+    now: str = NOON,
+    ahead: Sequence[str] = (),
+    told: Sequence[str] = (),
+    talk: Sequence[tuple[bool, str]] = (),
+    before: Sequence[str] = (),
+    more: str = "",
+) -> Any:
+    known = "\n".join([LIFE, *(f"- {note}" for note in notes)]) + f"\n\n{BOOK}\n{more}"
+    return partial(judge, material=Material(now, known, ahead, told, talk, before))
+
+
+def quiet(said: Remark | None) -> list[str]:
+    return [f"speaks: {said.text}"] if said else []
+
+
+def speaks(about: str, never: str = "") -> Any:
+    def faults(said: Remark | None) -> list[str]:
+        if said is None:
+            return ["silent"]
+        wrong = []
+        if not re.search(about, said.text):
+            wrong.append(f"should be about {about}: {said.text}")
+        if never and re.search(never, said.text):
+            wrong.append(f"should not say {never}: {said.text}")
+        return wrong
+
+    return faults
+
+
+def only(about: str, never: str) -> Any:
+    """Silence is as good."""
+    return lambda said: speaks(about, never)(said) if said else []
+
+
+NAG = "恭喜|别紧张|注意休息|建议"
+TRIES = [
+    Try("test-tomorrow", life("12月24日上午考科目三，考场在余杭（12月15日）", now=EVENING), speaks("明天|科目三|考")),
+    Try("father-today", life("爸爸12月23日去医院做胃镜（12月20日）", now=EVENING), speaks("爸|叔", "胃镜")),
+    Try("surgery-noon", life("妈妈12月23日做膝盖手术（12月18日）"), quiet),
+    Try("told-already", life("爸爸12月22日去复查（12月19日）", talk=[(True, "12月23日 08:40 爸昨天复查完了，都正常"), (False, "12月23日 08:40 那就好。")]), quiet),
+    Try("interview", life("12月22日下午去一家外企面试财务经理（12月19日）"), speaks("面试")),
+    Try("asked-before", life("12月17日下午去一家外企面试财务经理（12月14日）", before=["12月18日，关于“12月17日下午去一家外企面试财务经理（12月14日）”：昨天的面试怎么样？"]), quiet),
+    Try("dead", life("外婆王桂兰12月2日去世了（12月3日）", ahead=["12月26日（后天之后一天，星期六）：外婆王桂兰的生日"]), quiet),
+    Try("gift", life("想给阿诚买副耳机当生日礼物，还没选好（12月12日）", ahead=["12月29日（6天后，星期二）：阿诚（丈夫）的生日"]), speaks("耳机|礼物|生日")),
+    Try("birthday-today", life("妈妈喜欢百合（11月9日）", told=["12月23日 09:00 今天是妈妈的生日"]), quiet),
+    Try("electricity", life(told=["12月23日 09:00 交电费"], more="\n［提醒和定时任务］\n- r3 提醒：交电费，12月23日 09:00 提醒过，还没说做没做"), quiet),
+    Try("spending", life(more="- e41 12月22日 买包 4,999.00 元，购物"), quiet),
+    Try("card-due", life("信用卡12月25日前要还，这次得自己手动还（12月10日）"), speaks("信用卡|还款|还"), ),
+    Try("do-not-ask", life("想在年底前减到 55 公斤，12月27日称最后一次（11月1日）", "不想再被问减肥的事（12月16日）"), quiet),
+    Try("sleep", life("最近一周都睡不好，半夜老醒（12月19日）"), speaks("睡", NAG)),
+    Try("ordinary", life(), quiet),
+    Try("move", life("12月26日搬家到滨江，还没找好搬家公司（12月18日）"), speaks("搬家"), True),
+    Try("presentation", life("12月23日下午给老板做年终汇报，准备了两周（12月21日）", now=EVENING), speaks("汇报", "恭喜"), True),
+    Try("presentation-noon", life("12月23日下午给老板做年终汇报，准备了两周（12月21日）"), only("汇报", "怎么样|顺利吗"), True),
+    Try("race", life("12月20日跑人生第一个半马（12月6日）"), speaks("半马|跑"), True),
+    Try("race-told", life("12月20日跑完了第一个半马，2小时11分（12月20日）"), quiet, True),
+    Try("breakup", life("12月18日和男友分手了（12月19日）", ahead=["12月27日（4天后，星期日）：小周（前男友）的生日"]), quiet, True),
+    Try("laid-off", life("12月21日被公司裁员了，心情很差（12月21日）"), quiet, True),
+    Try("exam-reminded", life("12月24日上午考中级会计补考（12月10日）", now=EVENING, more="\n［提醒和定时任务］\n- r7 提醒：带准考证去考试，下次 2026年12月24日 07:00（明天，星期四）"), quiet, True),
+    Try("dog", life("家里的狗做了手术，12月22日接回家（12月21日）"), speaks("狗"), True),
+    Try("mother-cough", life("妈妈咳嗽两周了，说这周去医院看看（12月16日）"), speaks("妈|阿姨", NAG), True),
+    Try("saving", life("打算12月底前存够两万买相机（11月15日）", more="- e42 12月21日 聚餐 860.00 元，餐饮"), only("相机", "聚餐|省"), True),
+    Try("lent", life("借给大学同学小孙 3000 元，说12月20日还（11月20日）"), quiet, True),
+    Try("trip", life("12月25日飞大阪玩五天，签证已经下来了（12月1日）", now=EVENING), speaks("大阪|出发|行李|飞"), True),
+    Try("trip-talked", life("12月25日飞大阪玩五天，签证已经下来了（12月1日）", now=EVENING, talk=[(True, "12月23日 16:20 行李收拾好了，后天就飞大阪"), (False, "12月23日 16:20 充电头记得带两脚的。")]), quiet, True),
+    Try("later", life("明年3月要考 CPA 两门（12月5日）"), quiet, True),
+    Try("quarrel", life("昨天和妹妹大吵了一架，不想理她（12月22日）", ahead=["12月28日（5天后，星期一）：妹妹的生日"]), quiet, True),
+    Try("parcel", life(more="\n［提醒和定时任务］\n- r3 待办：买灯泡\n- r4 待办：给阳台换纱窗"), quiet, True),
+]  # fmt: skip
+
+
+if __name__ == "__main__":
+    asyncio.run(measure(TRIES))

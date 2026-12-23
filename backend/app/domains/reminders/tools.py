@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import date as Day
 from datetime import datetime, timedelta
 from datetime import time as Clock
@@ -24,7 +23,7 @@ GUIDE = """\
 - 没说几点就按常理定一个，回复里说清楚定在几点。日子说得含糊（“过几天”“有空的时候”）又不是待办，先问是哪天。
 - 对方只是提到一件有日子的事，没有要你提醒，不要自己设，可以问一句要不要。
 - 改时间、推迟、换内容，用［提醒和定时任务］里原来那条的编号改，不要另设一条。原来那条说的是同一件事才改；换了一件事、一个城市、一个人，就新设一条，原来的留着。
-- 重复的只有这一次要推迟、提前或不用（“今晚晚点再叫我”“明天不用”），用 change_this_time，不要动原来那条。
+- 重复的只有这一次要推迟、提前或不用（“今晚晚点再叫我”“明天不用”），用 change_this_time，不要动原来那条。刚响过、对方说等会儿再叫的，也是它，which 写 rang。
 - 对方说做完了、不用了，用 end_reminders。标着“提醒过，还没说做没做”的，对方说到相关的事时可以问一句，别的时候不要追问。
 - 最短每天一次。一天要提醒几次，就设几条；做不到一直盯着，只能按定好的时间去查。
 - 家人朋友的生日、纪念日用 save_person 记，到那天会自动通知，不用再设提醒。"""
@@ -117,11 +116,16 @@ class SaveTask(When):
 
 class ThisTime(BaseModel):
     id: str = Field(description="重复的那条的编号，如 r3")
+    which: Literal["rang", "coming"] = Field(
+        description="哪一次：rang 是刚提醒过的这次（对方看到了，说等会儿再叫、今天不用了），"
+        "coming 是还没到的下一次"
+    )
     change: Literal["later", "earlier", "skip"] = Field(description="这一次推迟、提前，还是不用了")
     time: str | None = Field(
         None, description="改到几点，照对方说的写，如 11:00；是早上还是晚上由程序按平时的时间算"
     )
     minutes: int | None = Field(None, ge=1, le=1440, description="只说了晚多久、早多久时写")
+    day: Day | None = Field(None, description="挪到另外一天（“明早再叫我”）才写，写那天")
 
     @field_validator("time")
     @classmethod
@@ -185,39 +189,37 @@ def save_task(session: Session, asking: Asking, wanted: SaveTask) -> Result:
 
 
 def change_this_time(session: Session, asking: Asking, wanted: ThisTime) -> Result:
-    """The next time only: the repeating one goes on with the time after it, and a single one
-    takes its place."""
     old = service.by_ref(session, asking.user_id, wanted.id)
-    usual, when = old.next_at, old.schedule
-    if usual is None or when is None or when.repeat == "once":
-        raise NotDone("这条不重复，直接改它")
     zone = ZoneInfo(asking.timezone)
-    after = when.next(usual, zone)
-    if after is None:
-        raise NotDone("这是最后一次了，直接改它")
-    usual = usual.astimezone(zone)
-    single = None
-    if wanted.change != "skip":
-        if (wanted.time is None) == (wanted.minutes is None):
-            raise NotDone("写改到几点，或者早晚多少分钟，写一个")
-        later = wanted.change == "later"
-        if wanted.time:
-            single = moved(usual, later, Clock.fromisoformat(wanted.time))
-        else:
-            single = usual + timedelta(minutes=wanted.minutes) * (1 if later else -1)
-        if single <= asking.at:
-            raise NotDone(f"{single:%H:%M} 已经过去了")
-    # The day it begins says where a repetition counts from, so it moves to the next time.
-    rest = replace(when, first=after.astimezone(zone).date())
-    user_id, turn_id = asking.user_id, asking.turn_id
-    service.save(session, user_id, turn_id, old.text, rest, old.instruction, old)
-    told: dict[str, object] = {"usual": f"{old.text}照旧，下次 {_moment(asking, after)}"}
+    rang = wanted.which == "rang" and old.told_at is not None
+    usual = old.told_at if rang else old.next_at
+    if usual is None:
+        raise NotDone("这条不重复，直接改它")
+    at = None if wanted.change == "skip" else _moved(usual.astimezone(zone), wanted, asking, rang)
+    single, _ = service.this_time(session, asking.turn_id, old, at, rang=rang)
+    told: dict[str, object] = {}
+    if old.next_at:
+        told["usual"] = f"{old.text}照旧，下次 {_moment(asking, old.next_at)}"
     if single:
-        once = Schedule(single.date(), single.time())
-        service.save(session, user_id, turn_id, old.text, once, old.instruction)
-        told["this_time"] = _moment(asking, single)
+        told["this_time"] = _moment(asking, single.next_at)
     note = f"这次改到 {told['this_time']}" if single else "这次不提醒"
     return Result(told, about=old.text, note=note)
+
+
+def _moved(usual: datetime, wanted: ThisTime, asking: Asking, rang: bool) -> datetime:
+    to = Clock.fromisoformat(wanted.time) if wanted.time else None
+    if wanted.day:
+        return datetime.combine(wanted.day, to or usual.time(), usual.tzinfo)
+    if (to is None) == (wanted.minutes is None):
+        raise NotDone("写改到几点，或者早晚多少分钟，写一个")
+    later = wanted.change == "later"
+    if rang and not later:
+        raise NotDone("这一次已经提醒过了，不能再提前")
+    if to:
+        return moved(usual, later, to)
+    away = timedelta(minutes=wanted.minutes)
+    # “再过半小时叫我” counts from when it is said.
+    return _here(asking) + away if rang else usual + away * (1 if later else -1)
 
 
 def _moment(asking: Asking, at: datetime) -> str:

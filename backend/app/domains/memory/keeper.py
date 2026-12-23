@@ -201,6 +201,12 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
     for person in outcome.people:
         with _refusals():
             _keep_person(session, unread, person)
+    for over in outcome.over:
+        person = people.find(session, unread.user_id, over.name)
+        if person is not None:
+            with _refusals():
+                turn_id, _ = unread.source(over.ref)
+                people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
     ended = {e.note for e in outcome.end if e.state == "ended"}
     for new in outcome.add:
         if refused(new.text):

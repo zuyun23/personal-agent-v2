@@ -385,6 +385,33 @@ async def test_the_chat_is_read_afterwards(serve, db, quickly):
         assert second["people"] == ["小禾（老婆）生日1月1日"]
 
 
+async def test_days_nobody_should_bring_up_any_more(serve, db, quickly):
+    model = FakeModel(Says("节哀。"))
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            grandma = people.someone(session, user, "外婆")
+            people.set_day(session, user, None, grandma, "生日", Yearly(11, 2))
+        over = {"ref": "u1", "quote": "外婆走了"}
+        model.finds["read notes"] = [
+            {
+                "over": [
+                    {"name": "外婆", "what": "生日", **over},
+                    {"name": "外婆", "what": "结婚纪念日", **over},  # There is none.
+                    {"name": "妈妈", "what": "生日", **over},
+                ]
+            },
+            NOTHING,
+        ]
+        await device.ask("外婆走了")
+        await until(lambda: reading(db))
+        receipt = (await device.chat())["messages"][1]["receipts"][0]
+        assert receipt["text"] == "以后不再提起：外婆的生日（11月2日）" and receipt["can_undo"]
+        with db.begin() as session:
+            assert not people.agenda(session, user, date(2026, 1, 1), date(2027, 1, 1))
+
+
 async def test_what_no_longer_holds_is_put_aside(serve, db, quickly):
     model = FakeModel(Says("恭喜！"))
     async with serve(model, [quickly]) as device:

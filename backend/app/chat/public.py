@@ -10,10 +10,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased
 
 from app.chat.models import Message, Turn
-from app.chat.store import SILENT
+from app.chat.store import SILENT, post
 from app.core.clock import now
 
-__all__ = ["SILENT", "Exchange", "ask", "exchanges"]
+__all__ = ["SILENT", "Exchange", "ask", "exchanges", "last_said", "post"]
 
 
 @dataclass(frozen=True)
@@ -36,9 +36,9 @@ def exchanges(
     up_to: int | None = None,
     limit: int,
 ) -> list[Exchange]:
-    """In the order in which they ended: the first ones after a number, or the last ones up to
-    one. An exchange never changes its number, so whoever reads on misses nothing and reads
-    nothing twice."""
+    """In the order in which they ended: the first ones after a number, or the last ones, up to
+    one if that is given. An exchange never changes its number, so whoever reads on misses
+    nothing and reads nothing twice."""
     question, answer = aliased(Message), aliased(Message)
     query = (
         select(Turn, question, answer)
@@ -50,7 +50,9 @@ def exchanges(
     if after is not None:
         query = query.where(Turn.closed_seq > after).order_by(Turn.closed_seq)
     else:
-        query = query.where(Turn.closed_seq <= (up_to or 0)).order_by(Turn.closed_seq.desc())
+        if up_to is not None:
+            query = query.where(Turn.closed_seq <= up_to)
+        query = query.order_by(Turn.closed_seq.desc())
     found = [
         Exchange(
             turn.closed_seq,
@@ -62,6 +64,16 @@ def exchanges(
         for turn, asked, said in session.execute(query)
     ]
     return found if after is not None else found[::-1]
+
+
+def last_said(session: Session, user_id: UUID) -> datetime | None:
+    """When the user last wrote."""
+    return session.scalar(
+        select(Message.created_at)
+        .where(Message.user_id == user_id, Message.role == "user")
+        .order_by(Message.place.desc())
+        .limit(1)
+    )
 
 
 def ask(

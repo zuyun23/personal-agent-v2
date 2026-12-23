@@ -45,7 +45,7 @@ def material(case: Case) -> Material:
 
 def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     lasting = [n.text for n in outcome.add if n.until is None]
-    new = [n.text for n in outcome.add] + [p.in_words() for p in outcome.people]
+    new = [n.text for n in outcome.add] + [p.in_words() for p in (*outcome.people, *outcome.over)]
     names = {f"n{n + 5}": n for n in range(len(case.notes))}
     ended = {e.note for e in outcome.end if e.state == "ended"}
     touched = {e.note for e in outcome.end}
@@ -120,10 +120,11 @@ async def main() -> None:
                     if kind in ("missing", "stale"):
                         found = outcome.found
                         first = [n.text for n in found.add] + [e.note for e in found.end]
+                        first += [o.in_words() for o in found.over]
                         shown.append(f"    found at first: {first}")
             if options.show:
                 kept = [(n.text, str(n.until or "")) for n in outcome.add]
-                people = [p.in_words() for p in outcome.people]
+                people = [p.in_words() for p in (*outcome.people, *outcome.over)]
                 end = [(e.note, e.state) for e in outcome.end]
                 shown.append(f"    kept {kept} people {people} end {end}")
         if shown:
