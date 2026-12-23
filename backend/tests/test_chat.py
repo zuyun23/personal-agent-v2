@@ -1,0 +1,339 @@
+"""The chat as a device sees it: against a real server, with a scripted model."""
+
+import asyncio
+from uuid import uuid4
+
+import pytest
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+
+from app.chat import store
+from app.chat.models import Message, Turn, TurnEvent
+from app.llm.model import ModelError
+from app.tools import Link, Result, Tool
+from tests.conftest import CHINESE, FakeModel, Says, call, written
+
+pytestmark = pytest.mark.anyio
+
+
+class Look(BaseModel):
+    what: str
+
+
+class Shelf:
+    """A tool that counts how often it really ran."""
+
+    def __init__(self, fail=False, hold: asyncio.Event | None = None) -> None:
+        self.ran: list[str] = []
+        self.fail, self.hold = fail, hold
+
+    async def run(self, _, look: Look) -> Result:
+        self.ran.append(look.what)
+        if self.hold and look.what == "慢":
+            await self.hold.wait()
+        if self.fail:
+            raise RuntimeError("secret detail")
+        return Result(
+            {"found": look.what}, note="1 个结果", links=(Link("页", "https://a.example"),)
+        )
+
+    def tool(self) -> Tool:
+        return Tool("look", "看看", Look, self.run, "查资料", lambda look: look.what)
+
+
+async def test_an_answer_arrives_in_pieces_and_stays(serve):
+    async with serve(FakeModel(Says("你好，今天想聊什么？"))) as device:
+        events = await device.ask("在吗")
+        assert [e["label"] for e in events if e["kind"] == "status"] == [
+            "正在看之前的对话",
+            "正在思考",
+            "正在写回复",
+        ]
+        assert written(events[:-1]) == "你好，今天想聊什么？"
+        assert events[-1]["message"]["text"] == "你好，今天想聊什么？"
+        chat = await device.chat()
+        assert [(m["role"], m["text"]) for m in chat["messages"]] == [
+            ("user", "在吗"),
+            ("assistant", "你好，今天想聊什么？"),
+        ]
+        assert chat["messages"][0]["turn"]["status"] == "done"
+        assert chat["more"] is False
+
+
+async def test_steps_come_from_what_was_done(serve):
+    shelf = Shelf()
+    model = FakeModel(
+        Says("我查一下。", call("look", {"what": "菜馆"}), call("look", {"what": "地铁"})),
+        Says("去这家。"),
+    )
+    async with serve(model, [shelf.tool()]) as device:
+        events = await device.ask("周六去哪吃")
+        labels = [e["label"] for e in events if e["kind"] == "status"]
+        assert "正在查资料：菜馆，还有 1 项" in labels
+        steps = [e for e in events if e["kind"] == "step"]
+        assert {(s["verb"], s["about"], s["ok"], s["note"]) for s in steps} == {
+            ("查资料", "菜馆", True, "1 个结果"),
+            ("查资料", "地铁", True, "1 个结果"),
+        }
+        assert steps[0]["links"] == [{"title": "页", "url": "https://a.example"}]
+        # What was said before the tools is part of the answer, never replaced.
+        assert written(events[:-1]) == written(events) == "我查一下。\n\n去这家。"
+        answer = (await device.chat())["messages"][1]
+        assert {s["about"] for s in answer["steps"]} == {"菜馆", "地铁"}
+        results = {m["content"] for m in model.asked[1] if m["role"] == "tool"}
+        assert results == {'{"found": "菜馆"}', '{"found": "地铁"}'}
+
+
+async def test_a_failed_step_is_shown_as_failed(serve):
+    model = FakeModel(Says("", call("look", {"what": "菜馆"})), Says("没查到。"))
+    async with serve(model, [Shelf(fail=True).tool()]) as device:
+        step = next(e for e in await device.ask("查一下") if e["kind"] == "step")
+        assert (step["ok"], step["note"]) == (False, "没有成功")
+        assert "secret" not in str(model.asked[1])
+
+
+async def test_calls_that_make_no_sense_are_no_steps(serve):
+    shelf = Shelf()
+    model = FakeModel(
+        Says("", call("look", {"wrong": 1}), call("look", "not json"), call("nothing", {})),
+        Says("好。"),
+    )
+    async with serve(model, [shelf.tool()]) as device:
+        events = await device.ask("查一下")
+        assert not [e for e in events if e["kind"] == "step"]
+        assert events[-1]["kind"] == "done" and shelf.ran == []
+        assert sum(m["role"] == "tool" for m in model.asked[1]) == 3
+
+
+async def test_the_model_has_to_answer_in_the_end(serve):
+    shelf = Shelf()
+    script = [Says("", call("look", {"what": str(i)})) for i in range(7)]
+    model = FakeModel(*script, Says("就这些。"))
+    async with serve(model, [shelf.tool()]) as device:
+        assert written(await device.ask("查")) == "就这些。"
+        assert model.may_call == [True] * 7 + [False]
+
+
+async def test_a_call_that_breaks_off_is_repeated_from_its_start(serve):
+    cut = Says("这句话会断掉，后面没有了", error=ModelError("cut", again=True))
+    async with serve(FakeModel(cut, Says("完整的一句。"))) as device:
+        events = await device.ask("在吗")
+        assert "模型没有回应，正在重试（第 2 次）" in [e.get("label") for e in events]
+        assert written(events[:-1]) == "完整的一句。"
+
+
+async def test_a_failure_can_be_tried_again(serve):
+    down = [ModelError("down", again=True)] * 3
+    async with serve(FakeModel(*down, Says("回来了。"))) as device:
+        message = await device.say("在吗")
+        events = await device.events(message)
+        assert (events[-1]["kind"], events[-1]["error"]) == ("failed", "model")
+        asked = (await device.chat())["messages"][0]
+        assert asked["turn"]["status"] == "failed"
+        url = f"/api/turns/{message['turn']['id']}/retry"
+        assert (await device.http.post(url)).status_code == 202
+        # A device that saw the failure, and one that only opens the page now.
+        for after in (events[-1]["seq"], 0):
+            again = await device.events(message, after)
+            assert "failed" not in [e["kind"] for e in again]
+            assert written(again) == "回来了。"
+        assert (await device.http.post(url)).status_code == 409
+
+
+async def test_a_second_try_shows_the_steps_of_the_first(serve):
+    shelf = Shelf()
+    model = FakeModel(
+        Says("", call("look", {"what": "菜馆"})),
+        *[ModelError("down", again=True)] * 3,
+        Says("好。"),
+    )
+    async with serve(model, [shelf.tool()]) as device:
+        message = await device.say("去哪吃")
+        assert (await device.events(message))[-1]["kind"] == "failed"
+        await device.http.post(f"/api/turns/{message['turn']['id']}/retry")
+        events = await device.events(message)
+        assert events[-1]["message"]["text"] == "好。"
+        assert [s["about"] for s in events[-1]["message"]["steps"]] == ["菜馆"]
+        assert shelf.ran == ["菜馆"]
+
+
+async def test_an_answer_cut_off_by_its_length_says_so(serve):
+    async with serve(FakeModel(Says("从前有座山", finish="length"))) as device:
+        text = (await device.ask("讲个长故事"))[-1]["message"]["text"]
+        assert text.startswith("从前有座山\n\n（太长了")
+
+
+@pytest.mark.parametrize(
+    ("name", "times"), [("take_next", 2), ("add_event", 2), ("finish", 1), ("fail", 2)]
+)
+async def test_a_database_that_fails_for_a_moment_leaves_nothing_hanging(
+    serve, monkeypatch, name, times
+):
+    real, left = getattr(store, name), [times]
+
+    def broken(*args, **more):
+        if left[0]:
+            left[0] -= 1
+            raise OperationalError("", {}, Exception("gone"))
+        return real(*args, **more)
+
+    model = FakeModel(ModelError("no", again=False)) if name == "fail" else FakeModel()
+    async with serve(model) as device:
+        monkeypatch.setattr(store, name, broken)
+        last = (await device.ask("在吗"))[-1]
+        assert left == [0]
+        assert last["kind"] == ("done" if name == "take_next" else "failed")
+
+
+async def test_a_refused_call_is_not_repeated(serve):
+    model = FakeModel(ModelError("HTTP 400", again=False))
+    async with serve(model) as device:
+        assert (await device.ask("在吗"))[-1]["error"] == "refused"
+        assert len(model.asked) == 1
+
+
+async def test_a_lost_connection_misses_nothing(serve):
+    hold = asyncio.Event()
+    async with serve(FakeModel(Says("前半句，后半句。", hold=hold))) as device:
+        message = await device.say("在吗")
+        before = await device.events(message, until=lambda e: e["kind"] == "text")
+        assert written(before) == "前半句，"
+        hold.set()
+        after = await device.events(message, before[-1]["seq"])
+        assert min(e["seq"] for e in after) > before[-1]["seq"]
+        assert written(before + after) == "前半句，后半句。"
+        # Opened once it is all over: just the result.
+        assert [e["kind"] for e in await device.events(message)] == ["done"]
+
+
+async def test_leaving_does_not_stop_the_work(serve):
+    async with serve(FakeModel(Says("写完了。"))) as device:
+        await device.say("在吗")
+        for _ in range(200):
+            if len((await device.chat())["messages"]) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert (await device.chat())["messages"][1]["text"] == "写完了。"
+
+
+async def test_a_restart_goes_on_without_repeating_finished_steps(serve, db):
+    shelf = Shelf(hold=asyncio.Event())  # never set: one of the two calls hangs
+    both = call("look", {"what": "快"}), call("look", {"what": "慢"})
+    async with serve(FakeModel(Says("先查一下。", *both)), [shelf.tool()]) as device:
+        message = await device.say("帮我查")
+        seen = await device.events(message, until=lambda e: e["kind"] == "step")
+        assert sorted(shelf.ran) == ["快", "慢"]
+    with db.begin() as session:
+        assert session.scalar(select(Turn.status)) == "running"
+
+    second_shelf, second = Shelf(), FakeModel(Says("查好了。"))
+    async with serve(second, [second_shelf.tool()]) as device:
+        rest = await device.events(message, seen[-1]["seq"])
+        assert second_shelf.ran == ["慢"]
+        whole = "先查一下。\n\n查好了。"
+        assert written((seen + rest)[:-1]) == written(rest) == whole
+        chat = (await device.chat())["messages"]
+        assert [m["text"] for m in chat] == ["帮我查", whole]
+        assert [s["about"] for s in chat[1]["steps"]] == ["快", "慢"]
+        assert sum(m["role"] == "tool" for m in second.asked[0]) == 2
+
+
+async def test_a_sentence_cut_off_by_a_restart_is_written_anew(serve):
+    hold = asyncio.Event()  # never set
+    async with serve(FakeModel(Says("写到一半就停在这里", hold=hold))) as device:
+        message = await device.say("在吗")
+        seen = await device.events(message, until=lambda e: e["kind"] == "text")
+        assert written(seen)
+    async with serve(FakeModel(Says("完整的回答。"))) as device:
+        rest = await device.events(message, seen[-1]["seq"])
+        assert written((seen + rest)[:-1]) == "完整的回答。"
+
+
+async def test_a_message_waiting_at_a_restart_is_answered(serve, db):
+    hold = asyncio.Event()
+    async with serve(FakeModel(Says("写到一半就停", hold=hold))) as device:
+        one = await device.say("第一条")
+        await device.say("第二条")
+        await device.events(one, until=lambda e: e["kind"] == "text")
+    async with serve(FakeModel(Says("答一。"), Says("答二。"))) as device:
+        assert written(await device.events(one)) == "答一。"
+        await asyncio.sleep(0.3)
+        texts = [m["text"] for m in (await device.chat())["messages"]]
+        assert texts == ["第一条", "答一。", "第二条", "答二。"]
+
+
+async def test_messages_sent_meanwhile_wait_their_turn(serve):
+    hold = asyncio.Event()
+    model = FakeModel(Says("第一个回答。", hold=hold), Says("第二个回答。"))
+    async with serve(model) as device:
+        one = await device.say("第一条")
+        await device.events(one, until=lambda e: e["kind"] == "text")
+        two = await device.say("第二条")
+        hold.set()
+        assert written(await device.events(two)) == "第二个回答。"
+        said = [m["content"].split("\n")[-1] for m in model.asked[1][1:]]
+        assert said == ["第一条", "第一个回答。", "第二条"]
+        assert [m["content"].split("\n")[-1] for m in model.asked[0][1:]] == ["第一条"]
+        texts = [m["text"] for m in (await device.chat())["messages"]]
+        assert texts == ["第一条", "第一个回答。", "第二条", "第二个回答。"]
+
+
+async def test_sending_the_same_message_twice_changes_nothing(serve, db):
+    async with serve(FakeModel()) as device:
+        id = uuid4()
+        first, second = await asyncio.gather(device.say("在吗", id), device.say("在吗", id))
+        assert first["id"] == second["id"] and first["turn"]["id"] == second["turn"]["id"]
+        await device.events(first)
+        with db.begin() as session:
+            assert len(session.scalars(select(Message)).all()) == 2
+
+
+async def test_many_messages_at_once_are_all_answered(serve):
+    async with serve(FakeModel()) as device:
+        sent = await asyncio.gather(*(device.say(f"第{i}条") for i in range(8)))
+        await asyncio.gather(*(device.events(m) for m in sent))
+        assert len((await device.chat())["messages"]) == 16
+
+
+async def test_the_chat_is_read_page_by_page(serve):
+    async with serve(FakeModel()) as device:
+        for i in range(4):
+            await device.ask(f"第{i}条")
+        pages, before = [], None
+        while True:
+            page = await device.chat(limit=3, **({"before": before} if before else {}))
+            pages = page["messages"] + pages
+            if not page["more"]:
+                break
+            before = "-".join(map(str, page["messages"][0]["place"]))
+        assert [m["text"] for m in pages] == [t for i in range(4) for t in (f"第{i}条", "好的。")]
+
+
+async def test_a_chat_is_its_users_own(serve):
+    async with serve(FakeModel()) as mine:
+        message = await mine.say("我的秘密")
+        await mine.events(message)
+        token = mine.http.headers["Authorization"]
+        async with serve(FakeModel(), name="小周") as other:
+            assert (await other.chat())["messages"] == []
+            turn = f"/api/turns/{message['turn']['id']}"
+            assert (await other.http.get(f"{turn}/events")).status_code == 404
+            assert (await other.http.post(f"{turn}/retry")).status_code == 409
+        assert token
+
+
+async def test_only_the_last_event_is_kept(serve, db):
+    async with serve(FakeModel(Says("一段比较长的回答，分好几次写出来。"))) as device:
+        await device.ask("在吗")
+    with db.begin() as session:
+        assert [e.kind for e in session.scalars(select(TurnEvent))] == ["done"]
+
+
+async def test_what_the_user_reads_is_chinese(serve):
+    model = FakeModel(
+        ModelError("x", again=True), Says("", call("look", {"what": "书"})), Says("好")
+    )
+    async with serve(model, [Shelf().tool()]) as device:
+        labels = [e["label"] for e in await device.ask("查") if e["kind"] == "status"]
+        assert labels and all(CHINESE.search(label) for label in labels)

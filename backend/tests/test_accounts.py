@@ -1,0 +1,88 @@
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import cli
+from app.accounts import service
+from app.accounts.models import PairingCode
+from app.db import now
+from app.main import create_app
+from tests.conftest import FakeModel
+
+
+@pytest.fixture
+def client(db, settings):
+    with TestClient(create_app(settings, FakeModel(), ()), base_url="http://localhost") as client:
+        yield client
+
+
+@pytest.fixture
+def code(db) -> str:
+    with db.begin() as session:
+        service.add_user(session, "小林")
+        return service.new_code(session, "小林")
+
+
+def test_a_code_lets_a_browser_in_once(client, code):
+    assert client.get("/api/me").status_code == 401
+    # As people type it: lower case, a space instead of the dash.
+    answer = client.post("/api/pair", json={"code": code.lower().replace("-", " ")})
+    assert answer.json() == {"name": "小林", "token": None}
+    cookie = answer.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    assert client.get("/api/me").json()["name"] == "小林"
+    client.cookies.clear()
+    assert client.post("/api/pair", json={"code": code}).status_code == 400
+
+
+def test_a_phone_gets_a_token_and_signing_out_ends_it(client, code):
+    token = client.post("/api/pair", json={"code": code, "want_token": True}).json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/me", headers=headers).status_code == 200
+    assert client.post("/api/sign-out", headers=headers).status_code == 204
+    assert client.get("/api/me", headers=headers).status_code == 401
+
+
+def test_old_codes_do_not_work(client, db, code):
+    with db.begin() as session:
+        session.query(PairingCode).update({"expires_at": now() - timedelta(seconds=1)})
+    assert client.post("/api/pair", json={"code": code}).status_code == 400
+    with db.begin() as session:
+        first = service.new_code(session, "小林")
+    with db.begin() as session:
+        second = service.new_code(session, "小林")
+    assert client.post("/api/pair", json={"code": first}).status_code == 400
+    assert client.post("/api/pair", json={"code": second}).status_code == 200
+
+
+def test_guessing_codes_is_stopped(client, code):
+    for _ in range(10):
+        assert client.post("/api/pair", json={"code": "AAAA-AAAA"}).status_code == 400
+    assert client.post("/api/pair", json={"code": code}).status_code == 429
+
+
+def test_secrets_are_not_stored(db, code):
+    with db.begin() as session:
+        _, token = service.pair(session, code, "手机")
+    with db.begin() as session:
+        rows = session.connection().exec_driver_sql(
+            "SELECT row_to_json(d)::text || (SELECT string_agg(row_to_json(p)::text, '') "
+            "FROM pairing_codes p) FROM devices d"
+        )
+        stored = rows.scalar_one()
+    assert token not in stored and code.replace("-", "") not in stored
+
+
+def test_other_host_names_are_refused(client):
+    assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 400
+    assert client.get("/api/health").json() == {"status": "ok"}
+
+
+def test_the_command_line_makes_accounts_and_codes(db, settings, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    assert cli.main(["pair", "小林"]) == 1
+    assert cli.main(["add", "小林"]) == 0
+    assert cli.main(["add", "小林"]) == 1
+    assert cli.main(["pair", "小林"]) == 0
+    assert "10 分钟内有效" in capsys.readouterr().out

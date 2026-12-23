@@ -1,0 +1,88 @@
+"""Reading the model's stream."""
+
+import json
+
+import httpx
+import pytest
+
+from app.llm.model import HttpModel, ModelError
+
+pytestmark = pytest.mark.anyio
+
+
+def stream(*deltas, finish="stop", end=True) -> bytes:
+    chunks = [{"choices": [{"index": 0, "delta": delta}]} for delta in deltas]
+    if finish:
+        chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+    chunks.append({"choices": [], "usage": {"total_tokens": 7}})
+    lines = [f"data: {json.dumps(chunk)}\n\n" for chunk in chunks]
+    return "".join([*lines, "data: [DONE]\n\n" if end else ""]).encode()
+
+
+def model(reply, seen=None) -> HttpModel:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(json.loads(request.content))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, httpx.Response) else httpx.Response(200, content=reply)
+
+    return HttpModel("https://m.example/v1", "k", "m", transport=httpx.MockTransport(handle))
+
+
+async def test_pieces_are_put_together_and_passed_on():
+    pieces, seen = [], []
+
+    async def on_text(piece):
+        pieces.append(piece)
+
+    body = stream(
+        {"reasoning_content": "想"},
+        {"reasoning_content": "想"},
+        {"content": "你"},
+        {"content": "好"},
+    )
+    answer = await model(body, seen).stream([{"role": "user", "content": "hi"}], on_text=on_text)
+    assert (answer.text, answer.thinking) == ("你好", "想想")
+    assert pieces == ["你", "好"]
+    assert answer.usage == {"total_tokens": 7}
+    assert seen[0]["stream"] is True and "tools" not in seen[0]
+
+
+async def test_several_calls_arrive_in_pieces():
+    def part(index, id=None, name=None, arguments=None):
+        function = {k: v for k, v in (("name", name), ("arguments", arguments)) if v}
+        return {"tool_calls": [{"index": index, "id": id, "function": function}]}
+
+    body = stream(
+        part(0, "a", "search_web", '{"que'),
+        part(0, arguments='ry": "x"}'),
+        part(1, "b", "search_web", "{}"),
+        finish="tool_calls",
+    )
+    answer = await model(body).stream([], [{"name": "search_web"}])
+    assert [(c.id, c.name, c.arguments) for c in answer.calls] == [
+        ("a", "search_web", '{"query": "x"}'),
+        ("b", "search_web", "{}"),
+    ]
+    assert answer.as_message()["tool_calls"][0]["function"]["arguments"] == '{"query": "x"}'
+
+
+@pytest.mark.parametrize(
+    ("reply", "again"),
+    [
+        (httpx.Response(400), False),
+        (httpx.Response(401), False),
+        (httpx.Response(429), True),
+        (httpx.Response(503), True),
+        (httpx.ReadTimeout("slow"), True),
+        (stream({"content": "半句"}, finish=None), True),
+        (stream({"reasoning_content": "只想没说"}), True),
+        (b"data: {not json\n\n", True),
+        (b'data: {"error": {"message": "overloaded"}}\n\n', True),
+    ],
+)
+async def test_failures_say_whether_to_try_again(reply, again):
+    with pytest.raises(ModelError) as error:
+        await model(reply).stream([])
+    assert error.value.again is again

@@ -1,0 +1,190 @@
+"""One streamed call to the model, over the OpenAI chat-completions protocol."""
+
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+from uuid import uuid4
+
+import httpx
+
+CLIENT_NAME = "personal-agent/0.1"
+CONNECT_SECONDS = 10
+# The longest wait for the next piece. Thinking is streamed too, so silence means trouble.
+SILENCE_SECONDS = 45
+MAX_BYTES = 8_000_000
+
+OnPiece = Callable[[str], Awaitable[None]]
+
+
+class ModelError(Exception):
+    """The call failed. `again` says whether the same call may work if repeated."""
+
+    def __init__(self, reason: str, *, again: bool) -> None:
+        super().__init__(reason)
+        self.again = again
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
+
+
+@dataclass
+class Answer:
+    text: str = ""
+    thinking: str = ""
+    calls: list[ToolCall] = field(default_factory=list)
+    finish: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
+
+    def as_message(self) -> dict[str, Any]:
+        """The answer as the protocol wants it back in the next call of the same turn."""
+        message: dict[str, Any] = {"role": "assistant", "content": self.text}
+        if self.thinking:
+            message["reasoning_content"] = self.thinking
+        if self.calls:
+            message["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                }
+                for call in self.calls
+            ]
+        return message
+
+
+class Model(Protocol):
+    async def stream(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]] = (),
+        *,
+        may_call: bool = True,
+        on_text: OnPiece | None = None,
+    ) -> Answer: ...
+
+
+class HttpModel:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        *,
+        effort: str | None = None,
+        max_tokens: int = 8192,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._model, self._effort, self._max_tokens = model, effort, max_tokens
+        self._http = httpx.AsyncClient(
+            base_url=base_url.rstrip("/") + "/",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": CLIENT_NAME,
+                # Some gateways keep one session on one machine, where its prompt is cached.
+                "x-opencode-session": str(uuid4()),
+            },
+            timeout=httpx.Timeout(SILENCE_SECONDS, connect=CONNECT_SECONDS),
+            transport=transport,
+        )
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def stream(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[dict[str, Any]] = (),
+        *,
+        may_call: bool = True,
+        on_text: OnPiece | None = None,
+    ) -> Answer:
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": list(messages),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": self._max_tokens,
+            "thinking": {"type": "enabled"},
+        }
+        if self._effort:
+            payload["reasoning_effort"] = self._effort
+        if tools:
+            payload["tools"] = [{"type": "function", "function": tool} for tool in tools]
+            payload["tool_choice"] = "auto" if may_call else "none"
+        reader = _Reader(on_text)
+        try:
+            async with self._http.stream("POST", "chat/completions", json=payload) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    code = response.status_code
+                    raise ModelError(f"HTTP {code}", again=code in (408, 409, 429) or code >= 500)
+                async for line in response.aiter_lines():
+                    await reader.line(line)
+        except httpx.HTTPError as error:
+            raise ModelError(type(error).__name__, again=True) from None
+        return reader.answer()
+
+
+class _Reader:
+    """Puts the pieces of a streamed answer back together."""
+
+    def __init__(self, on_text: OnPiece | None) -> None:
+        self._on_text = on_text
+        self._parts: dict[str, list[str]] = {"content": [], "reasoning_content": []}
+        self._calls: dict[int, list[str]] = {}  # index -> [id, name, arguments]
+        self._finish: str | None = None
+        self._usage: dict[str, Any] = {}
+        self._size = 0
+
+    async def line(self, line: str) -> None:
+        self._size += len(line)
+        if self._size > MAX_BYTES:
+            raise ModelError("answer too long", again=False)
+        if not line.startswith("data:"):
+            return
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            return
+        try:
+            chunk = json.loads(data)
+            if chunk.get("error"):
+                raise ModelError("the stream reported an error", again=True)
+            self._usage = chunk.get("usage") or self._usage
+            choices = chunk.get("choices") or []
+            choice = choices[0] if choices else {}
+            self._finish = choice.get("finish_reason") or self._finish
+            delta = choice.get("delta") or {}
+            for index, piece in enumerate(delta.get("tool_calls") or []):
+                call = self._calls.setdefault(piece.get("index", index), ["", "", ""])
+                function = piece.get("function") or {}
+                call[0] = call[0] or piece.get("id") or ""
+                call[1] += function.get("name") or ""
+                call[2] += function.get("arguments") or ""
+            pieces = [(kind, delta.get(kind)) for kind in self._parts]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise ModelError("unreadable stream", again=True) from None
+        for kind, piece in pieces:
+            if isinstance(piece, str) and piece:
+                self._parts[kind].append(piece)
+                if kind == "content" and self._on_text:
+                    await self._on_text(piece)
+
+    def answer(self) -> Answer:
+        # A stream cut short never says why it finished.
+        if self._finish is None:
+            raise ModelError("the stream stopped early", again=True)
+        text = "".join(self._parts["content"])
+        calls = [
+            ToolCall(call[0] or f"call_{index}", call[1], call[2])
+            for index, call in sorted(self._calls.items())
+            if call[1]
+        ]
+        if not text.strip() and not calls:
+            raise ModelError("empty answer", again=True)
+        thinking = "".join(self._parts["reasoning_content"])
+        return Answer(text, thinking, calls, self._finish, self._usage)
