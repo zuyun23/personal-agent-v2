@@ -210,6 +210,14 @@ def undo_person(session: Session, change: Change) -> None:
         session.delete(person)
 
 
+def day_name(person: Person, what: str | None) -> str:
+    """What a day of someone is called: “生日”, also when told as “妈妈的 生日”."""
+    what = "".join((what or "").split())[:WHAT] or "生日"
+    if what.startswith(person.name) and len(what) > len(person.name):
+        what = what[len(person.name) :].removeprefix("的")
+    return what
+
+
 def set_day(
     session: Session,
     user_id: UUID,
@@ -219,9 +227,7 @@ def set_day(
     day: Yearly,
 ) -> Change | None:
     """Keep a yearly day of someone. None when it is kept already."""
-    what = "".join((what or "").split())[:WHAT] or "生日"
-    if what.startswith(person.name) and len(what) > len(person.name):
-        what = what[len(person.name) :].removeprefix("的")
+    what = day_name(person, what)
     if not day.exists:
         raise NotDone(f"没有{day.month}月{day.day}日这一天")
     if day.year is not None and not 1900 <= day.year <= now().year:
@@ -262,6 +268,7 @@ def drop_day(
     what: str,
     how: str = "删了",
 ) -> Change:
+    what = day_name(person, what)
     row = session.scalar(
         select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
     )

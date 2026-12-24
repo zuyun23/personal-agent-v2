@@ -18,7 +18,7 @@ from app.core.db import lock_user
 from app.core.errors import NotDone
 from app.domains.memory import keeper, notes, people
 from app.domains.memory.domain import domain
-from app.domains.memory.models import Note, Person, Reading
+from app.domains.memory.models import Note, Person, PersonDay, Reading
 from app.domains.memory.reader import Ending, Material, Outcome
 from app.kernel import changes
 from app.kernel.changes import Change
@@ -117,6 +117,41 @@ def test_the_next_date_of_a_lunar_day_is_told_at_once(db, user):
         lock_user(session, user)
         done = save.work(session, asking, save.arguments(**wife)).data["done"]
     assert done[-1] == "老伴的生日（农历二月十六）下一次是2027年3月23日（9天后，星期二）"
+
+
+def test_a_day_that_is_corrected_is_not_removed_as_well(db, user):
+    asking = Asking(user, "Asia/Shanghai", datetime(2027, 3, 14, 1, 30, tzinfo=UTC))
+    [save] = [tool for tool in domain().tools if tool.name == "save_person"]
+
+    def told(**wanted):
+        with db.begin() as session:
+            lock_user(session, user)
+            return save.work(session, asking, save.arguments(name="外婆", **wanted)).data["done"]
+
+    told(days=[{"month": 4, "day": 8}, {"what": "金婚", "month": 10, "day": 2}])
+    corrected = told(days=[{"month": 4, "day": 18}], remove_days=["外婆的生日", "金婚"])
+    assert corrected == ["改了：外婆的生日，4月8日 → 4月18日", "删了：外婆的金婚（10月2日）"]
+    with db.begin() as session:
+        days = [
+            (day.what, str(day.yearly))
+            for day in session.scalars(select(PersonDay))
+            if not day.ended_at
+        ]
+    assert days == [("生日", "4月18日")]
+    assert told(remove_days=["生日"]) == ["删了：外婆的生日（4月18日）"]
+
+
+def test_a_note_that_is_replaced_may_be_named_twice(db, user):
+    asking = Asking(user, "Asia/Shanghai", datetime(2027, 3, 14, 1, 30, tzinfo=UTC))
+    [update] = [tool for tool in domain().tools if tool.name == "update_notes"]
+    with db.begin() as session:
+        lock_user(session, user)
+        old = f"n{add(session, user, '每月存2000').before['id']}"
+        wanted = update.arguments(add=[{"text": "每月存3000", "replaces": old}], end=[old])
+        assert update.work(session, asking, wanted).data["done"] == [
+            "改了：每月存2000 → 每月存3000"
+        ]
+        assert texts(session, user) == ["每月存3000"]
 
 
 def test_a_name_that_was_wrong_makes_no_second_person(db, user):

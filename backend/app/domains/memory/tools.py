@@ -87,7 +87,10 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
             replaces=old,
         )
         done.append(change.text if change else f"已经记着：{fact.text}")
+    changed = {fact.replaces for fact in wanted.add}
     for ref in wanted.end:
+        if ref in changed:
+            continue  # Ended by what took its place.
         note = notes.by_ref(session, asking.user_id, ref)
         done.append(notes.end(session, asking.user_id, asking.turn_id, note).text)
     return Result({"done": done}, note=f"{len(done)} 条")
@@ -116,7 +119,14 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
         )
         for day in wanted.days
     ]
-    made += [people.drop_day(session, user_id, turn_id, person, w) for w in wanted.remove_days]
+    # Told that a day is another one, the model sets it and asks to remove the old one as well,
+    # which is the same day by now: the user lost the birthday they had just corrected.
+    told = {people.day_name(person, day.what) for day in wanted.days}
+    made += [
+        people.drop_day(session, user_id, turn_id, person, what)
+        for what in wanted.remove_days
+        if people.day_name(person, what) not in told
+    ]
     done = [change.text for change in made if change is not None]
     # Said at once, or the assistant looks it up on the web, once for every reminder about it.
     today = asking.at.astimezone(ZoneInfo(asking.timezone)).date()
@@ -126,11 +136,11 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
             when = yearly.on_or_after(today)
             next_ = f"{dates.written(when)}（{dates.away(when, today)}）"
             done.append(f"{person.name}的{day.what}（{yearly}）下一次是{next_}")
-    told: dict[str, Any] = {"done": done or ["已经记着，没有变化"]}
+    result: dict[str, Any] = {"done": done or ["已经记着，没有变化"]}
     if wanted.days:
         # It used to promise a word some days ahead, which nobody gives.
-        told["notice"] = "只在当天早上通知一次，不会提前"
-    return Result(told, note=f"{sum(c is not None for c in made)} 处")
+        result["notice"] = "只在当天早上通知一次，不会提前"
+    return Result(result, note=f"{sum(c is not None for c in made)} 处")
 
 
 def tools() -> list[Tool]:
