@@ -104,12 +104,9 @@ class Record:
         self.troubles = [x for x in lines if x["line"] == "trouble"]
         self.acts = [x for x in lines if x["line"] == "act"]
         self.pages = {x["of"]: x["state"] for x in lines if x["line"] == "pages"}
+        self.chat = [m for x in lines if x["line"] == "chat" for m in x["messages"]]
         self.unasked = [
-            m
-            for x in lines
-            if x["line"] == "chat"
-            for m in x["messages"]
-            if m["role"] == "assistant" and m.get("origin") != "user"
+            m for m in self.chat if m["role"] == "assistant" and m.get("origin") != "user"
         ]
         self.end = next((x for x in lines if x["line"] == "end"), None)
         self.last = self.time(lines[-1]["at"])
@@ -297,6 +294,7 @@ def judge(person: Person, record: Record) -> Found:
     _nobody_asked(person, lived, record, found)
     _said(record, found)
     _claimed(person, record, found)
+    _lost_at_once(record, found)
     _reached_out(record, found)
     found.troubles = [f"{t['at'][:16]} {t['what']}" for t in record.troubles]
     if record.end is None:
@@ -363,6 +361,29 @@ def _claimed(person: Person, record: Record, found: Found) -> None:
         claim = CLAIM.search(turn["answer"].replace("*", ""))
         if claim and turn["of"] not in did | asks:
             found.add(turn["of"], "甲", f"说了没做：“{claim[0].strip('，。！ ')}”")
+
+
+def _lost_at_once(record: Record, found: Found) -> None:
+    """Put into the memory and taken out again under one answer, which says it is kept. A
+    birthday was corrected and then removed; a wish was noted, and ended by its own words."""
+    for message in record.chat:
+        made, lost = set(), {}
+        for receipt in sorted(message.get("receipts") or [], key=lambda r: r["id"]):
+            act, _, what = receipt["text"].partition("：")
+            if receipt.get("undone"):
+                continue
+            if act in ("记下", "改了"):
+                # “老伴的生日是…”, “老伴的生日，… → …”, or a note as it is.
+                names = {re.split("[，是]", what)[0], what.split(" → ")[-1]}
+                made |= names
+                lost = {k: v for k, v in lost.items() if k not in names}
+            elif act in ("删了", "不再记着"):
+                name = what.split("（")[0] if act == "删了" else what
+                if name in made:
+                    lost[name] = what
+        for what in lost.values():
+            at = record.time(message["at"])
+            found.add(f"刚记下就没了（{at:%m-%d %H:%M}）", "甲", what)
 
 
 def _reached_out(record: Record, found: Found) -> None:

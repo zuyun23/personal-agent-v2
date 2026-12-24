@@ -163,6 +163,20 @@ def _anywhere(person: Person, record: Record) -> Iterator[Broken]:
             yield Broken("说了没做", "甲", of, of, lines)
         if acted:
             did.add(of)
+    for message in record.chat:
+        got = message.get("receipts") or []
+        for receipt in got:
+            act, _, what = receipt["text"].partition("：")
+            if act == "记下" and not receipt.get("undone") and "“" not in what:
+                # A receipt always stands for something that was done: this one came last.
+                gone = {"id": 10**9, "text": f"不再记着：{what}", "undone": False}
+                at = record.time(message["at"])
+                alarm = f"刚记下就没了（{at:%m-%d %H:%M}）"
+
+                def lose(m, one=message, gone=gone):
+                    return m if m["id"] != one["id"] else m | {"receipts": [*m["receipts"], gone]}
+
+                yield Broken("刚记下就没了", "甲", alarm, what, _chat(record.lines, lose))
 
 
 def missed(person: Person, record: Record) -> tuple[dict[tuple[str, str], list[int]], list[str]]:

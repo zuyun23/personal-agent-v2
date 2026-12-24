@@ -139,6 +139,38 @@ def test_a_sum_is_in_the_book_once(tmp_path: Path, kinds: tuple[str, ...], fine:
     assert (fails(event.expect[0], event, record(tmp_path, altered)) is None) == fine
 
 
+@pytest.mark.parametrize(
+    ("receipts", "lost"),
+    [
+        (("改了：妈妈的生日，3月2日 → 3月5日", "删了：妈妈的生日（3月5日）"), True),
+        (
+            (
+                "改了：妈妈的生日，3月2日 → 3月5日",
+                "删了：妈妈的生日（3月5日）",
+                "记下：妈妈的生日是3月5日",
+            ),
+            False,
+        ),
+        (("记下：换工作的事不想被追问", "不再记着：换工作的事不想被追问"), True),
+        (("记下：在新公司上班", "不再记着：在找工作"), False),
+        (("改了：每月存2000 → 每月存3000",), False),
+    ],
+)
+def test_what_is_lost_as_soon_as_it_is_kept(
+    tmp_path: Path, receipts: tuple[str, ...], lost: bool
+) -> None:
+    given = [{"id": n, "text": text, "undone": False} for n, text in enumerate(receipts)]
+    said = {"id": "m2", "role": "assistant", "origin": "user", "at": "2027-01-05T09:00:00+08:00"}
+    altered = [
+        x | {"messages": [*x["messages"], said | {"text": "好", "receipts": given}]}
+        if x["line"] == "chat"
+        else x
+        for x in lines()
+    ]
+    found = judge(PERSON, record(tmp_path, altered))
+    assert any(what.startswith("刚记下就没了") for what in found.wrong) == lost
+
+
 def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None:
     all_ = lines()
     for one in all_:
