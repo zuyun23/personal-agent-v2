@@ -18,7 +18,7 @@ from app.core.db import lock_user
 from app.core.errors import NotDone
 from app.domains.memory import keeper, notes, people
 from app.domains.memory.domain import domain
-from app.domains.memory.models import Note, Person, PersonDay, Reading
+from app.domains.memory.models import Note, Person, PersonDay, Portrait, Reading
 from app.domains.memory.reader import Ending, Material, Outcome
 from app.kernel import changes
 from app.kernel.changes import Change
@@ -177,6 +177,10 @@ def test_the_notes_get_the_right_name_as_well(db, user):
         with db.begin() as session:
             return texts(session, user)
 
+    def pictured():
+        with db.begin() as session:
+            return [one["text"] for one in session.get(Portrait, user).sentences]
+
     at = datetime(2027, 3, 14, 1, 30, tzinfo=UTC)
     with db.begin() as session:
         people.introduce(session, user, None, "方晓林", "客户")
@@ -184,12 +188,21 @@ def test_the_notes_get_the_right_name_as_well(db, user):
         long = "方晓林" + "很" * 197
         notes.add(session, user, None, long, said_at=at, about="方晓林")
         notes.add(session, user, None, "方晓林是一家店的名字", said_at=at)
+        first, _, shop = notes.current(session, user, at.date())
+        sentences = [
+            {"text": "方晓林在宁波。", "notes": [first.id]},
+            {"text": "你常去方晓林。", "notes": [shop.id]},
+        ]
+        session.add(Portrait(user_id=user, sentences=sentences, of="", made_at=at))
+        session.flush()
         _, change = people.introduce(session, user, None, "方小琳琳", "客户", was="方晓林")
     # Not where there is no room for it, nor where it is not about them.
     assert noted() == ["方小琳琳在宁波做灯具", long, "方晓林是一家店的名字"]
+    assert pictured() == ["方小琳琳在宁波。", "你常去方晓林。"]
     with db.begin() as session:
         changes.undo(session, user, change.id, UNDO)
     assert noted() == ["方晓林在宁波做灯具", long, "方晓林是一家店的名字"]
+    assert pictured() == ["方晓林在宁波。", "你常去方晓林。"]
 
 
 def test_a_wrong_name_among_several(db, user):

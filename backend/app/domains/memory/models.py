@@ -107,7 +107,8 @@ class Portrait(Base):
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     # Each with the ids of the notes it rests on: {"text": "...", "notes": [12, 15]}. Changing
-    # a note makes a new one, so an id stands for exactly these words.
+    # a note makes a new one, so an id stands for exactly these words; only a name that is put
+    # right (people.introduce) changes in place, in here too.
     sentences: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     # Which notes there were when it was written.
     of: Mapped[str] = mapped_column(String(64))

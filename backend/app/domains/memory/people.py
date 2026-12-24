@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import now
 from app.core.dates import Yearly
 from app.core.errors import NotDone
-from app.domains.memory.models import NAME, NOTE, WHAT, Note, OtherName, Person, PersonDay
+from app.domains.memory.models import NAME, NOTE, WHAT, Note, OtherName, Person, PersonDay, Portrait
 from app.kernel.changes import Change, record
 from app.kernel.domain import Occasion
 
@@ -203,7 +203,22 @@ def _respell(session: Session, person: Person, was: str, name: str) -> list[list
         if len(text) <= NOTE:
             before.append([note.id, note.text, text])
             note.text = text
+    _respell_portrait(session, person.user_id, [id for id, _, _ in before], was, name)
     return before
+
+
+def _respell_portrait(
+    session: Session, user_id: UUID, notes: Collection[int], was: str, name: str
+) -> None:
+    """It is written anew only some time later, and shows the wrong name until then."""
+    portrait = session.get(Portrait, user_id)
+    if portrait is not None:
+        portrait.sentences = [
+            one | {"text": one["text"].replace(was, name)}
+            if set(one["notes"]) & set(notes)
+            else one
+            for one in portrait.sentences
+        ]
 
 
 def _words(relation: str | None) -> tuple[str | None, ...]:
@@ -220,8 +235,13 @@ def undo_person(session: Session, change: Change) -> None:
             OtherName.person_id == person.id, OtherName.name.in_(before["added"])
         )
     )
+    respelt = before.get("notes", ())
+    if respelt:
+        _respell_portrait(
+            session, person.user_id, [id for id, _, _ in respelt], person.name, before["name"]
+        )
     person.name, person.relation = before["name"], before["relation"]
-    for id, old, new in before.get("notes", ()):
+    for id, old, new in respelt:
         note = session.get(Note, id)
         if note is not None and note.text == new:
             note.text = old
