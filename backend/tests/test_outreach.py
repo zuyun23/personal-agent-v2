@@ -30,7 +30,9 @@ from tests.conftest import FakeModel
 pytestmark = pytest.mark.anyio
 ZONE = ZoneInfo("Asia/Shanghai")
 REMARK = Remark("12月22日面试（12月19日）", "昨天的面试怎么样？")
-SEND = {"invented": "无", "answered": "无", "hurts": "无。", "repeated": "无", "send": True}
+SEND = {"invented": "无", "answered": "无", "hurts": "无。", "unwanted": "无", "repeated": "无"} | {
+    "send": True
+}
 
 
 def at(day, hour, minute=0, zone=ZONE):
@@ -271,7 +273,7 @@ async def test_a_reason_against_it_is_enough(db, user):
     says(db, user, at(20, 8))
     model = FakeModel()
     model.finds["outreach pick"] = [{"kind": "after", "line": 1, "text": "面试怎么样？"}]
-    model.finds["outreach check"] = [SEND | {"hurts": "他说过别问"}]
+    model.finds["outreach check"] = [SEND | {"unwanted": "他说过别问"}]
     await look(db, model, user)
     assert count(db, OutreachLook) == 1 and count(db, Notice) == 0
 
