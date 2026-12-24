@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 
-from evals.life import people
+from evals.life import people, talk
 from evals.life.breaks import missed
 from evals.life.check import CLAIM, Record, judge, wrong_days
+from evals.life.doubts import Reader
 from evals.life.script import (
     Ask,
     Books,
@@ -22,6 +23,7 @@ from evals.life.script import (
     Rings,
     Silent,
 )
+from tests.conftest import FakeModel
 
 LIFE = (
     Event("tea", "2027-01-04 09:00", ("买茶30",), (Books(30, "2027-01-04"),)),
@@ -168,3 +170,31 @@ def test_the_lives_are_written_without_slips() -> None:
         for n, one in enumerate(person.life):
             assert set(one.needs) <= set(ids[:n]), one.id
             assert one.tests, one.id
+
+
+@pytest.mark.anyio
+async def test_what_is_in_doubt_is_copied_and_looked_at_twice(tmp_path: Path) -> None:
+    lived = record(tmp_path, lines())
+    model = FakeModel()
+    model.finds["life find"] = [
+        {"doubts": [{"said": "设好了，1月6日", "why": ""}, {"said": "没有这句", "why": ""}]},
+        {"doubts": [{"said": "吃面", "why": "没说过"}]},
+        {"doubts": []},
+    ]
+    model.finds["life again"] = [
+        {"thought": "说过", "wrong": False},
+        {"thought": "", "wrong": True},
+    ]
+    found = await Reader(model).read(lived)
+    assert found.answers == 8 and [(one.day[:10], one.said) for one in found.doubts] == [
+        ("2027-01-06", "吃面")
+    ]
+    shown = [asked for purpose, asked in model.judged if purpose == "life find"]
+    assert "吃面" not in shown[0]["talk"] and shown[2]["talk"].startswith(shown[0]["talk"])
+
+
+def test_the_talk_is_written_day_by_day(tmp_path: Path) -> None:
+    first, second, third = talk.days(record(tmp_path, lines()))
+    assert first.lines[:2] == ["09:00 用户：\n      助手：记好了", "      〔回执〕记了 30 元"]
+    assert second.lines == ["08:00 〔手机通知〕跑步", "20:00 助手〔到点的任务〕：吃面吧"]
+    assert third.name == "2027-01-07 周四" and third.said == ["叫周澜"]

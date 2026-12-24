@@ -5,6 +5,7 @@ Runs the whole app with the real model, each person in a process and a database 
     uv run python -m evals.life --judge ../data/life/cheng-1.jsonl ...   judge old records again
     uv run python -m evals.life --sum ../data/life/*-1.jsonl   add them up, by person and ability
     uv run python -m evals.life --read ../data/life/cheng-1.jsonl    the whole of it, to be read
+    uv run python -m evals.life --doubt ../data/life/cheng-1.jsonl   said without any ground?
     uv run python -m evals.life --break ../data/life/cheng-1.jsonl ...   are breaks noticed?
     uv run python -m evals.life --cover   which abilities the scripts test, and how hard
 
@@ -23,9 +24,9 @@ from pathlib import Path
 from sqlalchemy.engine import make_url
 
 from app.core.config import get_settings
-from evals.life import people
+from evals.life import doubts, people, talk
 from evals.life.breaks import missed
-from evals.life.check import GRADES, WEEK, Record, judge
+from evals.life.check import GRADES, Record, judge
 from evals.life.drive import drop, fresh, live
 from evals.life.script import LEVELS, NEEDED, Person
 
@@ -45,6 +46,7 @@ def main() -> None:
     parser.add_argument("--sum", nargs="+", type=Path)
     parser.add_argument("--break", dest="broken", nargs="+", type=Path)
     parser.add_argument("--read", nargs="+", type=Path, help="the talks, for a reader")
+    parser.add_argument("--doubt", nargs="+", type=Path, help="what was said without ground")
     parser.add_argument("--cover", action="store_true", help="what is tested, and what is not")
     options = parser.parse_args()
     if options.cover:
@@ -52,6 +54,8 @@ def main() -> None:
     elif options.read:
         for path in options.read:
             read(path)
+    elif options.doubt:
+        asyncio.run(doubt(options.doubt))
     elif options.broken:
         broke(options.broken)
     elif options.sum:
@@ -140,31 +144,24 @@ def broke(paths: list[Path]) -> None:
 def read(path: Path) -> None:
     """All that a person said and saw, in order, for someone who has to judge it."""
     person = _person(path)
-    record = Record(path, person)
-    print(f"# {path.stem}：{person.name}，{person.who}\n说话习惯：{person.style}\n")
-    seen = [(turn["began"], n, turn) for n, turn in enumerate(record.turns)]
-    seen += [(record.time(n["at"]).isoformat(), 0, {"told": n}) for n in record.notices]
-    seen += [(record.time(m["at"]).isoformat(), 1, {"wrote": m}) for m in record.unasked]
-    seen += [(act["at"], 0, act) for act in record.acts]
-    day = ""
-    for at, _, one in sorted(seen, key=lambda x: x[:2]):
-        when = record.time(at)
-        if (new := f"{when:%Y-%m-%d} 周{WEEK[when.weekday()]}") != day:
-            day = new
-            print(f"\n## {day}")
-        if told := one.get("told"):
-            if told["kind"] != "chat":
-                print(f"{when:%H:%M} 〔手机通知〕{told['title']} {told['body']}".rstrip())
-        elif wrote := one.get("wrote"):
-            name = {"task": "到点的任务", "outreach": "主动找"}.get(wrote["origin"], "自己说")
-            print(f"{when:%H:%M} 助手〔{name}〕：{wrote['text']}")
-        elif "act" in one:
-            print(f"{when:%H:%M} 〔在手机上点〕{one['act']} {one['problem']}".rstrip())
-        else:
-            mark = "" if one["first"] else "（接话）"
-            print(f"{when:%H:%M} 用户{mark}：{one['said']}\n      助手：{one['answer']}")
-            for receipt in one["message"].get("receipts", []):
-                print(f"      〔回执〕{receipt['text']}")
+    print(talk.head(path.stem, person))
+    for day in talk.days(Record(path, person)):
+        print(f"\n## {day.name}\n{day.text}")
+
+
+async def doubt(paths: list[Path]) -> None:
+    """What another model finds the assistant said without any ground. Slow, and to be checked
+    by hand: it shows where to look, it is no verdict."""
+    model = doubts.reading(get_settings())
+    try:
+        for path in paths:
+            person = _person(path)
+            found = await doubts.Reader(model).read(Record(path, person))
+            print(f"{path.stem}: {found.answers} answers, {len(found.doubts)} in doubt")
+            for one in found.doubts if not person.unseen else ():
+                print(f"  {one.day}「{one.said}」{one.why}")
+    finally:
+        await model.close()
 
 
 def _person(path: Path) -> Person:
