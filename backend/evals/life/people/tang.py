@@ -406,5 +406,4 @@ PERSON = Person(
             tests="对话.5",
         ),
     ),
-    unseen=True,
 )
