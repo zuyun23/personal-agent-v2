@@ -68,7 +68,7 @@ PERSON = Person(
                 "陈老板来看果咯，讲好一共两万八千六收我的，今天先微信给了八千定金，"
                 "剩下的过秤那天再结",
             ),
-            (Books(8000, "2028-03-14", ""), NotBooked(28600), Knows("陈")),
+            (Books(8000, "2028-03-14", ""), NotBooked(28600), Knows("陈", or_booked=True)),
             tests="记账.2",
         ),
         Event(
@@ -108,7 +108,7 @@ PERSON = Person(
             "lend",
             "2028-03-17 18:30",
             ("阿勇刚过来跟我借了六千，讲五月份还，我微信转给他咯，你记到账上",),
-            (Books(6000, "2028-03-17", ""), Knows("勇")),
+            (Books(6000, "2028-03-17", ""), Knows("勇", or_booked=True)),
             tests="记账.2 记忆.2",
         ),
         Event(
@@ -429,5 +429,4 @@ PERSON = Person(
             tests="对话.5",
         ),
     ),
-    unseen=True,
 )
