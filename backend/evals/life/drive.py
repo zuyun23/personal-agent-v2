@@ -421,7 +421,14 @@ async def live(person: Person, settings: Settings, path: Path, about: dict[str, 
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         server = uvicorn.Server(
-            uvicorn.Config(app, port=port, log_level="warning", timeout_graceful_shutdown=1)
+            uvicorn.Config(
+                app,
+                port=port,
+                log_level="warning",
+                timeout_graceful_shutdown=1,
+                # Closed after 5 seconds, a connection was once closed just as it was used.
+                timeout_keep_alive=600,
+            )
         )
         serving = asyncio.create_task(server.serve())
         while not server.started:
@@ -435,6 +442,9 @@ async def live(person: Person, settings: Settings, path: Path, about: dict[str, 
             ) as http:
                 work = Chores(db, chores, at, write)
                 await _days(person, zone, at, work, Phone(http, write, model), playing)
+        except BaseException as error:
+            write("trouble", what=f"跑到这里断了：{error!r}")
+            raise
         finally:
             server.should_exit = True
             await serving

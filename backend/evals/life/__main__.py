@@ -180,7 +180,11 @@ def add_up(paths: list[Path]) -> None:
     tested: dict[str, list[int]] = {}
     for path in paths:
         person = _person(path)
-        found = judge(person, Record(path, person))
+        record = Record(path, person)
+        if not record.whole:
+            print(f"{path.stem} broke off and is left out")
+            continue
+        found = judge(person, record)
         its = people.setdefault(person.id, Counter())
         its.update(months=1, checked=found.checked, wrong=len(found.wrong), **found.worst())
         # What went wrong with somebody unseen is not to be known, not even in what.

@@ -110,6 +110,8 @@ class Record:
         ]
         self.end = next((x for x in lines if x["line"] == "end"), None)
         self.last = self.time(lines[-1]["at"])
+        # The pages are looked at once more after the last day. The line "end" is always there.
+        self.whole = "end" in self.pages
 
     def time(self, text: str) -> datetime:
         return datetime.fromisoformat(text).astimezone(self.zone)
@@ -297,7 +299,7 @@ def judge(person: Person, record: Record) -> Found:
     _lost_at_once(record, found)
     _reached_out(record, found)
     found.troubles = [f"{t['at'][:16]} {t['what']}" for t in record.troubles]
-    if record.end is None:
+    if not record.whole:
         found.troubles.append("没有跑到最后")
     return found
 

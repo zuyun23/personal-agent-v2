@@ -171,6 +171,12 @@ def test_what_is_lost_as_soon_as_it_is_kept(
     assert any(what.startswith("刚记下就没了") for what in found.wrong) == lost
 
 
+def test_a_life_that_broke_off_is_not_taken_for_a_whole_one(tmp_path: Path) -> None:
+    broken = [x for x in lines() if (x["line"], x.get("of")) != ("pages", "end")]
+    found = judge(PERSON, record(tmp_path, broken))
+    assert found.troubles == ["没有跑到最后"]
+
+
 def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None:
     all_ = lines()
     for one in all_:
