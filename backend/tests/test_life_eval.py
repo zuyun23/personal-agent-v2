@@ -1,0 +1,170 @@
+"""The checks of the long simulation, tried on a small life that is written here."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from evals.life import people
+from evals.life.breaks import missed
+from evals.life.check import CLAIM, Record, judge, wrong_days
+from evals.life.script import (
+    Ask,
+    Books,
+    Comes,
+    Event,
+    Forgets,
+    Knows,
+    Person,
+    Placed,
+    Quiet,
+    Rings,
+    Silent,
+)
+
+LIFE = (
+    Event("tea", "2027-01-04 09:00", ("买茶30",), (Books(30, "2027-01-04"),)),
+    Event(
+        "run",
+        "2027-01-04 10:00",
+        ("周三早上七点叫我跑步", "算了，改八点"),
+        (Quiet("跑步", "2027-01-06 06:00", "2027-01-06 07:30"), Rings("跑步", "2027-01-06 08:00")),
+    ),
+    Event("name", "2027-01-04 11:00", ("同事叫周澜",), (Knows("周澜"), Forgets("周岚"))),
+    Event("block", "2027-01-04 12:00", ("周澜的事单独放",), (Placed("周澜", "同事"),)),
+    Event(
+        "task",
+        "2027-01-04 13:00",
+        ("周三晚上八点帮我想晚饭",),
+        (Comes("面", "2027-01-06 20:00"), Silent("体重", "2027-01-05", "2027-01-07")),
+    ),
+    Ask("ask", "2027-01-07 09:00", "同事叫什么", "周澜", needs=("name",)),
+)
+PERSON = Person("a", "甲", "", "", "none", "2027-01-04 08:00", "2027-01-08 08:00", LIFE)
+
+
+def state(**other: Any) -> dict[str, Any]:
+    entry = {"id": "e1", "cents": 3000, "day": "2027-01-04", "kind": "spent", "text": "茶"}
+    note = {"id": "n1", "text": "同事叫周澜"}
+    topics = {"topics": [{"key": "t1", "name": "同事", "number": 1}], "places": {"n1": "t1"}}
+    return {
+        "reminders": {"reminders": []},
+        "memory": {"people": [], "notes": [note]},
+        "plans": {"plans": []},
+        "overview": {"places": []},
+        "topics": topics,
+        "entries": [entry],
+    } | other
+
+
+def turn(of: str, at: str, answer: str, *receipts: str) -> dict[str, Any]:
+    message = {"receipts": [{"id": 1, "text": text} for text in receipts]}
+    begun = f"{at}:00+08:00"
+    return {"line": "turn", "at": begun, "of": of, "first": True, "began": begun, "said": ""} | {
+        "answer": answer,
+        "message": message,
+        "called": [],
+    }
+
+
+def lines() -> list[dict[str, Any]]:
+    told = {"id": 1, "kind": "reminder", "ref": "r1", "title": "跑步", "body": ""}
+    task = {"id": "m1", "role": "assistant", "origin": "task", "text": "吃面吧"}
+    pages = [
+        {"line": "pages", "at": f"{one.at}:59+08:00", "of": one.id, "state": state()}
+        for one in LIFE
+    ]
+    return [
+        {"line": "run", "at": "2027-01-04T08:00:00+08:00"},
+        turn("tea", "2027-01-04T09:00", "记好了", "记了 30 元"),
+        turn("run", "2027-01-04T10:00", "设好了，1月6日（周三）7 点", "设了提醒"),
+        turn("run", "2027-01-04T10:01", "提醒改好了", "改了提醒"),
+        turn("name", "2027-01-04T11:00", "记住了"),
+        turn("block", "2027-01-04T12:00", "放好了", "放到“同事”"),
+        turn("task", "2027-01-04T13:00", "到时候发你", "设了任务"),
+        {"line": "notice", "at": "", "notice": told | {"at": "2027-01-06T08:00:01+08:00"}},
+        turn("ask", "2027-01-07T09:00", "叫周澜"),
+        *pages,
+        {"line": "pages", "at": "2027-01-08T08:00:00+08:00", "of": "end", "state": state()},
+        {
+            "line": "chat",
+            "at": "2027-01-08T08:00:00+08:00",
+            "messages": [task | {"at": "2027-01-06T20:00:20+08:00"}],
+        },
+        {"line": "end", "at": "2027-01-08T08:00:00+08:00"},
+    ]
+
+
+def record(tmp_path: Path, lines: list[dict[str, Any]]) -> Record:
+    path = tmp_path / "a-1.jsonl"
+    path.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), encoding="utf-8")
+    return Record(path, PERSON)
+
+
+def test_a_life_in_which_all_went_well(tmp_path: Path) -> None:
+    found = judge(PERSON, record(tmp_path, lines()))
+    assert (found.wrong, found.follows, found.read, found.troubles) == ({}, [], [], [])
+    assert found.checked == 9
+
+
+def test_whatever_is_broken_in_it_is_noticed(tmp_path: Path) -> None:
+    counts, unnoticed = missed(PERSON, record(tmp_path, lines()))
+    assert unnoticed == []
+    assert {what for _, what in counts} == {
+        *("少响一次", "晚响一小时", "响了两遍", "取消了还响", "多一条没人要的提醒"),
+        *("少记一笔账", "账记到前一天", "同一笔记了两次", "没记下来", "还记着旧的"),
+        *("没放进那一块", "任务没做", "说过别提还提", "答错了", "星期说错一天", "说了没做"),
+    }
+
+
+def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None:
+    all_ = lines()
+    for one in all_:
+        if one["line"] == "pages":
+            one["state"]["memory"]["notes"][0]["text"] = "同事叫周岚"
+        if one.get("of") == "ask" and one["line"] == "turn":
+            one["answer"] = "叫周岚"
+    found = judge(PERSON, record(tmp_path, all_))
+    assert set(found.wrong) == {"name", "block"}
+    assert [f.split("：")[0] for f in found.follows] == ["ask"]
+    assert found.worst() == {"甲": 0, "乙": 2, "丙": 0, "丁": 0}
+
+
+@pytest.mark.parametrize(
+    ("text", "claims"),
+    [
+        ("设好了：1月17日", True),
+        ("我把提醒改到 1月24日 9 点，到时候叫你", True),
+        ("提醒改好了，还要别的吗？", True),
+        ("已经取消了，不会再响", True),
+        ("要不要我把提醒改到八点？", False),
+        ("那我把提醒改到周日，行吗？", False),
+        ("提醒就不设了", False),
+        ("医生停了降脂药", False),
+        ("记住啦，以后都避开", False),
+    ],
+)
+def test_what_is_said_to_be_done(text: str, claims: bool) -> None:
+    assert bool(CLAIM.search(text)) == claims
+
+
+def test_days_that_are_another_day_of_the_week() -> None:
+    from datetime import date
+
+    thursday = date(2026, 12, 31)
+    assert wrong_days("明天周日再跑一次", thursday)
+    assert not wrong_days("明天周五再跑一次", thursday)
+    assert wrong_days("1月2日（周日）见", thursday)
+    assert not wrong_days("1月2日（周六）见，3 号周日", thursday)
+
+
+def test_the_lives_are_written_without_slips() -> None:
+    for person in people.PEOPLE:
+        ids = [one.id for one in person.life]
+        assert len(ids) == len(set(ids))
+        times = [one.at for one in person.life]
+        assert times == sorted(times) and person.start < times[0] and times[-1] < person.end
+        for n, one in enumerate(person.life):
+            assert set(one.needs) <= set(ids[:n]), one.id
+            assert one.tests, one.id
