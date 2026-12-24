@@ -178,8 +178,11 @@ def test_words_like_tomorrow_are_meant_from_the_day_it_rings(db, user, monkeypat
         save(s, user, "交水费", once(26, 9))
     with db.begin() as s:
         brief = service.brief(s, Asking(user, "Asia/Shanghai", START))
-    assert "今晚别吃夜宵（“明早”“今晚”是从12月25日响的时候算的）" in brief
-    assert brief.count("响的时候算的") == 1  # Not of what rings today or names no such day.
+    meant = "（从响的那天算，“明早”是12月26日星期六，“今晚”是12月25日星期五）"
+    assert f"今晚别吃夜宵{meant}" in brief
+    assert brief.count("从响的那天算") == 1  # Not of what rings today or names no such day.
+    # It belongs to this list, and not into the reminder.
+    assert service.bare(f"明早空腹抽血，今晚别吃夜宵{meant}") == "明早空腹抽血，今晚别吃夜宵"
     with db.begin() as s:
         that_day = service.brief(s, Asking(user, "Asia/Shanghai", at(25, 9)))
     assert "今晚别吃夜宵，下次" in that_day

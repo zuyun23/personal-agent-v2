@@ -412,8 +412,22 @@ def _then(text: str, day: date, today: date) -> str:
     found = dict.fromkeys(_THAT_DAY.findall(text)) if day != today else {}
     if not found:
         return text
-    words = "".join(f"“{word}”" for word in found)
-    return f"{text}（{words}是从{day.month}月{day.day}日响的时候算的）"
+    # Which day that is, too: asked to ring "on the day itself", it took the day of the ring.
+    meant = [(word, day + timedelta(days=_away(word))) for word in found]
+    words = [
+        f"“{word}”是{d.month}月{d.day}日星期{dates.WEEKDAYS[d.weekday()]}" for word, d in meant
+    ]
+    return f"{text}（从响的那天算，{'，'.join(words)}）"
+
+
+def _away(word: str) -> int:
+    whole = {"大后天": 3, "后天": 2, "前天": -2}
+    return whole[word] if word in whole else {"昨": -1, "今": 0, "明": 1}[word[0]]
+
+
+def bare(text: str) -> str:
+    """Without what _then adds, which now and then is copied into a reminder that is changed."""
+    return re.sub(r"（从响的那天算，[^（）]*）", "", text).strip()
 
 
 def brief(session: Session, asking: Asking) -> str:

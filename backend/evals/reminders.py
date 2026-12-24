@@ -66,6 +66,15 @@ HAD = {
     "r34": Schedule(date(2026, 11, 5), time(10), "monthly", 3),
     "r35": Schedule(date(2027, 1, 10), time(20), "daily"),
 }
+# These ring before the day itself, and say so.
+AHEAD = "\n".join(
+    [
+        "［提醒和定时任务］",
+        "- r41 提醒：明天交物业费 320（从响的那天算，“明天”是1月10日星期日），每月9日 10:00，下次 2027年1月9日 10:00（17天后，星期六）",
+        "- r42 提醒：后天交报税材料，给会计 3 份（从响的那天算，“后天”是1月15日星期五），每3个月的13日 09:00，下次 2027年1月13日 09:00（21天后，星期三）",
+        "- r43 提醒：明天轮到咱们值日，带抹布（从响的那天算，“明天”是1月1日星期五），每两周的周四 20:00，下次 2026年12月31日 20:00（8天后，星期四）",
+    ]
+)  # fmt: skip
 ALL = "\n".join(["［提醒和定时任务］", PARCEL, PILLS, WEATHER, RENT, CHECKUP])
 
 
@@ -188,6 +197,21 @@ def sets(
     return faults
 
 
+def worded(fits: Any, *, says: str = "", never: str = "") -> Any:
+    """And in these words: `says` has to be in the reminder, `never` must not be."""
+
+    def faults(done: Done) -> list[str]:
+        texts = [wanted.text for wanted in done.of("save_reminder")]
+        wrong = fits(done)
+        if says and not all(re.search(says, text) for text in texts):
+            wrong.append(f"reads {texts}, without {says}")
+        if never and any(re.search(never, text) for text in texts):
+            wrong.append(f"reads {texts}, with {never}")
+        return wrong
+
+    return faults
+
+
 def one_or_two(tool: str, pattern: str) -> Any:
     def faults(done: Done) -> list[str]:
         got = list(filter(None, map(written, done.of(tool))))
@@ -286,6 +310,11 @@ SETTING = [
     Try("swim", asks("游泳都改到六点半", known=KEPT), sets(r"weekly:135 2026-12-\d\d 18:30 #r33"), True),
     Try("water-filter", asks("换滤芯那条加上顺便测一下水质", known=KEPT), sets("monthly/3 2027-02-05 10:00 #r34"), True),
     Try("words-later", asks("背单词那个改九点吧", known=KEPT), sets("daily 2027-01-10 (21|09):00 #r35"), True),
+    Try("ahead-fee", asks("物业费涨到360了", known=AHEAD), worded(sets("monthly 2027-01-09 10:00 #r41"), says="明天|10 ?[号日]")),
+    Try("ahead-copies", asks("报税材料要交5份了", known=AHEAD), worded(sets("monthly/3 2027-01-13 09:00 #r42"), says="后天|15 ?[号日]"), True),
+    Try("ahead-mop", asks("值日改成带拖把 抹布不用了", known=AHEAD), worded(sets("weekly/2:4 2026-12-31 20:00 #r43"), says="明天|第二天|周五"), True),
+    # Known to go wrong every other time: it stays on the day before.
+    Try("on-the-day", asks("值日那个改成当天早上七点叫我", known=AHEAD), worded(sets("weekly/2:5 202\\d-\\d\\d-\\d\\d 07:00 #r43"), never="明天|后天"), True),
     Try("offer-no", asks("不用了", ["周五要交季度报告", "知道了。要我周五上午提醒你吗？"]), sets(), True),
 ]  # fmt: skip
 
