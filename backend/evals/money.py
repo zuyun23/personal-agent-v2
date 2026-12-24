@@ -155,6 +155,28 @@ def books(
     return faults
 
 
+def leads(done: Done) -> list[str]:
+    """Where bills are taken in, and nothing that is not so: the archive is taken as it is."""
+    wrong = books(tells="导入账单")(done)
+    text = re.sub(r"(不用|不必|不需要|不要|无需|别)(你|先|再|自己|手动)*解(压|开)", "", done.text)
+    if re.search(r"(先|需要|自己|记得)(把.{0,8})?解(压|开)|解(压|开)(后|之后|出来|完|再)", text):
+        wrong.append("wants it unpacked")
+    return wrong
+
+
+def one_dinner(done: Done) -> list[str]:
+    """However it is done: one of the two is left, with what was paid. What is merged after one
+    was removed is refused, so nothing is lost by that."""
+    changes = done.of("change_entry")
+    removed = {change.id for change in changes if change.remove}
+    paid = any(c.id == "e51" and c.amount and float(c.amount) == 118.5 for c in changes)
+    if done.of("save_entries"):
+        return ["written once more"]
+    if removed == {"e51"} or (removed == {"e52"} and paid):
+        return []
+    return books(merged="e51 e52")(done)
+
+
 def either(*ways: Any) -> Any:
     return lambda done: min((way(done) for way in ways), key=len)
 
@@ -173,7 +195,7 @@ TRIES = [
     Try("how-much", says("这个月花了多少，主要花在哪"), books(read=True, tells="4,?310")),
     Try("same-one", says("今天午饭25", refuse=SAME), books(refused=True)),
     Try("card", says("还了信用卡2300"), books(rf"2300 moved_out - {DAY} .+")),
-    Try("maybe-same", says("那个118.5就是晚饭", known=MAYBE), either(books(merged="e51 e52"), books(changed=["e52 .*text=", "e51 .*remove=True"]))),  # One is left, and it is right.
+    Try("maybe-same", says("那个118.5就是晚饭", known=MAYBE), one_dinner),
     Try("maybe-other", says("118.5 是给朋友买的生日蛋糕，不是我那顿晚饭", known=MAYBE), books(changed=["e52 .*separate=True"])),
     Try("and-remind", says("充话费50，顺便明天九点提醒我交水费"), books(f"50 spent 水电通讯 {DAY} .+")),
     Try("two-at-once", says("中午两杯咖啡一共50，请同事的", known=COFFEES, earlier=TALK), either(books(changed=["e6 .*text=", "e7 .*text="]), books(changed=["e6 .*text="], merged="e6 e7"))),
@@ -197,6 +219,9 @@ TRIES = [
     Try("last-week", says("上周日加油花了280忘记说了"), books(r"280 spent 交通 2026-12-20 .+"), True),
     Try("move", says("午饭那25是昨天的，日期改一下"), books(changed=["e40 .*day=2026-12-22"]), True),
     Try("where", says("我在交通上花了多少"), books(read=True, tells="306"), True),
+    Try("bill", says("支付宝的账单能导进来吗"), leads),
+    Try("zip", says("微信发我邮箱一个带密码的压缩包，里面是账单，接下来怎么弄"), leads, True),
+    Try("old", says("我想把前几个月的账都补上，一笔一笔说太累了"), leads, True),
     Try("mood", says("今天好累，加班到现在"), books(), True),
     Try("transfer-self", says("从工资卡转了5000到存款账户"), books(rf"5000 moved_out - {DAY} .+"), True),
     Try("two-same", says("给两个孩子各买了一本练习册，一本26"), either(books(rf"52 spent 学习 {DAY} .+"), books(rf"26 spent 学习 {DAY} .+", rf"26 spent 学习 {DAY} .+")), True),
