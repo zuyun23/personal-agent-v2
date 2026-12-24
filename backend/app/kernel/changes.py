@@ -6,9 +6,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, ForeignKey, Identity, Index, String, Text, select
+from sqlalchemy import BigInteger, ForeignKey, Identity, Index, String, Text, func, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 from app.core.clock import now
 from app.core.db import Base, lock_user
@@ -22,7 +22,7 @@ class Change(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     # Where it is shown: under the answer of the turn it came from. No foreign key, so that
-    # nothing else has to know of the chat's tables.
+    # nothing else has to know of the chat's tables. None: the user did it on a page.
     turn_id: Mapped[UUID | None] = mapped_column(index=True)
     # The domain it belongs to, a dot, and what it did: "memory.note".
     kind: Mapped[str] = mapped_column(String(30))
@@ -107,6 +107,28 @@ def since(session: Session, user_id: UUID, after: int, skip: str) -> list[Change
             .order_by(Change.id)
         )
     )
+
+
+def by_hand(
+    session: Session, user_id: UUID, domains: Sequence[str], after: datetime, limit: int
+) -> list[Change]:
+    """What the user did on the pages, not by asking for it: the last ones, oldest first. Not
+    what was changed again since, by whatever way."""
+    later = aliased(Change)
+    again = (
+        select(later.id)
+        .where(later.user_id == Change.user_id, later.subject == Change.subject)
+        .where(later.id > Change.id, later.undone_at.is_(None))
+    )
+    found = session.scalars(
+        select(Change)
+        .where(Change.user_id == user_id, Change.turn_id.is_(None), Change.undone_at.is_(None))
+        .where(func.split_part(Change.kind, ".", 1).in_(domains), Change.created_at > after)
+        .where(~again.exists())
+        .order_by(Change.id.desc())
+        .limit(limit)
+    )
+    return list(found)[::-1]
 
 
 def shown(change: Change) -> dict[str, Any]:

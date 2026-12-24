@@ -7,9 +7,10 @@ undo each change it makes. The chat knows nothing about any one of them.
 
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -17,8 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.core.db import Database
 from app.core.hub import Hub
+from app.kernel import changes
 from app.kernel.changes import Change
 from app.llm.model import Model
+
+# How far back, and how many of them, the assistant is told what the user did by hand.
+BY_HAND_DAYS, BY_HAND = timedelta(days=14), 10
 
 
 @dataclass(frozen=True)
@@ -134,11 +139,25 @@ class Domain:
     # By the kind of the receipt, which starts with the name of the domain: "memory.note".
     undo: Mapping[str, Callable[[Session, Change], None]] = field(default_factory=dict)
     router: APIRouter | None = None
+    # Whether the assistant is told what the user changed on its pages. Not where they take
+    # away what they do not want to hear of again.
+    tells_by_hand: bool = True
 
 
 def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: str = "") -> str:
     parts = [d.brief(session, asking) for d in domains if d.brief and d.name != skip]
     return "\n\n".join(part for part in parts if part)
+
+
+def by_hand(domains: Sequence[Domain], session: Session, asking: Asking) -> str:
+    """What the user changed on the pages lately. In the chat it still says how it was before:
+    without this, the assistant takes that for the truth and puts it back."""
+    names = [d.name for d in domains if d.tells_by_hand]
+    after = asking.at - BY_HAND_DAYS
+    found = changes.by_hand(session, asking.user_id, names, after, BY_HAND)
+    zone = ZoneInfo(asking.timezone)
+    lines = [f"- {c.created_at.astimezone(zone):%-m月%-d日 %H:%M} {c.text}" for c in found]
+    return "\n".join(["［对方自己在页面上改的］", *lines]) if lines else ""
 
 
 def agenda(

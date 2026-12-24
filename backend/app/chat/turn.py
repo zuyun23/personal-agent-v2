@@ -19,7 +19,7 @@ from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.hub import Hub
 from app.kernel import changes
-from app.kernel.domain import Asking, Domain, Result, Tool, briefs
+from app.kernel.domain import Asking, Domain, Result, Tool, briefs, by_hand
 from app.llm.model import Answer, Model, ModelError, ToolCall
 
 log = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ class Turn:
             self._work,
             [tool.verb for tool in tools],
             [domain.guide for domain in self._domains if domain.guide],
-            await self._db.run(lambda s: briefs(self._domains, s, self._asking)),
+            await self._db.run(self._known),
         )
         try:
             answer = await engine.run(
@@ -86,6 +86,10 @@ class Turn:
                 raise
             answer = _only_done(self._work.already_done)
         await self._done(answer)
+
+    def _known(self, session: Session) -> str:
+        parts = (briefs, by_hand)
+        return "\n\n".join(filter(None, (p(self._domains, session, self._asking) for p in parts)))
 
     async def answered(self, answer: Answer, transcript: list[dict[str, Any]]) -> None:
         self._usage.append(answer.usage)
