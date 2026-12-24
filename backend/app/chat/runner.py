@@ -16,7 +16,7 @@ from sqlalchemy import Connection, text
 from app.chat import store
 from app.chat.context import HISTORY
 from app.chat.turn import Turn
-from app.core.db import Database
+from app.core.db import Database, to_its_end
 from app.core.hub import Hub
 from app.kernel.domain import Domain
 from app.llm.model import Model
@@ -55,7 +55,7 @@ class Runner:
     async def _watch(self) -> None:
         while not self.ready.is_set():
             try:
-                if self._lock is not None or await asyncio.to_thread(self._take_lock):
+                if self._lock is not None or await to_its_end(self._take_lock):
                     await self._db.run(store.put_back)
                     self.ready.set()
                 else:

@@ -23,6 +23,17 @@ class Base(DeclarativeBase):
     type_annotation_map = {datetime: DateTime(timezone=True)}
 
 
+async def to_its_end[T](work: Callable[[], T]) -> T:
+    """In a thread. If the caller is cancelled meanwhile, the work still ends before the
+    cancellation goes on, so nothing is written, or held, after everyone believes it is over."""
+    running = asyncio.ensure_future(asyncio.to_thread(work))
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        await asyncio.wait([running])
+        raise
+
+
 class Database:
     def __init__(self, url: str) -> None:
         self.engine: Engine = create_engine(
@@ -45,19 +56,13 @@ class Database:
             yield session
 
     async def run[T](self, work: Callable[[Session], T]) -> T:
-        """One transaction, off the event loop. If the caller is cancelled meanwhile, the
-        transaction still ends before the cancellation goes on, so nothing is written later."""
+        """One transaction, off the event loop."""
 
         def transaction() -> T:
             with self.begin() as session:
                 return work(session)
 
-        running = asyncio.ensure_future(asyncio.to_thread(transaction))
-        try:
-            return await asyncio.shield(running)
-        except asyncio.CancelledError:
-            await asyncio.wait([running])
-            raise
+        return await to_its_end(transaction)
 
     def close(self) -> None:
         self.engine.dispose()

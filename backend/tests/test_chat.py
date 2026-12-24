@@ -1,6 +1,8 @@
 """The chat as a device sees it: against a real server, with a scripted model."""
 
 import asyncio
+import threading
+import time
 from uuid import uuid4
 
 import pytest
@@ -12,6 +14,8 @@ from app.accounts import service
 from app.accounts.models import User
 from app.chat import public, store
 from app.chat.models import Message, Turn, TurnEvent
+from app.chat.runner import Runner
+from app.core.hub import Hub
 from app.kernel.domain import Link, Result, Tool
 from app.llm.model import ModelError
 from tests.conftest import CHINESE, FakeModel, Says, call, written
@@ -486,3 +490,24 @@ async def test_a_model_that_calls_when_it_must_answer(serve, monkeypatch):
     shelf = Shelf()
     async with serve(model, [shelf.tool()]) as device:
         assert (await device.ask("查"))[-1]["message"]["text"] == "就这些。"
+
+
+async def test_a_server_stopped_while_starting_holds_nothing(db):
+    """The next one could not start: only one at a time does the work."""
+    taking = threading.Event()
+
+    class Slow(Runner):
+        def _take_lock(self) -> bool:
+            taking.set()
+            time.sleep(0.1)
+            return super()._take_lock()
+
+    first = Slow(db, Hub(), FakeModel(), ())
+    first.start()
+    await asyncio.to_thread(taking.wait)
+    await first.stop()
+    second = Runner(db, Hub(), FakeModel(), ())
+    second.start()
+    async with asyncio.timeout(0.8):
+        await second.ready.wait()
+    await second.stop()
