@@ -47,6 +47,8 @@ export class Page {
     this.top = 0;
     this.visible = false;
     this.stale = true;
+    // Whether what is shown is what the server has now, as far as this page has heard.
+    this.sure = false;
     this.look = worker(
       () => this.once(),
       (error) => (this.problem.textContent = whyNot(error, "连不上服务器，正在重试")),
@@ -79,6 +81,7 @@ export class Page {
   /** What is shown may be old. Read when it is seen, not before. */
   again() {
     this.stale = true;
+    this.sure = false;
     if (this.visible) this.look();
   }
 
@@ -95,6 +98,7 @@ export class Page {
       const value = await this.read();
       if (about !== this.subject) return;
       this.value = value;
+      this.sure = !this.stale;
       this.problem.textContent = "";
       this.redraw();
     } catch (error) {
@@ -176,9 +180,10 @@ export function nothing(words, more, examples = [], ask) {
   return make("div", "nothing", words, make("span", "note", more), ...(chips.length ? [make("div", "examples", ...chips)] : []));
 }
 
-/** What 关于我 shows of one side of the user's life. All of it leads to its page. */
-export function area(key, name, at, ...content) {
-  const link = make("a", "", icon(key), name);
+/** What 关于我 shows of one side of the user's life, in its colour and with its sign. All of it
+ * leads to its page. */
+export function area(tone, sign, name, at, ...content) {
+  const link = make("a", "", sign, name);
   link.href = at;
-  return make("li", `area ${key}`, make("h2", "", link, icon("next")), ...content.filter(Boolean));
+  return make("li", `area ${tone}`, make("h2", "", link, icon("next")), ...content.filter(Boolean));
 }

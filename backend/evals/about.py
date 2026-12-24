@@ -18,8 +18,8 @@ from datetime import date
 
 from app.core.config import get_settings
 from app.domains.memory.portrait import Known, write
-from app.domains.memory.sorter import places
-from app.kernel.topics import TOPICS
+from app.domains.topics.service import COME_WITH_IT
+from app.domains.topics.sorter import places
 from app.llm.model import HttpModel
 
 M, H, NONE = "money", "health", None
@@ -225,8 +225,8 @@ async def main() -> None:
     times = range(options.repeat)
 
     async def sort(name: str) -> list[list[str | None]]:
-        texts = {n: text for n, (text, _) in enumerate(sets[name])}
-        found = await asyncio.gather(*(places(model, texts, TOPICS) for _ in times))
+        texts = {str(n): text for n, (text, _) in enumerate(sets[name])}
+        found = await asyncio.gather(*(places(model, texts, COME_WITH_IT) for _ in times))
         return [[one.get(n) for n in texts] for one in found]
 
     async def portray(person: Person) -> list[list[dict]]:

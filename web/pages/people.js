@@ -2,9 +2,11 @@
 
 import { daysTo } from "../days.js";
 import { button, face, make } from "../dom.js";
+import { icon } from "../icons.js";
 import { call } from "../server.js";
 import { holds, noteLine, readKnown } from "./noted.js";
 import { area, line, nothing, Page } from "./page.js";
+import { readSides } from "./placed.js";
 
 /** Whose day comes next is first. Days stand in the order in which they come. */
 const inOrder = (people) => [...people].sort((a, b) => (a.days[0]?.next ?? "9").localeCompare(b.days[0]?.next ?? "9"));
@@ -14,12 +16,15 @@ export function people(ask) {
   const page = new Page("people", {
     title: "身边的人",
     under: true,
-    read: readKnown,
-    draw: (known) =>
+    read: async () => {
+      const [known, sides] = await Promise.all([readKnown(), readSides()]);
+      return { known, sides };
+    },
+    draw: ({ known, sides }) =>
       known.people.length
         ? inOrder(known.people).map((person) => {
             const more = [person.relation, person.other_names.length && `也叫${person.other_names.join("、")}`].filter(Boolean).join("，");
-            const lines = [...person.days.map((day) => dayLine(person, day)), ...person.notes.map((note) => noteLine(page, known, note, person))];
+            const lines = [...person.days.map((day) => dayLine(person, day)), ...person.notes.map((note) => noteLine(page, sides, note, person))];
             return make("section", "", make("h2", "person", face(person.name), person.name, make("span", "note", more)), make("ul", "lines", ...lines));
           })
         : [nothing("还没有记下谁", "说到谁是谁、生日是哪天，会记到这里，到了那天提醒你。", ["我妈妈的生日是3月8日"], ask)],
@@ -51,5 +56,5 @@ export function peopleArea({ people }) {
   }
   const facts = sorted.map(({ name, relation, notes }) => [name, notes.find(holds)?.text ?? relation]).filter(([, text]) => text);
   content.push(make("ul", "facts", ...facts.slice(0, day ? 2 : 3).map(([name, text]) => make("li", "", make("span", "", make("strong", "", name), ` ${text}`)))));
-  return area("people", "身边的人", "#people", ...content);
+  return area("people", icon("people"), "身边的人", "#people", ...content);
 }

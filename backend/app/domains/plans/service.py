@@ -22,10 +22,11 @@ from app.domains.plans.models import NAME, TEXT, UNIT, Mark, Plan, Step
 from app.domains.plans.progress import MONEY, Standing, number, stand
 from app.kernel.changes import Change, record
 from app.kernel.gauges import Gauge, Gauges
+from app.kernel.things import Thing
 
 # By the domain they come from.
 type Sources = Mapping[str, Gauges]
-FIELDS = ("name", "topic", "until", "target", "unit", "down", "weekly", "follows", "start")
+FIELDS = ("name", "until", "target", "unit", "down", "weekly", "follows", "start")
 ENDED = {"done": "做到了", "dropped": "不做了"}
 
 
@@ -121,6 +122,11 @@ def look(
     ]
 
 
+def things(session: Session, user_id: UUID) -> list[Thing]:
+    rows = select(Plan).where(Plan.user_id == user_id, Plan.ended_at.is_(None))
+    return [Thing(ref(plan), ref(plan), plan.name) for plan in session.scalars(rows)]
+
+
 def ended(session: Session, user_id: UUID) -> list[Plan]:
     found = select(Plan).where(Plan.user_id == user_id, Plan.ended_as.in_(ENDED))
     return list(session.scalars(found.order_by(Plan.ended_at.desc())))
@@ -203,7 +209,7 @@ def save(
     if new:
         text = f"定了计划：{plan.name}{_described(plan, wanted, today)}"
     elif edit.fields or edit.steps:
-        text = f"计划“{plan.name}”：{'，'.join(edit.words) or '换了地方'}"
+        text = f"计划“{plan.name}”：{'，'.join(edit.words) or '换了单位'}"
     else:
         return plan, None
     session.flush()

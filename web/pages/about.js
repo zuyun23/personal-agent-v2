@@ -1,31 +1,35 @@
 /** Who the user is, as far as the assistant knows, and the sides of their life. */
 
-import { button, make } from "../dom.js";
+import { button, make, single } from "../dom.js";
 import { icon } from "../icons.js";
 import { call } from "../server.js";
 import { moneyArea } from "./money.js";
 import { allNotes, noteLine, readKnown, source } from "./noted.js";
 import { nothing, Page } from "./page.js";
 import { peopleArea } from "./people.js";
+import { isOwn, readSides, sideOf, toneOf } from "./placed.js";
 import { EXAMPLES, howTo, plansPart, readPlans } from "./planned.js";
-import { topicArea } from "./topic.js";
+import { readReminders } from "./reminded.js";
+import { makeTopic, topicArea } from "./topic.js";
 
 // More of them are on their own page.
 const FEW = 4;
 
-/** `ask` puts words into the message box. */
-export function about(ask) {
+/** `ask` puts words into the message box, `made` hears of a side of their life the user made. */
+export function about(ask, made) {
   const page = new Page("about", {
     title: "关于我",
     read: async () => {
-      const [known, money, plans] = await Promise.all([readKnown(), call("GET", "/money/overview"), readPlans()]);
-      return { known, money, plans };
+      const wanted = [readSides(), readKnown(), call("GET", "/money/overview"), readPlans(), readReminders()];
+      const [sides, known, money, plans, reminders] = await Promise.all(wanted);
+      return { sides, known, money, plans: { ...plans, sides }, reminders };
     },
-    draw: ({ known, money, plans }) => {
-      const all = allNotes(known);
-      const topics = known.topics.filter(({ key }) => key !== "money");
-      const areas = [moneyArea(money), peopleArea(known), ...topics.map((topic) => topicArea(known, topic, plans.plans))];
-      return [...who(known, all), planned(plans), make("ul", "areas", ...areas.filter(Boolean))];
+    draw: (value) => {
+      const { sides, known, money, plans } = value;
+      const topics = (some) => sides.topics.filter(some).map((side) => topicArea(value, side));
+      // What the user made is what they are busy with.
+      const areas = [...topics(isOwn), moneyArea(money), peopleArea(known), ...topics((side) => !isOwn(side) && side.key !== "money")];
+      return [...who(sides, known, allNotes(known)), planned(plans), make("ul", "areas", ...areas.filter(Boolean)), another()];
     },
   });
 
@@ -38,7 +42,13 @@ export function about(ask) {
     return plansPart(page, all, plans.slice(0, FEW), !plans.length && howTo(ask, EXAMPLES.money, EXAMPLES.health), more);
   }
 
-  function who(known, all) {
+  function another() {
+    const act = button("", "another", single(() => makeTopic(page, made)));
+    act.append(make("strong", "", "新建一块"), " ", make("span", "note", "比如装修、考驾照，有关的会自己放进来"));
+    return act;
+  }
+
+  function who(sides, known, all) {
     if (!all.length && !known.people.length) {
       const examples = ["我妈妈的生日是3月8日", "最近想早点睡", "午饭 25"];
       return [nothing("我还不太了解你", "聊天时说到的要紧事，我会记下来放到这里。可以从一句话开始：", examples, ask)];
@@ -47,13 +57,13 @@ export function about(ask) {
     link.href = "#memory";
     const more = all.length ? [make("p", "", link)] : [];
     if (!known.portrait.length) {
-      const last = all.slice(0, 3).map(({ note, person }) => noteLine(page, known, note, person, true));
+      const last = all.slice(0, 3).map(({ note, person }) => noteLine(page, sides, note, person, true));
       return last.length ? [make("section", "", make("h2", "", "刚记下的"), make("ul", "lines", ...last)), ...more] : [];
     }
     const notes = new Map(all.map((one) => [one.note.id, one]));
     const sentences = known.portrait.map((sentence) => {
       const from = sentence.notes.map((id) => notes.get(id));
-      return button(sentence.text, `sentence ${sideOf(from)}`, () => opened(sentence, from));
+      return button(sentence.text, `sentence ${toneOfAll(sides, from)}`, () => opened(sentence, from));
     });
     // Words with a space between them, so that a line begins where the others do.
     const words = sentences.flatMap((one) => [one, " "]);
@@ -71,8 +81,8 @@ export function about(ask) {
   return page;
 }
 
-/** The side of life all its notes are about, if it is one. */
-function sideOf(from) {
-  const sides = new Set(from.map(({ note, person }) => (person ? "people" : note.topic)));
-  return sides.size === 1 ? ([...sides][0] ?? "") : "";
+/** The colour of the side of life all its notes are about, if it is one. */
+function toneOfAll(sides, from) {
+  const tones = new Set(from.map(({ note, person }) => toneOf(sideOf(sides, note.id)) || (person ? "people" : "")));
+  return tones.size === 1 ? [...tones][0] : "";
 }

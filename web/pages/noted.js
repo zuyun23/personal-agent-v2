@@ -1,9 +1,12 @@
 /** What the assistant noted, wherever it is shown: its line, and what can be done with it. */
 
 import { sayDay, today } from "../days.js";
-import { button, choice, make } from "../dom.js";
+import { button, make } from "../dom.js";
 import { call } from "../server.js";
 import { line } from "./page.js";
+import { placeRow, sideOf } from "./placed.js";
+
+const MANY = 12;
 
 export const readKnown = () => call("GET", "/memory");
 
@@ -13,7 +16,8 @@ export const allNotes = ({ people, notes }) =>
     (a, b) => Number(b.note.id.slice(1)) - Number(a.note.id.slice(1)),
   );
 
-export const under = ({ notes }, topic) => notes.filter((note) => note.topic === topic);
+/** Those in one side of the user's life, about others too. */
+export const notesIn = (known, sides, key) => allNotes(known).filter(({ note }) => sides.places[note.id] === key);
 
 /** Whether there is no question about it. */
 export const holds = ({ until, doubted }) => !doubted && !(until && until < today());
@@ -24,29 +28,36 @@ const stateOf = ({ until, doubted }) =>
 export const source = ({ said, quote }) => `${sayDay(said)}说的${quote ? `：“${quote}”` : ""}`;
 
 /** `where` says it is a list of notes from everywhere, so that each says where it belongs. */
-export function noteLine(page, { topics }, note, person, where = false) {
-  const place = person?.name ?? topics.find(({ key }) => key === note.topic)?.name;
-  return line(() => opened(page, topics, note, person), note.text, stateOf(note), where && place && make("span", "end note", place));
+export function noteLine(page, sides, note, person, where = false) {
+  const place = person?.name ?? sideOf(sides, note.id)?.name;
+  return line(() => opened(page, sides, note, person), note.text, stateOf(note), where && place && make("span", "end note", place));
 }
 
-function opened(page, topics, note, person) {
-  const at = `/memory/notes/${note.id}`;
-  page.open(note.text, (act) => {
-    const drop = button("不用记着这条", "quiet bad", act(() => page.change(() => call("DELETE", at))));
-    if (person) return [make("p", "", source(note)), make("div", "buttons", drop)];
-    const places = [...topics.map(({ key, name }) => [key, name]), ["", "不归类"]];
-    const place = choice("放在", "topic", places, note.topic ?? "");
-    const save = make("button", "main", "移过去");
-    const form = make("form", "", place, make("div", "buttons", save, drop));
-    const chosen = () => new FormData(form).get("topic");
-    const check = () => (save.hidden = chosen() === (note.topic ?? ""));
-    form.addEventListener("change", check);
-    form.onsubmit = act(() => {
-      const topic = chosen() || null;
-      const [, name] = places.find(([key]) => key === (topic ?? ""));
-      return page.change(() => call("PATCH", at, { topic }), topic ? `已经放到“${name}”里` : "已经不归在哪个方面了");
-    });
-    check();
-    return [make("p", "", source(note)), form];
+function opened(page, sides, note, person) {
+  page.open(note.text, (act) => [
+    make("p", "", source(note)),
+    placeRow(page, sides, note.id, act, { others: Boolean(person) }),
+    make("div", "buttons", button("不用记着这条", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/notes/${note.id}`))))),
+  ]);
+}
+
+/** The part of a page that has some of them, first only so many. Nothing where there is none.
+ * `some` as from `allNotes`. */
+export function notesPart(page, sides, some, title = "记着的事") {
+  if (!some.length) return null;
+  const list = make("ul", "lines");
+  // Whoever goes through a long list has it open until they leave this page for another.
+  const here = `${page.which} ${title}`;
+  const lines = (few) => few.map(({ note, person }) => noteLine(page, sides, note, person, Boolean(person)));
+  const many = page.wide === here ? some.length : MANY;
+  list.append(...lines(some.slice(0, many)));
+  const rest = some.slice(many);
+  const more = rest.length > 0 && button(`还有 ${rest.length} 条`, "quiet", () => {
+    page.wide = here;
+    const added = lines(rest);
+    list.append(...added);
+    more.remove();
+    added[0].querySelector("button").focus();
   });
+  return make("section", "", make("h2", "", title), list, ...(more ? [more] : []));
 }

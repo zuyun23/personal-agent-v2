@@ -1,4 +1,4 @@
-"""What the page about the user is made of: where notes are shown, and the portrait."""
+"""The portrait on the page about the user."""
 
 import asyncio
 from dataclasses import replace
@@ -9,12 +9,10 @@ import pytest
 from app.accounts import service as accounts
 from app.core import clock
 from app.core.db import lock_user
-from app.core.errors import NotDone
 from app.core.hub import Hub
-from app.domains.memory import notes, people, portrait, sorter
+from app.domains.memory import notes, people, portrait
 from app.domains.memory.domain import domain
 from app.domains.memory.models import Portrait
-from app.kernel import changes
 from app.kernel.domain import Kit
 from app.llm.model import ModelError
 from tests.conftest import FakeModel
@@ -41,55 +39,6 @@ async def until(true, seconds=5):
     return found
 
 
-# --- topics ---
-
-
-def placed(session, user):
-    """What is shown where, and who put it there."""
-    rows = notes.current(session, user, TODAY)
-    return {note.text: (note.topic, note.sorted_by) for note in rows}
-
-
-def test_a_changed_note_stays_where_the_user_put_it(db, user):
-    with db.begin() as session:
-        lock_user(session, user)
-        add(session, user, "每天跑步")
-        [note] = notes.current(session, user, TODAY)
-        notes.move(note, "health")
-        add(session, user, "每天游泳", replaces=note)
-        assert placed(session, user) == {"每天游泳": ("health", "user")}
-        # Put there by the model, it is looked at again, and stays there until then.
-        [note] = notes.current(session, user, TODAY)
-        note.sorted_by = "model"
-        add(session, user, "在泳池上班", replaces=note)
-        assert placed(session, user) == {"在泳池上班": ("health", None)}
-
-
-def test_taking_back_a_change_keeps_what_was_moved_since(db, user):
-    with db.begin() as session:
-        lock_user(session, user)
-        add(session, user, "每月存 2000")
-        [note] = notes.current(session, user, TODAY)
-        change = add(session, user, "每月存 3000", replaces=note)
-        [note] = notes.current(session, user, TODAY)
-        notes.move(note, "money")
-        changes.undo(session, user, change.id, domain().undo)
-        assert placed(session, user) == {"每月存 2000": ("money", "user")}
-
-
-def test_only_notes_about_the_user_are_moved_and_only_to_what_there_is(db, user):
-    with db.begin() as session:
-        lock_user(session, user)
-        people.introduce(session, user, None, "阿青", "老婆")
-        add(session, user, "在学游泳", about="阿青")
-        add(session, user, "不吃香菜")
-        hers, own = notes.current(session, user, TODAY)
-        with pytest.raises(NotDone):
-            notes.move(hers, "health")
-        with pytest.raises(NotDone):
-            notes.move(own, "people")
-
-
 def apart(chores):
     """Only these, and often."""
 
@@ -97,109 +46,6 @@ def apart(chores):
         return [replace(chore, every=0.05) for chore in chores(kit)]
 
     return replace(domain(), chores=often)
-
-
-async def test_notes_are_sorted_once_however_the_model_answers(serve, db):
-    model = FakeModel()
-    answer = {"notes": [{"id": 1, "topic": "health"}, {"id": 2, "topic": "work"}, {"id": 9}]}
-    model.finds["sort notes"] = [answer]
-    with db.begin() as session:
-        user = accounts.add_user(session, "小林").id
-        lock_user(session, user)
-        people.introduce(session, user, None, "阿青", "老婆")
-        add(session, user, "在学游泳", about="阿青")
-        for text in ("不吃香菜", "在银行上班", "喜欢爬山"):
-            add(session, user, text)
-    async with serve(model, [apart(sorter.chores)]) as device:
-
-        def done():
-            with db.begin() as session:
-                found = placed(session, user)
-            return found if found["喜欢爬山"][1] else None
-
-        assert await until(done) == {
-            "在学游泳": (None, None),  # Shown with her.
-            "不吃香菜": ("health", "model"),
-            "在银行上班": (None, "model"),
-            "喜欢爬山": (None, "model"),
-        }
-        await asyncio.sleep(0.2)
-        assert [purpose for purpose, _ in model.judged] == ["sort notes"]
-        page = (await device.http.get("/api/memory")).json()
-        # All in one list, as the app on the phone expects them.
-        assert {note["text"]: note["topic"] for note in page["notes"]} == {
-            "不吃香菜": "health",
-            "在银行上班": None,
-            "喜欢爬山": None,
-        }
-        assert [topic["key"] for topic in page["topics"]] == ["money", "health"]
-        # The user has the last word.
-        url = f"/api/memory/notes/{page['notes'][0]['id']}"
-        assert (await device.http.patch(url, json={"topic": "money"})).status_code == 200
-        assert (await device.http.patch(url, json={"topic": "t12"})).status_code == 409
-        with db.begin() as session:
-            assert ("money", "user") in placed(session, user).values()
-
-
-@pytest.mark.parametrize("its_own", [True, False])
-async def test_what_the_model_refuses_to_sort_is_not_asked_for_ever(serve, db, its_own):
-    model = FakeModel()
-    model.finds["sort notes"] = [ModelError("no", again=False, its_own=its_own)]
-    with db.begin() as session:
-        user = accounts.add_user(session, "小林").id
-        lock_user(session, user)
-        add(session, user, "不吃香菜")
-    async with serve(model, [apart(sorter.chores)]):
-        await until(lambda: model.judged)
-        await asyncio.sleep(0.2)
-        assert len(model.judged) == 1
-        with db.begin() as session:
-            # A model that is away is asked again later, with longer and longer pauses.
-            assert placed(session, user)["不吃香菜"] == (None, "model" if its_own else None)
-
-
-async def test_a_reworded_note_stays_where_it_was_when_the_model_says_nothing(db, user):
-    model = FakeModel()
-    [chore] = sorter.chores(Kit(db, Hub(), model, None, None))
-    refused = ModelError("no", again=False, its_own=True)
-    for answer in ({"notes": []}, refused):
-        model.finds["sort notes"] = [answer]
-        with db.begin() as session:
-            lock_user(session, user)
-            add(session, user, "每天跑步")
-            note = notes.current(session, user, TODAY)[-1]
-            note.topic, note.sorted_by = "health", "model"
-            add(session, user, "每天游泳", replaces=note)
-        await chore.do(user)
-        with db.begin() as session:
-            assert placed(session, user) == {"每天游泳": ("health", "model")}
-            for note in notes.current(session, user, TODAY):
-                note.ended_at = clock.now()
-
-
-async def test_moved_while_the_model_was_thinking(db, user):
-    with db.begin() as session:
-        lock_user(session, user)
-        add(session, user, "不吃香菜")
-        add(session, user, "想早睡")
-
-    class Slow(FakeModel):
-        async def stream(self, *args, **more):
-            with db.begin() as session:
-                first, second = notes.current(session, user, TODAY)
-                notes.move(first, None)
-                notes.end(session, user, None, second)
-            return await super().stream(*args, **more)
-
-    model = Slow()
-    model.finds["sort notes"] = [
-        {"notes": [{"id": 1, "topic": "health"}, {"id": 2, "topic": "health"}]}
-    ]
-    [chore] = sorter.chores(Kit(db, Hub(), model, None, None))
-    await chore.do(user)
-    with db.begin() as session:
-        assert placed(session, user) == {"不吃香菜": (None, "user")}
-        assert not chore.find(session, clock.now())
 
 
 # --- the portrait ---

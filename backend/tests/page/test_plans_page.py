@@ -3,9 +3,6 @@
 import pytest
 
 from app.core import clock
-from app.domains.memory import domain as memory
-from app.domains.money import domain as money
-from app.domains.plans import domain as plans
 from tests.conftest import FakeModel, Says, call
 from tests.page import life
 from tests.page.screen import expect, go, say
@@ -21,7 +18,7 @@ def one_o_clock():
 
 @pytest.fixture
 def domains():
-    return [memory.domain(), money.domain(), plans.domain({"money": money.gauges})]
+    return life.domains()
 
 
 def rows(page, where):
@@ -39,7 +36,6 @@ def told(page):
 async def test_said_in_the_chat_and_there(serve, open_page, domains):
     plan = {
         "name": "存够三万",
-        "topic": "财务",
         "until": "2027-05-31",
         "target": 30000,
         "unit": "元",
@@ -82,7 +78,7 @@ async def test_each_in_its_place(serve, open_page, db, domains):
             week = page.locator("#about .week")
             await expect(week).to_have_attribute("aria-hidden", "true")
             await expect(week.locator(".done")).to_have_count(2)
-            await expect(page.locator(".area.health")).to_contain_text("2 个计划")
+            await expect(page.locator(".area.health")).to_contain_text("减到 65 公斤69.5 → 65 公斤")
             await page.locator("#about").get_by_role("link", name="健康").click()
             await expect(rows(page, "topic")).to_have_count(2)
             await go(page, "关于我", "财务")
@@ -150,7 +146,6 @@ async def test_changed_ended_and_begun_again(serve, open_page, db, domains):
             await expect(sheet(page).get_by_role("button", name="保存")).to_be_disabled()
             await sheet(page).get_by_label("到多少元算做到").fill("10,000")
             await sheet(page).get_by_label("期限").fill("")
-            await sheet(page).get_by_text("不归类").click()
             await sheet(page).get_by_role("button", name="保存").click()
             await expect(told(page)).to_contain_text(
                 "改叫“买镜头”，没有期限了，目标 9,000 → 10,000"

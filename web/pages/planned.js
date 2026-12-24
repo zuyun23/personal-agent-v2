@@ -2,18 +2,20 @@
  * What is said of them, numbers and all, comes from the server. New ones are told in the chat. */
 
 import { dayOf, sayDay, today } from "../days.js";
-import { button, choice, make, single } from "../dom.js";
+import { button, make, single } from "../dom.js";
 import { call, whyNot } from "../server.js";
 import { close } from "../sheet.js";
 import { field } from "./amounts.js";
 import { line, Page } from "./page.js";
+import { isOwn, placeRow, readSides, sideOf, toneOf } from "./placed.js";
 
 export const readPlans = () => call("GET", "/plans");
+export const plansIn = ({ plans }, sides, key) => plans.filter(({ id }) => sides.places[id] === key);
 
 export const EXAMPLES = { money: "明年六月前存三万", health: "每周跑三次" };
 
 /** The part of a page that has some of them: `more` goes below, in place of the list when there
- * is none. The second argument, here and below, is what `readPlans` got. */
+ * is none. `all`, here and below, is what `readPlans` got, with the `sides` in it. */
 export function plansPart(page, all, plans, ...more) {
   const list = plans.length > 0 && listOf(page, all, plans);
   return make("section", "", make("h2", "", "计划"), ...[list, ...more].filter(Boolean));
@@ -29,7 +31,10 @@ function planLine(page, all, plan) {
   const act = button("", "open", () => opened(page, all, plan));
   // Between the words, so that they are not read out as one.
   act.append(make("span", "top", make("span", "", plan.name), " ", make("span", "end", plan.figure)), " ", ...standing(all, plan));
-  return make("li", `plan ${plan.topic ?? ""} ${plan.reached ? "reached" : ""}`, act);
+  const side = sideOf(all.sides, plan.id);
+  // One the user made has no colour that says enough by itself.
+  if (side && isOwn(side) && page.which !== side.key) act.append(" ", make("span", "note", `放在“${side.name}”里`));
+  return make("li", `plan ${toneOf(side)} ${plan.reached ? "reached" : ""}`, act);
 }
 
 /** The bar, or the days of this week, and what there is to say. For the eye: the words are
@@ -48,9 +53,10 @@ function opened(page, all, plan) {
     const end = (how, words, look) => button(words, look, act(() => page.change(() => call("POST", `${at}/end`, { how }))));
     return [
       // Steps show it themselves, and are ticked off without closing this.
-      !plan.steps.length && make("div", `plan ${plan.topic ?? ""}`, make("strong", "", plan.figure), ...standing(all, plan)),
+      !plan.steps.length && make("div", `plan ${toneOf(sideOf(all.sides, plan.id))}`, make("strong", "", plan.figure), ...standing(all, plan)),
       ...howItGoes(page, plan, act),
-      make("div", "buttons", button("改一改", "quiet", single(() => edited(page, all, plan))), end("done", "做到了", "quiet"), end("dropped", "不做了", "quiet bad")),
+      placeRow(page, all.sides, plan.id, act),
+      make("div", "buttons", button("改一改", "quiet", single(() => edited(page, plan))), end("done", "做到了", "quiet"), end("dropped", "不做了", "quiet bad")),
     ].filter(Boolean);
   });
 }
@@ -118,21 +124,18 @@ function marked(page, { id, day, what, text }, act) {
   return make("li", "", words, drop);
 }
 
-/** Its name, its last day, its number, and where it belongs. How it is counted is told in the
- * chat. */
-function edited(page, { topics }, plan) {
+/** Its name, its last day and its number. How it is counted is told in the chat. */
+function edited(page, plan) {
   page.open(`改“${plan.name}”`, (act) => {
     const name = field("名字", { value: plan.name, maxLength: 20, required: true });
     const until = field("期限（那天也算，可以空着）", { type: "date", value: plan.until ?? "" });
     const target = plan.target !== null && field(`到多少${plan.unit}算做到`, { value: plan.target, inputMode: "decimal", maxLength: 15 });
-    const topic = choice("属于", "topic", [...topics.map(({ key, name }) => [key, name]), ["", "不归类"]], plan.topic ?? "");
     const save = make("button", "main", "保存");
     // What is wrong is checked below: WebKit takes offence at a day that was cleared.
-    const form = Object.assign(make("form", "", ...[name, target, until, topic].filter(Boolean), make("div", "buttons", save)), { noValidate: true });
+    const form = Object.assign(make("form", "", ...[name, target, until].filter(Boolean), make("div", "buttons", save)), { noValidate: true });
     const wanted = () => ({
       name: name.input.value.trim(),
       until: until.input.value || null,
-      topic: new FormData(form).get("topic") || null,
       ...(target && { target: number(target.input.value) }),
     });
     const check = () => {
@@ -160,7 +163,10 @@ export function plans(ask) {
   const page = new Page("plans", {
     title: "计划",
     under: true,
-    read: readPlans,
+    read: async () => {
+      const [all, sides] = await Promise.all([readPlans(), readSides()]);
+      return { ...all, sides };
+    },
     draw: (all) => {
       const { plans, ended } = all;
       const how = "说定一件想做到的事，我来记进展：存钱、减重、每周做几次、分几步做完的都行。";

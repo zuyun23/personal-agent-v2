@@ -19,6 +19,7 @@ from app.domains.reminders.schedule import FARTHEST, Schedule
 from app.kernel import notices
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
+from app.kernel.things import Thing
 
 MOST, MOST_TASKS = 200, 10
 # Told but not said to be done: it stays in view this long.
@@ -52,6 +53,10 @@ def current(session: Session, user_id: UUID) -> list[Reminder]:
     )
     since = now() - IN_VIEW
     return [r for r in rows if r.next_at or r.first is None or (r.told_at and r.told_at > since)]
+
+
+def things(session: Session, user_id: UUID) -> list[Thing]:
+    return [Thing(ref(r), ref(r), r.text) for r in current(session, user_id)]
 
 
 def what(reminder: Reminder) -> str:

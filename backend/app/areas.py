@@ -12,6 +12,7 @@ from app.domains.money import domain as money
 from app.domains.outreach import domain as outreach
 from app.domains.plans import domain as plans
 from app.domains.reminders import domain as reminders
+from app.domains.topics import domain as topics
 from app.kernel.domain import Domain
 
 
@@ -22,6 +23,7 @@ def everything(settings: Settings) -> list[Domain]:
             reminders.domain(),
             money.domain(),
             plans.domain({"money": money.gauges}),
+            topics.domain([plans.things, reminders.things, memory.things]),
             outreach.domain(),
             chat.domain(),
             web.domain(settings),

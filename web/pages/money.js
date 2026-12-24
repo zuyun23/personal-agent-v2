@@ -8,17 +8,20 @@ import { call } from "../server.js";
 import { bars, big, cents, field, inWords, MONEY, nameOfMonth, yuan } from "./amounts.js";
 import { takeIn } from "./bills.js";
 import { columns, course } from "./charts.js";
-import { noteLine, readKnown, under } from "./noted.js";
-import { area, line, nothing, Page, part } from "./page.js";
+import { notesIn, notesPart, readKnown } from "./noted.js";
+import { area, line, nothing, Page } from "./page.js";
+import { readSides } from "./placed.js";
 import { EXAMPLES, howTo, plansPart, readPlans } from "./planned.js";
+import { readReminders, remindersPart } from "./reminded.js";
 
 // After so many days what somebody has may well be something else.
 const OLD = 30 * 86_400_000;
 // A line of a few days says nothing, unless there is another one to hold it against.
 const SOME_DAYS = 7;
 
-/** `ask` puts words into the message box, `open` shows a month of the book, or one category. */
-export function money(ask, open) {
+/** `ask` puts words into the message box, `open` shows a month of the book, or one category,
+ * `handled` hears of a reminder that was dealt with here. */
+export function money(ask, open, handled) {
   let chosen = null; // One of the months side by side.
   let day = null; // And one day of the month that is looked at, with that month.
 
@@ -27,18 +30,18 @@ export function money(ask, open) {
     under: true,
     tabs: MONEY,
     read: async () => {
-      const [all, known, planned] = await Promise.all([call("GET", "/money/overview"), readKnown(), readPlans()]);
-      return { all, known, planned };
+      const wanted = [call("GET", "/money/overview"), readSides(), readKnown(), readPlans(), readReminders()];
+      const [all, sides, known, plans, reminders] = await Promise.all(wanted);
+      return { all, sides, known, planned: { ...plans, sides }, reminders: reminders.filter(({ id }) => sides.places[id] === "money") };
     },
-    draw: ({ all, known, planned }) => {
-      const notes = under(known, "money").map((note) => noteLine(page, known, note));
-      const noted = notes.length > 0 && part("记着的事", notes);
+    draw: ({ all, sides, known, planned, reminders }) => {
+      const noted = [remindersPart(page, sides, reminders, handled), notesPart(page, sides, notesIn(known, sides, "money"))];
       if (!all.month && !all.places.length) {
         const how = "说一句就行。以前的可以用微信和支付宝的账单补上，以后的付款可以自动记，在手机 app 的设置里打开。";
         const examples = ["午饭 25", "工资到账 9000", "招商卡里有 32000"];
-        return [nothing("还没有记过账", how, examples, ask), make("div", "buttons", button("导入账单", "main", bring)), saving(planned), noted];
+        return [nothing("还没有记过账", how, examples, ask), make("div", "buttons", button("导入账单", "main", bring)), saving(planned), ...noted];
       }
-      return [figures(all), saving(planned), all.month && thisMonth(all.month), sideBySide(all), noted];
+      return [figures(all), saving(planned), all.month && thisMonth(all.month), sideBySide(all), ...noted];
     },
   });
 
@@ -119,7 +122,7 @@ export function money(ask, open) {
    * above: what all of them take together is to be seen beside it. */
   function saving(planned) {
     const { plans, together } = planned;
-    const own = plans.filter(({ topic, unit }) => topic === "money" || unit === "元");
+    const own = plans.filter(({ id, unit }) => planned.sides.places[id] === "money" || unit === "元");
     if (!own.length) return plansPart(page, planned, [], howTo(ask, EXAMPLES.money));
     return plansPart(page, planned, own, together && note(together));
   }
@@ -232,5 +235,5 @@ export function moneyArea({ places, month }) {
   const content = month
     ? [big(month.spent), note(`${nameOf(month.month)}花掉的`), ...comparing(month).slice(0, 1).map(note), ...bars(month.categories, { few: 3 })]
     : [make("p", "", "还没有记过账"), note("在对话里说“午饭 25”就行，也可以导入账单")];
-  return area("money", "财务", "#money", ...content, has && note(has));
+  return area("money", icon("money"), "财务", "#money", ...content, has && note(has));
 }

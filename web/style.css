@@ -14,6 +14,10 @@
   --blue: #2468ab;
   --rose: #bf4163;
   --amber: #8f5209;
+  /* For what the user made, in turn. */
+  --violet: #6f4fb3;
+  --olive: #66690f;
+  --plum: #97408f;
   /* Only in charts, where the two stand side by side: checked for eyes that see few colours. */
   --spent: #2468ab;
   --earned: #0f8a63;
@@ -37,6 +41,9 @@
     --blue: #7db4ea;
     --rose: #ef8ea6;
     --amber: #e0a45a;
+    --violet: #b7a0f2;
+    --olive: #bfc25a;
+    --plum: #dd95d6;
     --spent: #4f93d6;
     --earned: #3aa57c;
   }
@@ -56,8 +63,11 @@ a { color: var(--accent); text-underline-offset: 3px; overflow-wrap: anywhere; }
 svg { flex: none; width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 
 .money, #money, #book { --tone: var(--blue); }
-.health, #topic[data-which="health"] { --tone: var(--rose); }
+.health { --tone: var(--rose); }
 .people, #people { --tone: var(--amber); }
+.own-0 { --tone: var(--violet); }
+.own-1 { --tone: var(--olive); }
+.own-2 { --tone: var(--plum); }
 
 .main { background: var(--accent); color: var(--on-accent); padding: 0.55rem 1.1rem; }
 .quiet { background: none; color: var(--soft); padding: 0.35rem 0.5rem; font-size: 0.875rem; }
@@ -152,7 +162,9 @@ header .quiet { flex: none; margin-right: -0.5rem; }
 .example, .pick { padding: 0.35rem 0.95rem; border: 1px solid var(--line); border-radius: 2rem; background: var(--face); font-size: 0.95rem; text-align: left; }
 .example:hover, .pick:hover { border-color: var(--soft); }
 .face { flex: none; display: inline-grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: color-mix(in srgb, var(--tone, var(--accent)) 16%, transparent); color: var(--tone, var(--accent)); font-size: 0.9rem; font-weight: 600; }
-.face::before { content: attr(data-first); }
+.face::before, .sign::before { content: attr(data-first); }
+/* People are round. */
+.sign { flex: none; display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem; border-radius: 0.45rem; background: color-mix(in srgb, var(--tone, var(--soft)) 16%, transparent); color: var(--tone, var(--soft)); font-size: 0.8rem; font-weight: 600; line-height: 1; }
 
 #chat { display: grid; grid-template-rows: minmax(0, 1fr) auto; position: relative; }
 #scroll { overflow-y: auto; overscroll-behavior: contain; }
@@ -295,6 +307,7 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 .facts { list-style: none; margin: 0; padding: 0; }
 .facts li { padding: 0.45rem 0; border-top: 1px solid var(--line); }
 .facts span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.facts .note { font-size: 0.85rem; }
 .facts li:first-child { padding-top: 0; border: 0; }
 .facts li:last-child { padding-bottom: 0; }
 .facts strong { margin-right: 0.35rem; }
@@ -304,6 +317,11 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 .sources li { padding: 0.5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .sources li:first-child { border: 0; }
 .sources .note { display: block; }
+.another { display: block; width: 100%; margin-top: 1rem; padding: 0.9rem 1.25rem; border: 1px dashed color-mix(in srgb, var(--soft) 45%, transparent); border-radius: 16px; background: none; text-align: left; }
+.another:hover { border-color: var(--soft); }
+.another strong { font-weight: 600; }
+.another .note { display: block; margin-top: 0.15rem; }
+.another strong::before { content: "+"; margin-right: 0.5rem; color: var(--accent); }
 
 .body h2.person { display: flex; align-items: center; gap: 0.6rem; color: var(--ink); font-size: 1.05rem; }
 .person .note { font-weight: 400; }
@@ -316,6 +334,8 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 .months .acts { margin-left: auto; display: flex; }
 .months .acts .quiet { color: var(--accent); }
 .body > .buttons { margin-top: 0.5rem; }
+.body > .looking { margin: 1.25rem 0 0; }
+.body > .end-of-it { margin: 1.5rem 0 0 -0.5rem; }
 .month { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); align-items: center; gap: 1rem 2rem; padding: 1.25rem; border-radius: 16px; background: var(--face); }
 .totals p { margin: 0; }
 .bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; font-size: 0.9rem; }
@@ -431,6 +451,14 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 .ticks :checked + span { color: var(--soft); text-decoration: line-through; }
 #sheet .ticks .problem { display: inline-block; margin: 0; }
 #sheet .one { grid-template-columns: minmax(0, 1fr) auto; align-items: end; margin-top: 1rem; }
+#sheet .place { margin: 0.75rem 0 0; }
+#sheet .place > .quiet { display: inline-flex; align-items: center; gap: 0.1rem; margin-left: -0.5rem; }
+#sheet .place > .quiet svg { width: 1rem; height: 1rem; }
+#sheet .place .lines { margin-top: 0.35rem; }
+#sheet .place .open { padding-block: 0.55rem; }
+#sheet .place svg { color: var(--tone); }
+#sheet .apart { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+#sheet .apart + .buttons { margin-top: 0.25rem; }
 #sheet .lines > li > .both { padding: 0.6rem 0 0.6rem 1.1rem; }
 #sheet .lines + .buttons, #sheet .buttons + h2, #sheet form + h2 { margin-top: 1.1rem; }
 .how { margin-top: 0.75rem; font-size: 0.9rem; }

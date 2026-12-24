@@ -46,8 +46,6 @@ class Plan(Base):
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(NAME))
-    # A key of kernel/topics.py. One that is not known there counts as none.
-    topic: Mapped[str | None] = mapped_column(String(20))
     # The last day on which it is still in time.
     until: Mapped[date | None]
     target: Mapped[Decimal | None] = mapped_column(Number)

@@ -166,6 +166,34 @@ class FakeModel:
         return Answer(json.dumps(found, ensure_ascii=False), "", [], "stop", {})
 
 
+class Reads(FakeModel):
+    """Puts each thing where the name of the side is in its words, the first that fits. `during`
+    is done while it thinks, once."""
+
+    def __init__(self, *script):
+        super().__init__(*script)
+        self.during = None
+        self.shy_of = None
+
+    def judge(self, purpose, material):
+        self.judged.append((purpose, material))
+        if self.during:
+            during, self.during = self.during, None
+            during()
+        if self.shy_of and any(self.shy_of in thing["text"] for thing in material["things"]):
+            raise ModelError("no", again=False, its_own=True)
+        found = [
+            {
+                "id": thing["id"],
+                "topic": next(
+                    (one["key"] for one in material["topics"] if one["name"] in thing["text"]), None
+                ),
+            }
+            for thing in material["things"]
+        ]
+        return Answer(json.dumps({"things": found}), "", [], "stop", {})
+
+
 class Device:
     """A signed-in device talking to a running server."""
 

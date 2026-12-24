@@ -220,14 +220,14 @@ def brief(s, asking):
 
 
 async def test_told_marked_and_done(s, user, asking, save, mark):
-    trip = ref(save(name="存三万去日本", topic="财务", until="2027-05-31", target=30000, unit="元"))
+    trip = ref(save(name="存三万去日本", until="2027-05-31", target=30000, unit="元"))
     assert last(s).text == "定了计划：存三万去日本（目标 30,000 元，到2027年5月31日）"
     mark(trip, now=8000, unit="元")
     assert last(s).text == "存三万去日本：8,000 元" and not last(s).news
     mark(trip, add=2000, unit="元")
     assert last(s).text == "存三万去日本：加 2,000，现在 10,000 元"
     assert brief(s, asking) == (
-        f"［计划］\n- {trip} 存三万去日本（财务，到2027年5月31日）："
+        f"［计划］\n- {trip} 存三万去日本（到2027年5月31日）："
         "10,000 / 30,000 元；每月约 3,900 元，到2027年5月31日"
     )
     save(id=trip, target=35000)
@@ -245,24 +245,23 @@ async def test_told_marked_and_done(s, user, asking, save, mark):
 
 async def test_what_does_not_fit_is_refused(s, save, mark):
     for wanted, why in (
-        ({"topic": "健康", "target": 65, "unit": "公斤"}, "起个名字"),
-        ({"name": "减肥", "target": 65, "unit": "公斤"}, "topic"),
-        ({"name": "减肥", "topic": "健康", "target": 65}, "unit"),
-        ({"name": "跑步", "topic": "健康", "now": 3}, "target"),
-        ({"name": "跑步", "topic": "健康", "weekly": 3, "target": 5, "unit": "次"}, "另起"),
-        ({"name": "跑步", "topic": "健康", "weekly": 3, "steps": ["买鞋"]}, "没有步骤"),
-        ({"name": "旧事", "topic": "无", "until": "2026-12-23"}, "过了"),
-        ({"name": "存钱", "topic": "财务", "target": 5, "follows": "p99"}, "p99"),
+        ({"target": 65, "unit": "公斤"}, "起个名字"),
+        ({"name": "减肥", "target": 65}, "unit"),
+        ({"name": "跑步", "now": 3}, "target"),
+        ({"name": "跑步", "weekly": 3, "target": 5, "unit": "次"}, "另起"),
+        ({"name": "跑步", "weekly": 3, "steps": ["买鞋"]}, "没有步骤"),
+        ({"name": "旧事", "until": "2026-12-23"}, "过了"),
+        ({"name": "存钱", "target": 5, "follows": "p99"}, "p99"),
     ):
         with pytest.raises(NotDone, match=why):
             save(**wanted)
     with pytest.raises(ValidationError):
-        SavePlan(name="跑步", topic="健康", weekly=8)
-    run = ref(save(name="每周跑三次", topic="健康", weekly=3))
-    lose = ref(save(name="减到65", topic="健康", target=65, unit="公斤", now=72))
-    licence = ref(save(name="考驾照", topic="无", steps=["科目一", "科目二"]))
+        SavePlan(name="跑步", weekly=8)
+    run = ref(save(name="每周跑三次", weekly=3))
+    lose = ref(save(name="减到65", target=65, unit="公斤", now=72))
+    licence = ref(save(name="考驾照", steps=["科目一", "科目二"]))
     with pytest.raises(NotDone, match=f"是 {run}"):
-        save(name="每周跑三次", topic="健康", weekly=4)
+        save(name="每周跑三次", weekly=4)
     for id, wanted, why in (
         (run, {"now": 5, "unit": "公里"}, "只记哪天"),
         (lose, {"did": True}, "不是每周几次"),
@@ -280,7 +279,7 @@ async def test_what_does_not_fit_is_refused(s, save, mark):
     with pytest.raises(NotDone, match="已经记过了"):
         mark(run, did=True)
     # What is empty is not said.
-    assert "减到65（健康）" in save(id=lose, name="", unit="", follows=" ", steps=[""])
+    assert "减到65：" in save(id=lose, name="", unit="", follows=" ", steps=[""])
     with pytest.raises(NotDone, match="起个名字"):
         tools.service.save(
             s,
@@ -304,31 +303,31 @@ async def test_what_does_not_fit_is_refused(s, save, mark):
 
 
 async def test_begun_before_it_was_told(s, user, asking, save, mark):
-    line = save(name="考驾照", topic="无", done=["科目一"], steps=["科目二", "科目三"])
+    line = save(name="考驾照", done=["科目一"], steps=["科目二", "科目三"])
     assert "1 / 3 步；下一步：科目二" in line
     assert last(s).text == "定了计划：考驾照（3 步，做完了 1 步）"
     with pytest.raises(NotDone, match="mark_plan"):
         save(id=ref(line), done=["科目二"])
     with pytest.raises(NotDone, match="没有步骤"):
-        save(name="跑步", topic="健康", weekly=3, done=["买鞋"])
+        save(name="跑步", weekly=3, done=["买鞋"])
 
 
 async def test_forgiven(s, asking, save):
     """What some calls get slightly wrong, and what is meant all the same."""
     fund, _ = balances.tell(s, asking.user_id, None, TODAY, name="旅行基金", cents=800000)
-    trip = {"name": "去冰岛", "topic": "财务", "target": 45000, "follows": balances.ref(fund)}
+    trip = {"name": "去冰岛", "target": 45000, "follows": balances.ref(fund)}
     with pytest.raises(NotDone, match="记着的是 8,000"):
         save(**trip, now=9000)
     assert "8,000 / 45,000 元" in save(**trip, now=8000)
     assert not s.scalars(select(Mark)).all()
-    licence = ref(save(name="考驾照", topic="无", steps=["科目一", "科目二"]))
+    licence = ref(save(name="考驾照", steps=["科目一", "科目二"]))
     ids = [f"s{step.id}" for step in s.scalars(select(Step).order_by(Step.place))]
     line = save(id=licence, steps=[f"{ids[0]} 科目一", "学时", f"{ids[1]} 科目二"])
     assert [f"{ids[0]} 科目一", f"{ids[1]} 科目二"] == line.split("还没做：")[1].split("、")[::2]
 
 
 async def test_steps_are_rewritten_around_what_is_done(s, user, asking, save, mark):
-    licence = ref(save(name="考驾照", topic="无", steps=["科目一", "科目二", "科目三"]))
+    licence = ref(save(name="考驾照", steps=["科目一", "科目二", "科目三"]))
     first = brief(s, asking).split("还没做：")[1].split()[0]
     mark(licence, steps_done=[first])
     assert last(s).text == "考驾照：科目一做完了"
@@ -354,7 +353,6 @@ async def test_the_money_put_aside_for_it(s, user, asking, save, mark):
     trip = ref(
         save(
             name="去日本",
-            topic="财务",
             target=30000,
             follows=balances.ref(fund),
             until="2027-05-31",
@@ -363,7 +361,7 @@ async def test_the_money_put_aside_for_it(s, user, asking, save, mark):
     assert "跟着 " in brief(s, asking) and "8,000 / 30,000 元" in brief(s, asking)
     # One amount cannot be saved for two things.
     with pytest.raises(NotDone, match="已经算在“去日本”里了"):
-        save(name="买相机", topic="财务", target=8000, follows=balances.ref(fund))
+        save(name="买相机", target=8000, follows=balances.ref(fund))
     with pytest.raises(NotDone, match="用 save_balances"):
         mark(trip, add=2000, unit="元")
     with pytest.raises(NotDone, match="又说过一次"):
@@ -374,7 +372,7 @@ async def test_the_money_put_aside_for_it(s, user, asking, save, mark):
     assert "10,000 / 30,000 元" in brief(s, asking)
     undo(s, user, change)
     assert "8,000 / 30,000 元" in brief(s, asking)
-    save(name="还清花呗", topic="财务", target=0, follows=balances.ref(debt))
+    save(name="还清花呗", target=0, follows=balances.ref(debt))
     balances.tell(s, user, None, TODAY, place=debt, cents=0)
     assert "还欠 0 元；还清了" in brief(s, asking)
     # Nobody tells of the fund any more: then nobody knows, which is not the same as nothing.
@@ -384,33 +382,33 @@ async def test_the_money_put_aside_for_it(s, user, asking, save, mark):
     # Ended, it leaves the place free; and cannot go on while another has it.
     mark(trip, end="dropped")
     ended = last(s)
-    save(name="买相机", topic="财务", target=8000, follows=balances.ref(fund))
+    save(name="买相机", target=8000, follows=balances.ref(fund))
     with pytest.raises(NotDone, match="已经算在“买相机”里了"):
         undo(s, user, ended)
 
 
 async def test_which_way_it_goes(s, user, asking, save, mark):
     """More than was to be saved is enough, more than one wants to weigh is not."""
-    trip = ref(save(name="去日本", topic="财务", target=30000, unit="元"))
+    trip = ref(save(name="去日本", target=30000, unit="元"))
     assert "31,200 / 30,000 元；到了，多 1,200 元" in mark(trip, now=31200, unit="元")["plan"]
-    lose = ref(save(name="减到65", topic="健康", target=65, unit="公斤"))
+    lose = ref(save(name="减到65", target=65, unit="公斤"))
     assert "72 → 65 公斤；还差 7 公斤" in mark(lose, now=72, unit="公斤")["plan"]
-    card = save(name="欠款降到一万", topic="财务", target=10000, unit="元", now=30000)
+    card = save(name="欠款降到一万", target=10000, unit="元", now=30000)
     assert "30,000 → 10,000 元；还差 20,000 元" in card
-    debt = ref(save(name="欠款降到两万", topic="财务", target=20000, unit="元", less=True))
+    debt = ref(save(name="欠款降到两万", target=20000, unit="元", less=True))
     assert "30,000 → 20,000 元；还差 10,000 元" in mark(debt, now=30000, unit="元")["plan"]
     # Less is enough after all. And a slip of the finger does not turn it round.
     save(id=trip, target=40000)
     save(id=trip, target=0)
     assert "31,200 / 5,000 元；到了" in save(id=trip, target=5000)
     house, _ = balances.tell(s, user, None, TODAY, name="房贷", owed=True, cents=90000000)
-    line = save(name="房贷还到80万", topic="财务", target=800000, follows=balances.ref(house))
+    line = save(name="房贷还到80万", target=800000, follows=balances.ref(house))
     assert "900,000 → 800,000 元；还差 100,000 元" in line
 
 
 async def test_what_was_noted_stays_what_it_was(s, user, save, mark):
     """Taking back how it is counted, 20 kilometres would be one time this week."""
-    run = ref(save(name="跑步", topic="健康", weekly=3))
+    run = ref(save(name="跑步", weekly=3))
     save(id=run, clear=["number"], target=100, unit="公里")
     counted = last(s)
     mark(run, now=20, unit="公里")
@@ -429,7 +427,7 @@ async def test_what_was_noted_stays_what_it_was(s, user, save, mark):
 
 
 async def test_begun_again_and_taken_back(s, user, save, mark):
-    licence = ref(save(name="考驾照", topic="无"))
+    licence = ref(save(name="考驾照"))
     mark(licence, end="dropped")
     plan = s.scalars(select(Plan)).one()
     ended = plan.ended_at
@@ -450,7 +448,7 @@ async def test_undone_in_any_order(s, user, asking, save, mark, seed):
             with s.begin_nested():
                 match pick.randrange(7):
                     case 0:
-                        save(name=f"计划{pick.randrange(99)}", topic="无", weekly=3)
+                        save(name=f"计划{pick.randrange(99)}", weekly=3)
                     case 1:
                         way = pick.choice(
                             [{"target": 9, "unit": pick.choice("本次")}, {"weekly": 2}]
@@ -481,7 +479,7 @@ async def test_undone_in_any_order(s, user, asking, save, mark, seed):
 
 
 async def test_who_travels_west_is_a_day_behind(s, user, save, mark):
-    lose = ref(save(name="减到65", topic="健康", target=65, unit="公斤", now=72))
+    lose = ref(save(name="减到65", target=65, unit="公斤", now=72))
     s.scalars(select(Mark)).one().day = TODAY + DAY
     s.flush()
     assert "70 → 65" in mark(lose, now=70, unit="公斤")["plan"]
@@ -506,7 +504,7 @@ async def test_all_of_it_undone_from_the_end(s, user, asking, save, mark, seed):
                             {"target": 100, "follows": balances.ref(fund)},
                         ]
                         name = f"计划{pick.randrange(9)}"
-                        ids.append(ref(save(name=name, topic="无", **pick.choice(kinds))))
+                        ids.append(ref(save(name=name, **pick.choice(kinds))))
                     case 2:
                         save(id=id, steps=pick.sample(["一", "二", "三", "四"], 3))
                     case 3:
@@ -538,9 +536,9 @@ async def test_all_of_it_undone_from_the_end(s, user, asking, save, mark, seed):
 
 
 async def test_with_a_hand_on_it(serve):
-    plan = {"name": "减到65", "topic": "健康", "target": "65", "unit": "公斤", "now": "72"}
-    run = {"name": "每周跑三次", "topic": "健康", "weekly": 3}
-    licence = {"name": "考驾照", "topic": "无", "steps": ["科目一", "科目二"]}
+    plan = {"name": "减到65", "target": "65", "unit": "公斤", "now": "72"}
+    run = {"name": "每周跑三次", "weekly": 3}
+    licence = {"name": "考驾照", "steps": ["科目一", "科目二"]}
     model = FakeModel(
         Says("", *(call("save_plan", one) for one in (plan, run, licence))), Says("定好了。")
     )
@@ -555,9 +553,9 @@ async def test_with_a_hand_on_it(serve):
 
         all_, _ = await there()
         weight, runs, car = all_["减到65"], all_["每周跑三次"], all_["考驾照"]
-        assert (weight["topic"], weight["figure"], weight["share"]) == ("health", "72 → 65 公斤", 0)
+        assert (weight["figure"], weight["share"]) == ("72 → 65 公斤", 0)
         assert [mark["what"] for mark in weight["marks"]] == ["72 公斤"]
-        assert car["topic"] is None and runs["week"] == [False] * 7
+        assert runs["week"] == [False] * 7
 
         async def ok(verb, path, body=None):
             answer = await http.request(verb, f"/api/plans/{path}", json=body)
@@ -573,12 +571,9 @@ async def test_with_a_hand_on_it(serve):
         step = car["steps"][0]["id"]
         done = await ok("PATCH", f"steps/{step}", {"done": True})
         assert await ok("PATCH", f"steps/{step}", {"done": True}) is None
-        await ok("PATCH", weight["id"], {"until": "2027-06-30", "topic": None, "name": "减到 65"})
-        assert (
-            await http.patch(f"/api/plans/{weight['id']}", json={"topic": "x"})
-        ).status_code == 409
+        await ok("PATCH", weight["id"], {"until": "2027-06-30", "name": "减到 65"})
         all_, _ = await there()
-        assert all_["减到 65"]["until"] == "2027-06-30" and all_["减到 65"]["topic"] is None
+        assert all_["减到 65"]["until"] == "2027-06-30"
         assert all_["每周跑三次"]["figure"] == "这周 1 / 3 次"
         assert all_["考驾照"]["figure"] == "1 / 2 步"
         assert (await http.post(f"/api/changes/{done['id']}/undo")).is_success
@@ -596,7 +591,7 @@ async def test_nobody_elses(serve, db):
         with db.begin() as session:
             other = accounts.add_user(session, "别人").id
             asking = Asking(other, "Asia/Shanghai", clock.now())
-            wanted = SavePlan(name="秘密", topic="无", steps=["一"], until=TODAY)
+            wanted = SavePlan(name="秘密", steps=["一"], until=TODAY)
             tools.save_plan(SOURCES, session, asking, wanted)
             step = session.scalars(select(Step)).one().id
             id = session.scalars(select(Plan)).one().id

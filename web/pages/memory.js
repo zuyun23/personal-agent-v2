@@ -3,6 +3,7 @@
 import { button, make } from "../dom.js";
 import { allNotes, noteLine, readKnown } from "./noted.js";
 import { nothing, Page } from "./page.js";
+import { readSides } from "./placed.js";
 
 const ALL = "all";
 const REST = "";
@@ -13,17 +14,23 @@ export function memory(ask) {
   const page = new Page("memory", {
     title: "全部记忆",
     under: true,
-    read: readKnown,
-    draw: (known) => {
+    read: async () => {
+      const [known, sides] = await Promise.all([readKnown(), readSides()]);
+      return { known, sides };
+    },
+    draw: ({ known, sides }) => {
       const all = allNotes(known);
       if (!all.length) {
         return [nothing("还没有记下什么", "聊天时说到的要紧事，比如习惯、正在忙的事，会自己记到这里。", ["我不吃香菜", "最近在学游泳"], ask)];
       }
-      const keyOf = ({ note, person }) => (person ? "people" : (note.topic ?? REST));
-      const places = [...known.topics.map(({ key, name }) => [key, name]), ["people", "身边的人"], [REST, "其他"]];
-      const filled = places.filter(([key]) => all.some((one) => keyOf(one) === key));
+      // What is about someone can be in one that the user made as well.
+      const keys = sides.topics.map(({ key }) => key);
+      const placed = ({ note, person }) => [keys.includes(sides.places[note.id]) && sides.places[note.id], person && "people"].filter(Boolean);
+      const isIn = (one, key) => (key === REST ? !placed(one).length : placed(one).includes(key));
+      const places = [...sides.topics.map(({ key, name }) => [key, name]), ["people", "身边的人"], [REST, "其他"]];
+      const filled = places.filter(([key]) => all.some((one) => isIn(one, key)));
       if (!filled.some(([key]) => key === only)) only = ALL;
-      const shown = all.filter((one) => only === ALL || keyOf(one) === only);
+      const shown = all.filter((one) => only === ALL || isIn(one, only));
       const choices = [[ALL, "全部"], ...filled].map(([key, name]) => {
         const one = button(name, "pick", () => {
           only = key;
@@ -36,7 +43,7 @@ export function memory(ask) {
       return [
         make("p", "note", "聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。"),
         filled.length > 1 && make("div", "picks", ...choices),
-        make("ul", "lines", ...shown.map(({ note, person }) => noteLine(page, known, note, person, only === ALL || only === "people"))),
+        make("ul", "lines", ...shown.map(({ note, person }) => noteLine(page, sides, note, person, only === ALL || Boolean(person)))),
       ];
     },
   });

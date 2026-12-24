@@ -13,24 +13,36 @@ import { memory } from "./pages/memory.js";
 import { money } from "./pages/money.js";
 import { people } from "./pages/people.js";
 import { plans } from "./pages/planned.js";
-import { end, later, reminders } from "./pages/reminders.js";
+import { end, later } from "./pages/reminded.js";
+import { reminders } from "./pages/reminders.js";
 import { topic } from "./pages/topic.js";
+import { receiptList } from "./receipts.js";
 import { belongsTo, call, wait, whenNobody, whose } from "./server.js";
 import { close as closeSheet } from "./sheet.js";
 
 let notices;
 const entries = book(ask);
+const handled = (ref) => notices.handled(ref);
 // By their name in the address. All but the reminders belong to 关于我.
 const PAGES = {
-  reminders: reminders((ref) => notices.handled(ref), ask),
-  about: about(ask),
-  money: money(ask, (month, category) => {
-    entries.go(month, category);
-    location.hash = "#book";
+  reminders: reminders(handled, ask),
+  about: about(ask, (key, receipt) => {
+    PAGES.topic.other();
+    location.hash = `#topic/${key}`;
+    arrange();
+    PAGES.topic.tell(receiptList([receipt]));
   }),
+  money: money(
+    ask,
+    (month, category) => {
+      entries.go(month, category);
+      location.hash = "#book";
+    },
+    handled,
+  ),
   book: entries,
   people: people(ask),
-  topic: topic(ask),
+  topic: topic(ask, handled),
   plans: plans(ask),
   memory: memory(ask),
 };

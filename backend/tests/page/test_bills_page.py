@@ -3,9 +3,6 @@
 import pytest
 
 from app.core import clock
-from app.domains.memory import domain as memory
-from app.domains.money import domain as money
-from app.domains.plans import domain as plans
 from tests.bill_samples import wechat, wechat_csv, zipped
 from tests.conftest import FakeModel
 from tests.page import life
@@ -28,7 +25,7 @@ def december():
 
 @pytest.fixture
 def domains():
-    return [memory.domain(), money.domain(), plans.domain({"money": money.gauges})]
+    return life.domains()
 
 
 def file(content, name="微信支付账单.zip"):

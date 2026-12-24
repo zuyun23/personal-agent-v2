@@ -13,7 +13,6 @@ from app.domains.plans.models import NAME, TEXT, UNIT
 from app.domains.plans.progress import together
 from app.domains.plans.service import Look, Sources, Wanted
 from app.kernel.domain import Asking, Result, Tool
-from app.kernel.topics import TOPICS
 
 GUIDE = """\
 # 计划
@@ -27,8 +26,6 @@ GUIDE = """\
 - 快慢不要评价，也不要催、不要替对方着急。对方问来不来得及，照［计划］里的数说；存钱的，再用 read_entries 查最近几个月的平均每月剩下多少，两个数一起说。
 - 数字和期限以［计划］为准，不要自己算进度。到了也不要自己结束，可以问一句；对方说做到了、不做了，才写 end。
 - 计划不会自己提醒。对方要到时候叫他，另外设提醒。"""
-
-TOPIC = {topic.name: topic.key for topic in TOPICS} | {"无": None}
 
 
 class _Said(BaseModel):
@@ -45,9 +42,6 @@ class SavePlan(_Said):
         None,
         max_length=NAME * 2,
         description=f"短名字，不超过 {NAME} 字，如“存三万去日本”“每周跑三次”",
-    )
-    topic: Literal[*TOPIC] | None = Field(
-        None, description="新的必写。看那个数是什么：钱是财务，体重、运动是健康，别的写“无”"
     )
     until: Day | None = Field(None, description="期限的最后一天")
     target: Decimal | None = Field(
@@ -109,10 +103,9 @@ class MarkPlan(_Said):
 
 
 def line(one: Look, today: Day) -> str:
-    """g3 存三万去日本（财务，到2027年5月31日）：18,000 / 30,000 元，每月约 4,000 元，到…"""
+    """g3 存三万去日本（到2027年5月31日）：18,000 / 30,000 元，每月约 4,000 元，到…"""
     plan, standing = one.plan, one.standing
-    topic = next((name for name, key in TOPIC.items() if key and key == plan.topic), None)
-    about = [topic, plan.until and f"到{short(plan.until, today)}"]
+    about = [plan.until and f"到{short(plan.until, today)}"]
     if plan.follows:
         about.append(f"跟着 {one.gauge.key} {one.gauge.name}" if one.gauge else "跟着的余额不在了")
     said = [standing.figure, standing.says]
@@ -142,8 +135,6 @@ def _now(sources: Sources, session: Session, asking: Asking, plan: service.Plan)
 def save_plan(sources: Sources, session: Session, asking: Asking, wanted: SavePlan) -> Result:
     today = service.today_of(session, asking.user_id)
     old = service.by_ref(session, asking.user_id, wanted.id) if wanted.id else None
-    if old is None and wanted.topic is None:
-        raise NotDone("要写 topic：财务、健康，或者“无”")
     if old is not None and wanted.done:
         raise NotDone("做完的步骤，用 mark_plan 写 steps_done")
     if old is not None and wanted.now is not None:
@@ -156,8 +147,6 @@ def save_plan(sources: Sources, session: Session, asking: Asking, wanted: SavePl
     for key in ("name", "until", "target", "unit", "weekly", "follows"):
         if (value := getattr(wanted, key)) is not None:
             fields[key] = value
-    if wanted.topic is not None:
-        fields["topic"] = TOPIC[wanted.topic]
     # An empty list is written in passing, and takes away nothing.
     steps = list(filter(str.strip, wanted.steps or []))
     if not steps and "steps" not in wanted.clear:

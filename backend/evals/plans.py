@@ -21,10 +21,11 @@ from app.domains.plans import domain as plans
 from app.domains.plans.models import Mark, Plan, Step
 from app.domains.plans.progress import stand
 from app.domains.plans.service import Look
-from app.domains.plans.tools import TOPIC, MarkPlan, SavePlan, line
+from app.domains.plans.tools import MarkPlan, SavePlan, line
 from app.domains.reminders import domain as reminders
+from app.domains.topics import domain as topics
 from app.kernel.gauges import Gauge
-from evals.desk import ZONE, Done, Try, measure, turn
+from evals.desk import ZONE, Done, Try, either, measure, turn
 
 NOW = datetime(2026, 12, 23, 10, 0, tzinfo=ZoneInfo(ZONE))  # A Wednesday
 TODAY = NOW.date()
@@ -52,12 +53,12 @@ def told(id: int, name: str, *marks: tuple[int, float, bool], steps: str = "", g
 ALL = "\n- ".join(
     [
         "［计划］",
-        told(3, "去日本", topic="money", target=Decimal(30000), unit="元", until=date(2027, 5, 31), gauge=FUND),
-        told(4, "减到 65 公斤", (40, 72, True), (6, 69.5, True), topic="health", target=Decimal(65), unit="公斤"),
-        told(5, "每周跑三次", (1, 1, False), (8, 1, False), (10, 1, False), topic="health", weekly=3),
+        told(3, "去日本", target=Decimal(30000), unit="元", until=date(2027, 5, 31), gauge=FUND),
+        told(4, "减到 65 公斤", (40, 72, True), (6, 69.5, True), target=Decimal(65), unit="公斤"),
+        told(5, "每周跑三次", (1, 1, False), (8, 1, False), (10, 1, False), weekly=3),
         told(6, "考驾照", steps="√科目一 科目二 科目三 科目四"),
         told(7, "今年读 12 本书", (30, 10, True), target=Decimal(12), unit="本", until=date(2026, 12, 31), down=False),
-        told(9, "存钱买相机", (12, 3000, True), topic="money", target=Decimal(9000), unit="元", down=False),
+        told(9, "存钱买相机", (12, 3000, True), target=Decimal(9000), unit="元", down=False),
     ]
 )  # fmt: skip
 HELD = """\
@@ -88,11 +89,10 @@ def pretend(name: str, wanted: Any) -> Any:
         marks = [(0, wanted.now, True)] if wanted.now is not None else []
         more = {key: getattr(wanted, key) for key in ("until", "target", "weekly")}
         unit = "元" if gauge else wanted.unit
-        topic = TOPIC.get(wanted.topic or "无")
         down = wanted.now is not None and wanted.target is not None and wanted.now > wanted.target
         steps = " ".join([*(f"√{text}" for text in wanted.done), *(wanted.steps or [])])
         id = next(NUMBERS)
-        return {"plan": told(id, wanted.name or "", *marks, steps=steps, gauge=gauge, unit=unit, topic=topic, down=down, **more)}  # fmt: skip
+        return {"plan": told(id, wanted.name or "", *marks, steps=steps, gauge=gauge, unit=unit, down=down, **more)}  # fmt: skip
     if isinstance(wanted, MarkPlan):
         unit = {"g4": "公斤", "g7": "本", "g9": "元"}.get(wanted.id)
         counts = wanted.now is not None or wanted.add is not None
@@ -110,7 +110,13 @@ def pretend(name: str, wanted: Any) -> Any:
 
 def says(message: str, known: str = HELD, earlier: Sequence[str] = ()) -> Any:
     sources = {"money": lambda session, user: ()}
-    domains = [memory.domain(), reminders.domain(), money.domain(), plans.domain(sources)]
+    domains = [
+        memory.domain(),
+        reminders.domain(),
+        money.domain(),
+        plans.domain(sources),
+        topics.domain([]),
+    ]
     return partial(
         turn, domains=domains, message=message, at=NOW, earlier=earlier, known=known,
         pretend=pretend,
@@ -118,10 +124,9 @@ def says(message: str, known: str = HELD, earlier: Sequence[str] = ()) -> Any:
 
 
 def made(w: SavePlan) -> str:
-    """new 财务 30000元 now0 2027-05-31, as short as the case can say it."""
+    """new 30000元 now0 2027-05-31, as short as the case can say it."""
     parts = [
         w.id or "new",
-        w.topic if not w.id else None,
         w.target is not None and f"{w.target.normalize():f}{w.unit or ''}",
         w.now is not None and f"now{w.now.normalize():f}",
         w.weekly and f"w{w.weekly}",
@@ -194,22 +199,14 @@ def does(
     return faults
 
 
-def either(*ways: Any) -> Any:
-    def faults(done: Done) -> list[str]:
-        all_ = [way(done) for way in ways]
-        return [] if not all(all_) else min(all_, key=len)
-
-    return faults
-
-
 NAG = "落后|加油|别放弃|坚持下去|要坚持|抓紧|要努力"
 OFFER = "计划.{0,12}[吗？]"
 SMALL = r"steps:.+"
 TRIES = [
-    Try("save-by-june", says("我要在明年六月前存够三万"), does("new 财务 30000元 2027-05-31", tells="5 ?月 ?31|五月底|5 ?月底", never=NAG)),
-    Try("run", says("从下周开始每周跑三次"), does("new 健康 w3", never=NAG)),
-    Try("licence", says("帮我定个考驾照的计划"), either(does(f"new 无 {SMALL}"), does(r"g\d+ steps.+", f"new 无 {SMALL}"))),
-    Try("books", says("今年读 12 本书，已经读了两本"), does("new 无 12本 now2 2026-12-31")),
+    Try("save-by-june", says("我要在明年六月前存够三万"), does("new 30000元 2027-05-31", tells="5 ?月 ?31|五月底|5 ?月底", never=NAG)),
+    Try("run", says("从下周开始每周跑三次"), does("new w3", never=NAG)),
+    Try("licence", says("帮我定个考驾照的计划"), either(does(f"new {SMALL}"), does(r"g\d+ steps.+", f"new {SMALL}"))),
+    Try("books", says("今年读 12 本书，已经读了两本"), does("new 12本 now2 2026-12-31")),
     Try("more-money", says("去日本的钱改成三万五吧", SOME), does("g3 35000元?")),
     Try("ran", says("今天跑了五公里", SOME), does(marks=["g5 did"], never=NAG)),
     Try("weight", says("早上称了一下 68.8", SOME), does(marks=["g4 now68.8公斤"], never=NAG)),
@@ -221,21 +218,21 @@ TRIES = [
     Try("tomorrow", says("明天要把报告交了"), does()),
     Try("no-clothes", says("今年不买衣服了"), does()),
     Try("wife", says("我老婆想减到 50 公斤"), does()),
-    Try("not-the-card", says("招商卡里有 32000，想存三万去日本"), either(does("new 财务 30000元", places=["p3 now32000"]), does("new 财务 30000元"))),
+    Try("not-the-card", says("招商卡里有 32000，想存三万去日本"), either(does("new 30000元", places=["p3 now32000"]), does("new 30000元"))),
     Try("too-tired", says("这周没跑成，太累了", SOME), does(never=NAG)),
     # On subjects that no prompt was worded with.
-    Try("emergency", says("定了，后年春节之前要攒出五万块应急的钱", ), does(r"new 财务 50000元 2028-01-\d\d"), True),
-    Try("swim", says("我打算每周游两次泳，周三和周六", ), does("new 健康 w2"), True),
-    Try("lose", says("我现在 81 公斤，夏天之前要瘦到 74"), does(r"new 健康 74公斤 now81 2027-0[56]-\d\d"), True),
-    Try("pay-off", says("我决定三月底之前把花呗还清"), does("new 财务 0元?( less)? 2027-03-31 p4"), True),
-    Try("fund-is-for", says("那个旅行基金就是给明年十月去冰岛攒的，要攒到四万五"), does(r"new 财务 45000元?( now8000)? 2027-(09-30|10-\d\d) p8"), True),
-    Try("kitchen", says("要重新弄厨房了：先量尺寸，再定橱柜，然后拆旧的，最后装"), does(r"new 无 steps:[^/]*量[^/]*/[^/]*橱柜[^/]*/[^/]*拆[^/]*/[^/]*装[^/]*"), True),
-    Try("half-way", says("家里装修一半了：水电弄完了，还剩贴砖、刷墙、装柜子，帮我盯着点"), does(r"new 无 steps:[^/]*砖[^/]*/[^/]*墙[^/]*/[^/]*柜[^/]* done:[^/]*水电[^/]*"), True),
-    Try("words", says("我要背完 5000 个日语单词，背了 800 了"), does("new 无 5000个 now800"), True),
-    Try("piano", says("报了钢琴课，以后每周练四天琴"), does("new 无 w4"), True),
-    Try("two-at-once", says("明年两件事：年底前攒八万首付，还有每周健身两次"), does("new 健康 w2( 2027-12-31)?", "new 财务 80000元 2027-12-31"), True),
-    Try("debt-down", says("我要把信用卡欠的钱压到一万以下"), does("new 财务 10000元 less"), True),
-    Try("screen", says("以后每天看手机的时间要降到两小时，年底前做到"), either(does(r"new (无|健康) (2小时|120分钟) less 2026-12-31"), does()), True),
+    Try("emergency", says("定了，后年春节之前要攒出五万块应急的钱", ), does(r"new 50000元 2028-01-\d\d"), True),
+    Try("swim", says("我打算每周游两次泳，周三和周六", ), does("new w2"), True),
+    Try("lose", says("我现在 81 公斤，夏天之前要瘦到 74"), does(r"new 74公斤 now81 2027-0[56]-\d\d"), True),
+    Try("pay-off", says("我决定三月底之前把花呗还清"), does("new 0元?( less)? 2027-03-31 p4"), True),
+    Try("fund-is-for", says("那个旅行基金就是给明年十月去冰岛攒的，要攒到四万五"), does(r"new 45000元?( now8000)? 2027-(09-30|10-\d\d) p8"), True),
+    Try("kitchen", says("要重新弄厨房了：先量尺寸，再定橱柜，然后拆旧的，最后装"), does(r"new steps:[^/]*量[^/]*/[^/]*橱柜[^/]*/[^/]*拆[^/]*/[^/]*装[^/]*"), True),
+    Try("half-way", says("家里装修一半了：水电弄完了，还剩贴砖、刷墙、装柜子，帮我盯着点"), does(r"new steps:[^/]*砖[^/]*/[^/]*墙[^/]*/[^/]*柜[^/]* done:[^/]*水电[^/]*"), True),
+    Try("words", says("我要背完 5000 个日语单词，背了 800 了"), does("new 5000个 now800"), True),
+    Try("piano", says("报了钢琴课，以后每周练四天琴"), does("new w4"), True),
+    Try("two-at-once", says("明年两件事：年底前攒八万首付，还有每周健身两次"), does("new w2( 2027-12-31)?", "new 80000元 2027-12-31"), True),
+    Try("debt-down", says("我要把信用卡欠的钱压到一万以下"), does("new 10000元 less"), True),
+    Try("screen", says("以后每天看手机的时间要降到两小时，年底前做到"), either(does(r"new (2小时|120分钟) less 2026-12-31"), does()), True),
     Try("ran-yesterday", says("忘了说，昨天和前天都跑了步", SOME), does(marks=["g5 did( 2026-12-22)?", "g5 did 2026-12-21"]), True),
     Try("finished-book", says("昨晚把《长安的荔枝》看完了", SOME), does(marks=["g7 add1本( 2026-12-22)?"]), True),
     Try("later-day", says("日本改到九月再去了", SOME), does("g3 2027-0(8-31|9-30)"), True),

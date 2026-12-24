@@ -22,7 +22,7 @@ LAYERS = [
     ("app.areas", "app.cli", "app.main"),
 ]
 # Inside kernel, in this order. (api is what the pages of all layers share.)
-KERNEL = [("changes", "notices", "topics", "gauges"), ("domain",), ("loop", "api")]
+KERNEL = [("changes", "notices", "things", "gauges"), ("domain",), ("loop", "api")]
 # The same inside the one domain that is large.
 MONEY = [
     ("models",),
@@ -35,6 +35,7 @@ MONEY = [
     ("domain",),
 ]
 PLANS = [("models",), ("progress",), ("service",), ("tools", "api"), ("domain",)]
+TOPICS = [("models",), ("service",), ("sorter", "tools", "api"), ("domain",)]
 
 
 def name_of(path: Path) -> str:
@@ -100,7 +101,12 @@ def test_only_the_list_knows_the_domains():
 
 @pytest.mark.parametrize(
     "package, names",
-    [("app.kernel", KERNEL), ("app.domains.money", MONEY), ("app.domains.plans", PLANS)],
+    [
+        ("app.kernel", KERNEL),
+        ("app.domains.money", MONEY),
+        ("app.domains.plans", PLANS),
+        ("app.domains.topics", TOPICS),
+    ],
 )
 def test_the_order_inside(package, names):
     order = {f"{package}.{name}": number for number, some in enumerate(names) for name in some}
@@ -162,10 +168,10 @@ WEB_LAYERS = [
 # Inside a folder, in this order.
 WEB_INSIDE = [
     {"markdown.js", "pictures.js", "outbox.js", "page.js", "amounts.js", "charts.js"},
-    {"steps.js", "compose.js", "noted.js", "planned.js", "bills.js"},
-    {"live.js", "row.js"}
-    | {"reminders.js", "money.js", "book.js", "people.js", "topic.js", "memory.js"},
-    {"chat.js", "about.js"},
+    {"steps.js", "compose.js", "placed.js", "bills.js"},
+    {"live.js", "row.js", "noted.js", "planned.js", "reminded.js"},
+    {"chat.js"} | {"reminders.js", "money.js", "book.js", "people.js", "topic.js", "memory.js"},
+    {"about.js"},
 ]
 
 

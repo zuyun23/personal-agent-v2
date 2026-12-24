@@ -20,7 +20,6 @@ from app.domains.plans.progress import number, together
 from app.domains.plans.service import Look, Sources, Wanted
 from app.kernel import changes
 from app.kernel.changes import Change
-from app.kernel.topics import KEYS, TOPICS
 
 # So many of the last ones are listed.
 MARKS = 8
@@ -30,7 +29,6 @@ class NewPlan(BaseModel):
     """Only what was changed."""
 
     name: str = Field("", min_length=1, max_length=NAME)
-    topic: str | None = None
     until: date | None = None
     target: Decimal | None = Field(None, ge=0, max_digits=14, decimal_places=3)
 
@@ -59,7 +57,6 @@ def _shown(one: Look) -> dict[str, Any]:
     return {
         "id": service.ref(plan),
         "name": plan.name,
-        "topic": plan.topic if plan.topic in KEYS else None,
         "until": plan.until and plan.until.isoformat(),
         "figure": standing.figure,
         "says": standing.says,
@@ -103,7 +100,6 @@ def router(sources: Sources) -> APIRouter:
             today = service.today_of(session, me.user_id)
             all_ = service.look(session, me.user_id, today, sources)
             return {
-                "topics": [{"key": topic.key, "name": topic.name} for topic in TOPICS],
                 "plans": [_shown(one) for one in all_],
                 "together": together((one.plan, one.standing) for one in all_),
                 # Which of the seven days of a week the ones above end with.
@@ -123,8 +119,6 @@ def router(sources: Sources) -> APIRouter:
     def change(ref: str, new: NewPlan, me: Me, db: Db, hub: News) -> dict[str, Any]:
         def do(session: Session, today: date) -> Change | None:
             fields = new.model_dump(exclude_unset=True)
-            if fields.get("topic") and fields["topic"] not in KEYS:
-                raise NotDone("没有这个方面")
             plan = service.by_ref(session, me.user_id, ref)
             if fields.get("target", 0) is None or ("target" in fields and plan.target is None):
                 raise NotDone("要不要一个数，在对话里说")

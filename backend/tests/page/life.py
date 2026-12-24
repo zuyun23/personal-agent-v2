@@ -10,14 +10,21 @@ from app.accounts.models import User
 from app.core import clock
 from app.core.dates import Yearly
 from app.core.db import lock_user
+from app.domains.memory import domain as memory_domain
 from app.domains.memory import notes, people
 from app.domains.memory.models import Note, Portrait
 from app.domains.money import balances, book, notices
+from app.domains.money import domain as money_domain
+from app.domains.plans import domain as plans_domain
 from app.domains.plans import service as planning
+from app.domains.reminders import domain as reminders_domain
 from app.domains.reminders import due, service
 from app.domains.reminders.schedule import Schedule
+from app.domains.topics import domain as topics_domain
+from app.domains.topics import service as placing
 
 ZONE = ZoneInfo("Asia/Shanghai")
+THINGS = [plans_domain.things, reminders_domain.things, memory_domain.things]
 TODAY = date(2026, 12, 23)
 NOW = datetime(2026, 12, 23, 13, tzinfo=ZONE)
 
@@ -79,11 +86,33 @@ def money(db):
         say(session, "电影票", 88, "娱乐", day=date(2026, 11, 28))
 
 
+def domains():
+    """All that have a page."""
+    return [
+        memory_domain.domain(),
+        money_domain.domain(),
+        reminders_domain.domain(),
+        plans_domain.domain({"money": money_domain.gauges}),
+        topics_domain.domain(THINGS),
+    ]
+
+
+def into(session, what, topic):
+    """The model has put it there, or found that it belongs nowhere. By its ref or its words."""
+    user = someone(session)
+    asked = [
+        w for w in placing.waiting(session, user, THINGS) if what in (w.thing.ref, w.thing.text)
+    ]
+    placing.put(session, user, THINGS, asked, {asked[0].thing.key: topic})
+
+
 def plan(session, name, topic=None, now=None, steps=None, **fields):
     """One that was made in the chat."""
     sources = {"money": balances.gauges}
-    wanted = planning.Wanted({"name": name, "topic": topic, **fields}, now, steps)
-    return planning.save(session, someone(session), None, TODAY, sources, wanted)[0]
+    wanted = planning.Wanted({"name": name, **fields}, now, steps)
+    made = planning.save(session, someone(session), None, TODAY, sources, wanted)[0]
+    into(session, planning.ref(made), topic)
+    return made
 
 
 def told(session, plan, ago=0, **more):
@@ -153,7 +182,7 @@ def known(db):
             notes.add(session, user, None, text, quote=quote, said_at=clock.now())
             session.flush()
             added = session.scalars(select(Note).order_by(Note.id.desc()).limit(1)).one()
-            added.topic, added.sorted_by = topic, "model"
+            into(session, notes.ref(added), topic)
             return added.id
 
         work = note("在苏州做室内设计", quote="我在苏州做室内设计")

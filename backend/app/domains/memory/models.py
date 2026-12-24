@@ -94,11 +94,6 @@ class Note(Base):
     # Something happened that makes it likely, but not certain, that it no longer holds.
     doubted_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
-    # The side of life it is shown under, see kernel/topics.py. Only for showing it: the
-    # assistant always knows all notes. Notes about someone else are shown with that person.
-    topic: Mapped[str | None] = mapped_column(String(20))
-    # Who put it there: "model", or "user", who has the last word. None when nobody looked yet.
-    sorted_by: Mapped[str | None] = mapped_column(String(10))
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 

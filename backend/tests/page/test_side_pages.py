@@ -8,12 +8,8 @@ import pytest
 from sqlalchemy import select
 
 from app.core import clock
-from app.domains.memory import domain as memory
 from app.domains.memory.models import Note
 from app.domains.money import book
-from app.domains.money import domain as money
-from app.domains.plans import domain as plans
-from app.domains.reminders import domain as reminders
 from tests.conftest import FakeModel, Says, call
 from tests.page import life
 from tests.page.screen import expect, go, say
@@ -30,7 +26,7 @@ def one_o_clock():
 
 @pytest.fixture
 def domains():
-    return [memory.domain(), money.domain(), reminders.domain(), plans.domain({})]
+    return life.domains()
 
 
 def forget(page):
@@ -343,10 +339,13 @@ async def test_a_note_is_put_elsewhere(serve, open_page, db, domains):
             await expect(topic.locator("h1")).to_have_text("健康")
             await topic.get_by_role("button", name="去年体检血压正常").click()
             sheet = page.locator("#sheet")
-            await expect(sheet.get_by_role("button", name="移过去")).to_be_hidden()
-            await sheet.get_by_text("财务").click()
-            await sheet.get_by_role("button", name="移过去").click()
-            await expect(topic.locator(".told")).to_contain_text("已经放到“财务”里")
+            await sheet.get_by_role("button", name="放在：健康").click()
+            await expect(sheet.locator(".place li")).to_have_text(
+                ["财务", "健康在这里", "哪儿也不放"]
+            )
+            await expect(sheet.get_by_role("button", name="财务")).to_be_focused()
+            await sheet.get_by_role("button", name="财务").click()
+            await expect(topic.locator(".told")).to_contain_text("“去年体检血压正常”放到了“财务”")
             await expect(topic.locator(".lines li")).to_have_count(3)
             await topic.get_by_role("link", name="关于我").click()
             await page.locator("#about").get_by_role("link", name="财务").click()

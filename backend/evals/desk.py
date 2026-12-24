@@ -112,6 +112,16 @@ class Try:
     unseen: bool = False
 
 
+def either(*ways: Any) -> Callable[[Done], list[str]]:
+    """Any of these is fine."""
+
+    def faults(done: Done) -> list[str]:
+        all_ = [way(done) for way in ways]
+        return [] if not all(all_) else min(all_, key=len)
+
+    return faults
+
+
 async def measure(tries: Sequence[Try]) -> None:
     """Runs them all at the same time, says what went wrong, and counts."""
     parser = argparse.ArgumentParser()

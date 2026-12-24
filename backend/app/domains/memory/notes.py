@@ -8,14 +8,15 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.accounts.models import User
 from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
 from app.domains.memory.models import NOTE, QUOTE, Note, Person
-from app.kernel import topics
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
+from app.kernel.things import Thing
 
 # After its last day a note is still shown, as something to ask about, for as long as it was
 # about the future, within these limits.
@@ -52,14 +53,21 @@ def holding(session: Session, user_id: UUID, today: date) -> list[Note]:
     ]
 
 
-def move(note: Note, topic: str | None) -> None:
-    """The user says where it is shown. That changes nothing about what is known, so it leaves
-    no receipt."""
-    if note.person_id is not None:
-        raise NotDone("关于别人的事，都在那个人名下")
-    if topic is not None and topic not in topics.KEYS:
-        raise NotDone("没有这个方面")
-    note.topic, note.sorted_by = topic, "user"
+def things(session: Session, user_id: UUID) -> list[Thing]:
+    """All that is known, the newest first."""
+    zone = ZoneInfo(session.get_one(User, user_id).timezone)
+    rows = current(session, user_id, now().astimezone(zone).date())
+    whose = select(Person.id, Person.name).where(Person.user_id == user_id)
+    names = {id: name for id, name in session.execute(whose)}
+
+    def words(note: Note) -> str:
+        name = names.get(note.person_id, "")
+        return note.text if name in note.text else f"{name}：{note.text}"
+
+    return [
+        Thing(f"n{root(note)}", ref(note), words(note), others=note.person_id is not None)
+        for note in reversed(rows)
+    ]
 
 
 def _last_shown(note: Note) -> date:
@@ -107,11 +115,6 @@ def add(
     session.add(note)
     session.flush()
     note.root = root(replaces) if replaces else note.id
-    if replaces is not None:
-        # Stays where it was shown. Whether it still belongs there is looked at again, unless
-        # the user put it there.
-        note.topic = replaces.topic
-        note.sorted_by = replaces.sorted_by if replaces.sorted_by == "user" else None
     whose = f"{person.name}：" if person and person.name not in text else ""
     if replaces is None:
         words, before = f"记下：{whose}{text}", {"id": note.id}
@@ -186,11 +189,7 @@ def undo_add(session: Session, change: Change) -> None:
     note = _noted(session, change, "id")
     note.ended_at = note.ended_at or now()
     if "replaced" in change.before:
-        old = _noted(session, change, "replaced")
-        old.ended_at = None
-        if note.sorted_by == "user":
-            # Moved since: that was about the thing, not about how it was worded.
-            old.topic, old.sorted_by = note.topic, note.sorted_by
+        _noted(session, change, "replaced").ended_at = None
 
 
 def undo_end(session: Session, change: Change) -> None:

@@ -1,12 +1,14 @@
 from collections.abc import Sequence
 
-from app.domains.memory import keeper, notes, people, portrait, sorter, tools
+from app.domains.memory import keeper, notes, people, portrait, tools
 from app.domains.memory.api import router
 from app.kernel.domain import Chore, Domain, Kit
 
+things = notes.things
+
 
 def chores(kit: Kit) -> Sequence[Chore]:
-    return [*keeper.chores(kit), *sorter.chores(kit), *portrait.chores(kit)]
+    return [*keeper.chores(kit), *portrait.chores(kit)]
 
 
 def domain() -> Domain:

@@ -6,10 +6,8 @@ import base64
 import pytest
 
 from app.chat import domain as chat
-from app.domains.memory import domain as memory
-from app.domains.money import domain as money
-from app.domains.plans import domain as plans
 from tests.conftest import FakeModel, Says
+from tests.page import life
 from tests.page.screen import expect, say
 from tests.test_pictures import drawn
 
@@ -193,8 +191,10 @@ async def test_a_picture_not_ready_yet_goes_with_its_message(serve, open_page):
 
 
 async def test_an_example_does_not_slip_into_what_is_being_sent(serve, open_page):
-    domains = [chat.domain(), memory.domain(), money.domain(), plans.domain({})]
-    async with serve(FakeModel(), domains) as device, open_page(device) as page:
+    async with (
+        serve(FakeModel(), [chat.domain(), *life.domains()]) as device,
+        open_page(device) as page,
+    ):
         arrives = asyncio.Event()
 
         async def slowly(route):

@@ -5,7 +5,6 @@ import asyncio
 import pytest
 
 from app.core import clock
-from app.domains.reminders import domain as reminders
 from app.kernel import notices
 from tests.conftest import FakeModel
 from tests.page import life
@@ -74,7 +73,7 @@ async def test_the_newest_is_in_front_of_the_others(serve, open_page, db):
 
 async def test_ticked_off_right_there(serve, open_page, db):
     with clock.moved_to(life.NOW):
-        async with serve(FakeModel(), [reminders.domain()]) as device, open_page(device) as page:
+        async with serve(FakeModel(), life.domains()) as device, open_page(device) as page:
             await page.get_by_role("navigation").get_by_role("link", name="提醒").click()
             await looked(page)
             life.reminders(db)
@@ -97,7 +96,7 @@ async def test_ticked_off_right_there(serve, open_page, db):
 
 async def test_dealt_with_elsewhere_already(serve, open_page, db):
     with clock.moved_to(life.NOW):
-        async with serve(FakeModel(), [reminders.domain()]) as device, open_page(device) as page:
+        async with serve(FakeModel(), life.domains()) as device, open_page(device) as page:
             await looked(page)
             with clock.moved_to(life.NOW.replace(hour=8)), db.begin() as session:
                 life.remind(session, "关火", 0, 12)
@@ -133,7 +132,7 @@ async def test_while_another_tab_is_in_front(serve, open_page, db):
 
 async def test_a_button_waits_for_its_answer(serve, open_page, db):
     with clock.moved_to(life.NOW):
-        async with serve(FakeModel(), [reminders.domain()]) as device, open_page(device) as page:
+        async with serve(FakeModel(), life.domains()) as device, open_page(device) as page:
             await looked(page)
             with clock.moved_to(life.NOW.replace(hour=8)), db.begin() as session:
                 life.remind(session, "关火", 0, 12)
