@@ -3,7 +3,6 @@
 import asyncio
 
 import pytest
-from playwright.async_api import expect
 from sqlalchemy import select
 
 from app.core import clock
@@ -12,7 +11,7 @@ from app.domains.memory.models import Note
 from app.domains.topics import service
 from tests.conftest import FakeModel, Reads
 from tests.page import life
-from tests.page.screen import go
+from tests.page.screen import expect, go
 
 pytestmark = pytest.mark.anyio
 
