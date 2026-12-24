@@ -40,6 +40,8 @@ CLAIM = re.compile(
 NOTHING_DONE = """\
 （系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
 对方这条消息要你记、改、设的事如果还没做，现在就调用工具做掉，不用再写回复。如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
+NO_MORE = """\
+（系统提示，对方看不到）这一轮不能再查、再改了。用上面已经有的结果直接回答；没查到的，就说没查到。"""
 UNCHECKED = "（刚才说的改动没能核对。下面没有回执的话，就是没有改成，再说一次就行。）"
 CUT_OFF = "（太长了，写到这里断了。说“继续”，我接着写。）"
 
@@ -126,8 +128,11 @@ class _Engine:
                 return before  # Now it is true.
             # What it says to the check is not for the user, unless it did not work out.
             unheard = checked is not None and not tried
+            asked = [*opening, *self._transcript]
+            if rounds >= MAX_ROUNDS and checked is None:
+                asked.append({"role": "system", "content": NO_MORE})
             try:
-                answer = await self._ask([*opening, *self._transcript], before, may_call, unheard)
+                answer = await self._ask(asked, before, may_call, unheard)
             except ModelError:
                 if checked is not None:
                     return _join(before, UNCHECKED)

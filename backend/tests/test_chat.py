@@ -121,6 +121,9 @@ async def test_the_model_has_to_answer_in_the_end(serve):
     async with serve(model, [shelf.tool()]) as device:
         assert written(await device.ask("查")) == "就这些。"
         assert model.may_call == [True] * 7 + [False]
+        # And it is told so: it wrote its calls into the answer when it was only not let.
+        told = ["不能再查" in str(asked[-1]["content"]) for asked in model.asked]
+        assert told == [False] * 7 + [True]
 
 
 async def test_a_call_that_breaks_off_is_repeated_from_its_start(serve):

@@ -87,3 +87,13 @@ async def test_failures_say_whether_to_try_again(reply, again):
     with pytest.raises(ModelError) as error:
         await model(reply).stream([], purpose="test")
     assert error.value.again is again
+
+
+async def test_a_call_written_as_text_is_no_answer():
+    """Seen when it had to answer but would rather have looked once more."""
+    body = stream({"content": "<｜DSML｜ calls>"}, {"content": '<｜DSML｜ invoke name="look">'})
+    with pytest.raises(ModelError, match="as text") as error:
+        await model(body).stream([], purpose="test")
+    assert error.value.again
+    fine = stream({"content": "3 < 5｜对吧，<html> 也行"})
+    assert (await model(fine).stream([], purpose="test")).text == "3 < 5｜对吧，<html> 也行"

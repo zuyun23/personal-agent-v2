@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -19,6 +20,11 @@ SILENCE_SECONDS = 45
 MAX_BYTES = 8_000_000
 
 OnPiece = Callable[[str], Awaitable[None]]
+
+
+# The marks the model writes a call with, which the provider should have turned into one. They
+# come through when it calls though it may not. No reader is to see them.
+_INNER = re.compile(r"<｜[^｜\n]{0,24}｜")
 
 
 class ModelError(Exception):
@@ -216,5 +222,7 @@ class _Reader:
         ]
         if not text.strip() and not calls:
             raise ModelError("empty answer", again=True, its_own=True)
+        if _INNER.search(text):
+            raise ModelError("calls written as text", again=True, its_own=True)
         thinking = "".join(self._parts["reasoning_content"])
         return Answer(text, thinking, calls, self._finish, self._usage)
