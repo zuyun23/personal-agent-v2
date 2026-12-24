@@ -216,12 +216,13 @@ class _Engine:
                 )
                 await asyncio.sleep(PAUSES[attempt - 1])
             await self._tell.status("thinking", "正在核对" if unheard else "正在思考")
-            started = False
+            started, heard = False, ""
 
             async def on_text(piece: str) -> None:
-                nonlocal started
+                nonlocal started, heard
                 if unheard:
                     return
+                heard += piece
                 if not started:
                     if not piece.strip():
                         return
@@ -235,6 +236,8 @@ class _Engine:
                     messages, self._definitions, may_call=may_call, on_text=on_text, purpose="chat"
                 )
                 await self._tell.flush()
+                if started and answer.text.strip() != heard.strip():  # Its thoughts were in it.
+                    await self._tell.text_is(_join(before, answer.text))
                 return answer
             except ModelError as error:
                 log.info("model call failed (try %s): %s", attempt + 1, error)

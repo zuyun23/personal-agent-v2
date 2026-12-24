@@ -25,6 +25,9 @@ OnPiece = Callable[[str], Awaitable[None]]
 # The marks the model writes a call with, which the provider should have turned into one. They
 # come through when it calls though it may not. No reader is to see them.
 _INNER = re.compile(r"<｜[^｜\n]{0,24}｜")
+# Now and then it thinks once more in the middle of the answer, and starts anew after this mark.
+# Between backquotes somebody only talks about it.
+_THOUGHT = re.compile(r"^.*(?<!`)</think>(?!`)", re.DOTALL)
 
 
 class ModelError(Exception):
@@ -215,6 +218,9 @@ class _Reader:
         if self._finish is None:
             raise ModelError("the stream stopped early", again=True)
         text = "".join(self._parts["content"])
+        thinking = "".join(self._parts["reasoning_content"])
+        if thought := _THOUGHT.match(text):
+            thinking, text = thinking + thought[0], text[thought.end() :].lstrip()
         calls = [
             ToolCall(call[0] or f"call_{index}", call[1], call[2])
             for index, call in sorted(self._calls.items())
@@ -224,5 +230,4 @@ class _Reader:
             raise ModelError("empty answer", again=True, its_own=True)
         if _INNER.search(text):
             raise ModelError("calls written as text", again=True, its_own=True)
-        thinking = "".join(self._parts["reasoning_content"])
         return Answer(text, thinking, calls, self._finish, self._usage)

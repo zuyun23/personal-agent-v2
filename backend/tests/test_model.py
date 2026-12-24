@@ -97,3 +97,17 @@ async def test_a_call_written_as_text_is_no_answer():
     assert error.value.again
     fine = stream({"content": "3 < 5｜对吧，<html> 也行"})
     assert (await model(fine).stream([], purpose="test")).text == "3 < 5｜对吧，<html> 也行"
+
+
+async def test_thoughts_in_the_middle_of_an_answer_are_not_said():
+    body = stream(
+        {"reasoning_content": "想"},
+        {"content": "记好了：茶叶 560 560 元。Wait, garbled."},
+        {"content": "</think>\n记好了：茶叶 560 元。"},
+    )
+    answer = await model(body).stream([], purpose="test")
+    assert answer.text == "记好了：茶叶 560 元。" and "garbled" in answer.thinking
+    about = stream({"content": "正文里的 `</think>` 是思考结束的标记。"})
+    assert (await model(about).stream([], purpose="test")).text.startswith("正文里的")
+    with pytest.raises(ModelError, match="empty"):
+        await model(stream({"content": "好的。</think>"})).stream([], purpose="test")
