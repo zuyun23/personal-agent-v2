@@ -11,6 +11,7 @@ from app.core.dates import WEEKDAYS
 from app.core.errors import NotDone
 
 Repeat = Literal["once", "daily", "weekly", "monthly", "yearly"]
+type Range = tuple[date, date]  # Both days included.
 UNITS = {"daily": "天", "weekly": "周", "monthly": "个月", "yearly": "年"}
 # As far ahead as anyone looks for the next time.
 FARTHEST = timedelta(days=366 * 11)
@@ -25,7 +26,7 @@ class Schedule:
     weekdays: str = ""  # "135" is Monday, Wednesday and Friday. Weekly only.
     last: date | None = None
     # Days on which it is not wanted, both included: a week of holidays.
-    off: tuple[tuple[date, date], ...] = ()
+    off: tuple[Range, ...] = ()
 
     def checked(self) -> "Schedule":
         if self.repeat == "weekly" and not self.weekdays:

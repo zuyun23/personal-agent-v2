@@ -796,6 +796,49 @@ def test_not_next_week_but_today_all_the_same(db, user):
             assert kept.off == [] and kept.next_at == at(5, 21, month=1, year=2027)
 
 
+def test_what_was_moved_stays_moved_when_days_count_again(db, user):
+    """Tomorrow's was put off by an hour. A holiday taken back must not ring at both."""
+    with clock.moved_to(at(23, 22, 30)), db.begin() as s:
+        id = pills(s, user, date="2026-12-24")
+        kept = service.by_ref(s, user, id)
+        this_time(s, user, id, change="later", time="23:00")
+        assert kept.next_at == at(25, 22)
+        this_time(s, user, id, change="skip", day="2026-12-28")
+        change = last_receipt(s)
+        changes.undo(s, user, change.id, UNDO)
+        assert kept.next_at == at(25, 22) and kept.off == []
+        this_time(s, user, id, change="skip", day="2026-12-28")
+        this_time(s, user, id, change="as_usual")
+        assert kept.next_at == at(25, 22) and kept.off == []
+        changes.undo(s, user, last_receipt(s).id, UNDO)
+        assert kept.next_at == at(25, 22) and kept.off == [["2026-12-28", "2026-12-28"]]
+
+
+def test_only_some_of_the_days_count_again(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+        kept = service.by_ref(s, user, id)
+        this_time(s, user, id, change="skip", day="2026-12-23", until="2026-12-26")
+        this_time(s, user, id, change="skip", day="2027-02-05", until="2027-02-12")
+        this_time(s, user, id, change="as_usual", day="2026-12-25")
+        assert kept.next_at == at(25, 22)
+        assert [two[0] for two in kept.off] == ["2026-12-23", "2026-12-26", "2027-02-05"]
+        with pytest.raises(NotDone, match="本来就是照常"):
+            this_time(s, user, id, change="as_usual", day="2026-12-25")
+        # The same again is the same one, though it is not wanted on some days.
+        assert pills(s, user) == id
+
+
+def test_not_only_what_rang_today_but_the_days_to_come(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+    with clock.moved_to(at(23, 22, 1)):
+        fire_due(db)
+        with db.begin() as s:
+            this_time(s, user, id, "rang", change="skip", day="2026-12-23", until="2026-12-26")
+            assert service.by_ref(s, user, id).next_at == at(27, 22)
+
+
 def test_the_days_off_are_taken_back(db, user):
     with clock.moved_to(at(23, 10)), db.begin() as s:
         id = pills(s, user)

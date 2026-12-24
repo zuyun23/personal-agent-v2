@@ -1,7 +1,7 @@
 """Keeping, changing and ending reminders and tasks, each with a receipt."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from itertools import takewhile
@@ -17,7 +17,7 @@ from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
-from app.domains.reminders.schedule import FARTHEST, Schedule, span
+from app.domains.reminders.schedule import FARTHEST, Range, Schedule, span
 from app.kernel import notices
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
@@ -100,8 +100,12 @@ def save(
     if old is None:
         for other in kept:
             # In words: "every day" is the same from today or from tomorrow.
-            same = (_plain(other.text), str(other.schedule), other.next_at, other.instruction)
-            if same == (_plain(text), str(when), next_at, instruction):
+            # Not wanted on some days, it is the same all the same.
+            theirs = other.schedule and replace(other.schedule, off=())
+            same = (_plain(other.text), str(theirs), other.instruction)
+            if same == (_plain(text), str(when), instruction) and (
+                other.off or other.next_at == next_at
+            ):
                 return other, None
         if len(kept) >= MOST:
             raise NotDone("提醒太多了，先清掉一些不用的")
@@ -195,17 +199,35 @@ def skip(
     return gone, _receipt(session, turn_id, reminder, "this_time", words, before)
 
 
-def as_usual(session: Session, turn_id: UUID | None, reminder: Reminder) -> Change:
-    """The days on which it was not wanted are over before their time."""
+def as_usual(
+    session: Session, turn_id: UUID | None, reminder: Reminder, days: Range | None = None
+) -> Change:
+    """Wanted after all on days on which it was not: on these, or on all of them."""
     before, when = _as_data(reminder), reminder.schedule
-    if not reminder.off:
-        raise NotDone("本来就是照常的")
+    off = when.off if when else ()
+    first, last = days or (date.min, date.max)
+    back = [(max(a, first), min(b, last)) for a, b in off if a <= last and b >= first]
+    if not back:
+        raise NotDone("那几天本来就是照常的")
+    kept = [(a, first - timedelta(days=1)) for a, b in off if a < first <= b]
+    kept += [(last + timedelta(days=1), b) for a, b in off if a <= last < b]
+    kept += [two for two in off if two[1] < first or two[0] > last]
+    reminder.schedule = replace(when, off=tuple(sorted(kept)))
+    reminder.next_at = _on_again(session, reminder, back)
+    words = f"{reminder.text}：{'、'.join(span(*two) for two in back)}也照常提醒"
+    before = {"id": reminder.id, "old": before, "single": None, "usual": None, "on": True}
+    return _receipt(session, turn_id, reminder, "this_time", words, before)
+
+
+def _on_again(session: Session, reminder: Reminder, days: Sequence[Range]) -> datetime:
+    """The next time when these days count again. A time of another day that was moved or
+    skipped stays so: only what these days bring back can be sooner."""
     zone = zone_of(session, reminder.user_id)
-    reminder.schedule = replace(when, off=())
-    reminder.next_at = reminder.schedule.next(now(), zone)
-    words = f"{reminder.text}：{'、'.join(span(*two) for two in when.off)}也照常提醒"
-    before = {"id": reminder.id, "old": before}
-    return _receipt(session, turn_id, reminder, "saved", words, before)
+    for at in reminder.schedule.times(now(), zone):
+        day = at.astimezone(zone).date()
+        if at >= reminder.next_at or any(first <= day <= last for first, last in days):
+            return min(at, reminder.next_at)
+    return reminder.next_at
 
 
 def undo_this_time(session: Session, change: Change) -> None:
@@ -217,11 +239,15 @@ def undo_this_time(session: Session, change: Change) -> None:
         usual = datetime.fromisoformat(before["usual"])
         if usual <= now():
             raise NotDone("原来的时间已经过去了，要的话重新设一个")
-        if days_ := before.get("off"):
-            reminder.off = [two for two in reminder.off if two != days_]
-            zone = zone_of(session, change.user_id)
-            usual = min(reminder.schedule.next(now(), zone), reminder.next_at or usual)
+        if off := before.get("off"):
+            reminder.off = [two for two in reminder.off if two != off]
+            first, last = map(date.fromisoformat, off)
+            usual = _on_again(session, reminder, [(first, last)])
         reminder.next_at = usual
+    if before.get("on"):
+        reminder.off = before["old"]["off"]
+        since = reminder.next_at - timedelta(microseconds=1)
+        reminder.next_at = reminder.schedule.next(since, zone_of(session, change.user_id))
     if before["single"] and (single := session.get(Reminder, before["single"])):
         single.ended_at, single.next_at = single.ended_at or now(), None
     if told := before["old"]["told_at"]:

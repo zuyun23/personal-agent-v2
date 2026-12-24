@@ -149,7 +149,7 @@ class ThisTime(BaseModel):
     )
     change: Literal["later", "earlier", "skip", "as_usual"] = Field(
         description="照对方的话选：说晚点、等会儿就是 later，说早点就是 earlier，不要拿几点去比；"
-        "skip 是不用了；as_usual 是之前说过不用的那几天又要照常了"
+        "skip 是不用了；as_usual 是之前说过不用的那几天又要照常了，只是其中几天就写 day、until"
     )
     time: str | None = Field(
         None, description="改到几点，照对方说的写，如 11:00；是早上还是晚上由程序按平时的时间算"
@@ -229,12 +229,16 @@ def change_this_time(session: Session, asking: Asking, wanted: ThisTime) -> Resu
     old = service.by_ref(session, asking.user_id, wanted.id)
     zone = ZoneInfo(asking.timezone)
     if wanted.change == "as_usual":
-        text = service.as_usual(session, asking.turn_id, old).text
+        days = (wanted.day, wanted.until or wanted.day) if wanted.day else None
+        text = service.as_usual(session, asking.turn_id, old, days).text
         return Result({"done": text, "next": _moment(asking, old.next_at)}, about=old.text)
     rang = wanted.which == "rang" and old.told_at is not None
     usual = old.told_at if rang else old.next_at
     if usual is None:
         raise NotDone("这条不重复，直接改它")
+    beyond = max(filter(None, (wanted.day, wanted.until)), default=None)
+    if wanted.change == "skip" and rang and beyond and beyond > usual.astimezone(zone).date():
+        rang = False  # Not only what rang today, but the days to come.
     if wanted.change == "skip" and not rang:
         return _skipped(session, asking, old, wanted)
     at = None if wanted.change == "skip" else _moved(usual.astimezone(zone), wanted, asking, rang)
