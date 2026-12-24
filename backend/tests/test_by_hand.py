@@ -99,6 +99,25 @@ def test_taken_back_and_then_asked_for_again(do, user, told, tea):
     assert told() == []
 
 
+def test_several_that_were_taken_back(do, user, told, tea):
+    """With two of them every question failed: it took the one for the subject of the other."""
+
+    def buy(text):
+        return lambda s: save(s, user, BY_CHAT, Said(500, "spent", "购物", text, _today())).receipt
+
+    for text in ("雨伞", "毛巾", "牙刷"):
+        id = do(buy(text)).id
+        do(lambda s, id=id: changes.undo(s, user, id, UNDO))
+    dearer = do(_cost(user, tea, 18000, BY_CHAT)).id
+    do(lambda s: changes.undo(s, user, dearer, UNDO))
+    assert [
+        word in line for word, line in zip(("雨伞", "毛巾", "牙刷", "买茶叶"), told(), strict=True)
+    ]
+    # Only the one that was asked for again is done with.
+    do(_cost(user, tea, 18000, BY_CHAT))
+    assert len(told()) == 3 and not any("买茶叶" in line for line in told())
+
+
 def test_notes_that_were_taken_away_are_not_brought_up(do, user, told):
     def work(s):
         kept = notes.add(s, user, BY_CHAT, "和小周分手了", said_at=clock.now())

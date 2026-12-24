@@ -114,19 +114,22 @@ def by_hand(
 ) -> list[Change]:
     """What the user did on the pages, not by asking for it: the last ones, oldest first. Not
     what was changed again since, by whatever way."""
-    first, later = aliased(Change), aliased(Change)
+    undone, later = aliased(Change), aliased(Change)
     # What was taken back was about the same as the change it took back.
-    undone = select(first.subject).where(
-        first.user_id == Change.user_id, Change.subject == func.concat("undo:", first.id)
-    )
-    again = select(later.id).where(
-        later.user_id == Change.user_id,
-        later.id > Change.id,
-        later.undone_at.is_(None),
-        later.subject.in_([Change.subject, func.coalesce(undone.scalar_subquery(), "")]),
+    about = func.coalesce(undone.subject, Change.subject)
+    again = (
+        select(later.id)
+        .where(later.user_id == Change.user_id, later.id > Change.id, later.undone_at.is_(None))
+        .where(later.subject.in_([Change.subject, about]))
+        .correlate(Change, undone)
     )
     found = session.scalars(
         select(Change)
+        .outerjoin(
+            undone,
+            (undone.user_id == Change.user_id)
+            & (Change.subject == func.concat("undo:", undone.id)),
+        )
         .where(Change.user_id == user_id, Change.turn_id.is_(None), Change.undone_at.is_(None))
         .where(Change.created_at > after, *(Change.kind.not_like(f"{kind}%") for kind in unsaid))
         .where(~again.exists())
