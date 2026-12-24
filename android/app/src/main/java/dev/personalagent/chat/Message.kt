@@ -24,8 +24,8 @@ data class Step(val verb: String, val about: String?, val ok: Boolean, val note:
 
 data class Picture(val id: String, val width: Int, val height: Int)
 
-/** The work of answering a question. */
-data class Turn(val id: String, val status: String, val error: String?) {
+/** The work of answering a question. [until] is when the model can be asked again, if that is known. */
+data class Turn(val id: String, val status: String, val error: String?, val until: Instant? = null) {
     val over: Boolean get() = status == "done" || status == "failed"
 }
 
@@ -69,6 +69,8 @@ data class Message(
             )
         }
 
-        fun turn(json: JSONObject) = Turn(json.getString("id"), json.getString("status"), json.text("error"))
+        fun turn(json: JSONObject) = Turn(json.getString("id"), json.getString("status"), json.text("error"), until(json))
+
+        fun until(json: JSONObject) = json.text("until")?.let { OffsetDateTime.parse(it).toInstant() }
     }
 }

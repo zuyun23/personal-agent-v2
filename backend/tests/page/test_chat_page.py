@@ -1,6 +1,8 @@
 """The chat on the web page."""
 
 import asyncio
+import re
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -84,6 +86,17 @@ async def test_a_failure_offers_another_try(serve, open_page):
         await page.click(".problem button")
         await expect(page.locator(".assistant .answer")).to_have_text("回来了。")
         await expect(page.locator("#messages .problem")).to_have_count(0)
+
+
+async def test_a_model_used_up_says_when_it_is_back(serve, open_page):
+    used_up = ModelError("HTTP 429", again=False, back_in=timedelta(days=1))
+    async with serve(FakeModel(used_up)) as device, open_page(device) as page:
+        await say(page, "在吗")
+        problem = page.locator("#messages .problem")
+        said = re.compile(r"没有完成：模型额度用完了，明天 \d\d:\d\d 恢复。")
+        await expect(problem).to_contain_text(said)
+        await page.reload()
+        await expect(problem).to_contain_text(said)
 
 
 async def test_older_messages_come_while_scrolling_up(serve, open_page):

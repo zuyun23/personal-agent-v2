@@ -130,7 +130,7 @@ const acts = {
       label: busy ? "等前面的先答完" : "已收到",
       moving: following,
       done: (message) => over({ status: "done" }, [message]),
-      failed: (error) => over({ status: "failed", error }, []),
+      failed: (why) => over({ status: "failed", ...why }, []),
     });
   },
   async retry(row, button) {

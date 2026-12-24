@@ -27,6 +27,7 @@ from app.domains.reminders.models import Reminder
 from app.domains.reminders.schedule import Schedule, moved
 from app.kernel import changes, notices
 from app.kernel.domain import Asking, Domain, Kit, agenda, briefs
+from app.llm.model import ModelError
 from tests.conftest import FakeModel, Says, call
 from tests.test_chat import Shelf
 
@@ -614,6 +615,37 @@ async def test_a_task_looks_things_up_and_writes(serve, db):
             user_id = session.scalar(select(Reminder.user_id))
             assert told(session, user_id) == [("苏州天气", "今天晴，2 到 9 度。天气网")]
             assert session.scalar(select(Reminder.next_at)) == at(25, 7, 30)
+
+
+async def test_a_task_waits_until_the_model_is_back(serve, db):
+    used_up = ModelError("HTTP 429", again=False, back_in=timedelta(minutes=40))
+    model = FakeModel(
+        *(Says("", call("save_task", TASK)), Says("好，每天 7:30 发你。")),
+        *(used_up, Says("今天晴，2 到 9 度。")),
+    )
+
+    async def resting():
+        with db.begin() as session:
+            return session.scalar(select(Turn.rests_until).where(Turn.status == "queued"))
+
+    async with serve(model, [domain()]) as device:
+        await device.ask("每天早上七点半告诉我苏州天气")
+        with clock.moved_to(at(24, 7, 30)):
+            until = await settled(device, resting)
+            assert until in (at(24, 8, 10), at(24, 8, 11))
+        with clock.moved_to(at(24, 8, 12)):
+            assert (await settled(device, lambda: unasked(device)))["text"].startswith("今天晴")
+        assert len(model.asked) == 4
+
+
+async def test_a_task_does_not_wait_for_a_model_that_comes_back_too_late(serve):
+    used_up = ModelError("HTTP 429", again=False, back_in=timedelta(days=3))
+    model = FakeModel(Says("", call("save_task", TASK)), Says("好，每天 7:30 发你。"), used_up)
+    async with serve(model, [domain()]) as device:
+        await device.ask("每天早上七点半告诉我苏州天气")
+        with clock.moved_to(at(24, 7, 30)):
+            said = await settled(device, lambda: unasked(device))
+        assert said["text"] == "苏州天气这次没有做：模型额度用完了。"
 
 
 async def test_nothing_to_say(serve, db):

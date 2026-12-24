@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -219,6 +220,26 @@ async def test_a_failure_can_be_tried_again(serve):
             assert "failed" not in [e["kind"] for e in again]
             assert written(again) == "回来了。"
         assert (await device.http.post(url)).status_code == 409
+
+
+async def test_a_model_used_up_says_when_it_is_back(serve):
+    used_up = ModelError("HTTP 429", again=False, back_in=timedelta(hours=2))
+    model = FakeModel(used_up, Says("回来了。"))
+    async with serve(model) as device:
+        message = await device.say("在吗")
+        last = (await device.events(message))[-1]
+        assert (last["kind"], last["error"]) == ("failed", "model")
+        assert len(model.asked) == 1  # No use to try it again right away.
+        turn = (await device.chat())["messages"][0]["turn"]
+        assert turn["until"] == last["until"]
+        away = datetime.fromisoformat(turn["until"]) - datetime.now(UTC)
+        assert timedelta(minutes=119) < away <= timedelta(minutes=121)
+        assert datetime.fromisoformat(turn["until"]).second == 0  # It is shown without them.
+        # Tried earlier all the same, it does not wait until then.
+        url = f"/api/turns/{message['turn']['id']}/retry"
+        assert (await device.http.post(url)).status_code == 202
+        assert written(await device.events(message, last["seq"])) == "回来了。"
+        assert (await device.chat())["messages"][0]["turn"]["until"] is None
 
 
 async def test_a_second_try_shows_the_steps_of_the_first(serve):

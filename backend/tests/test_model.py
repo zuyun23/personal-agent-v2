@@ -1,6 +1,7 @@
 """Reading the model's stream."""
 
 import json
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -111,3 +112,22 @@ async def test_thoughts_in_the_middle_of_an_answer_are_not_said():
     assert (await model(about).stream([], purpose="test")).text.startswith("正文里的")
     with pytest.raises(ModelError, match="empty"):
         await model(stream({"content": "好的。</think>"})).stream([], purpose="test")
+
+
+@pytest.mark.parametrize(
+    ("status", "said", "back_in"),
+    [
+        (429, "6570", 6570),
+        (429, "60", None),  # A busy moment. It may work by the next try.
+        (429, None, None),
+        (429, "Thu, 24 Dec 2026 22:51:00 GMT", None),
+        (503, "3600", None),
+    ],
+)
+async def test_how_long_the_provider_takes_no_more(status, said, back_in):
+    reply = httpx.Response(status, headers={"retry-after": said} if said else {})
+    with pytest.raises(ModelError) as raised:
+        await model(reply).stream([], purpose="test")
+    error = raised.value
+    assert error.back_in == (back_in and timedelta(seconds=back_in))
+    assert error.again is (back_in is None) and not error.its_own

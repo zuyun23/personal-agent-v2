@@ -1,5 +1,6 @@
 /** One message on screen, and for a question also the work of answering it. */
 
+import { sayMoment } from "../days.js";
 import { button, make } from "../dom.js";
 import { receiptList } from "../receipts.js";
 import { markdown } from "./markdown.js";
@@ -10,6 +11,9 @@ const FAILURES = {
   refused: "模型没有接受这次请求",
   internal: "服务器出了错",
 };
+
+const whyFailed = ({ error, until }) =>
+  until ? `模型额度用完了，${sayMoment(until)} 恢复` : (FAILURES[error] ?? FAILURES.internal);
 
 /** The same for the same content: a message kept by the database comes with its keys in another
  * order than one just made. */
@@ -73,7 +77,7 @@ export class Row {
     if (unsent) return make("p", "unsent", unsent);
     if (turn.status === "failed") {
       const again = button("重试", "quiet", () => this.acts.retry(this, again));
-      return make("p", "problem", `没有完成：${FAILURES[turn.error] ?? FAILURES.internal}。`, again);
+      return make("p", "problem", `没有完成：${whyFailed(turn)}。`, again);
     }
     if (turn.status === "done") return null;
     this.live ??= this.acts.answering(this);

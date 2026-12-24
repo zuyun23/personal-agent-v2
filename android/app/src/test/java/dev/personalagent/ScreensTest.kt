@@ -35,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -107,6 +108,18 @@ class ScreensTest {
         compose.onNodeWithText("再发一次").performClick()
         compose.onNodeWithText("修改").performClick()
         assertEquals(listOf("t1", "u1", "edit"), asked)
+    }
+
+    @Test
+    fun aModelUsedUpSaysWhenItIsBack() {
+        val turn = Message.turn(JSONObject("""{"id": "t1", "status": "failed", "error": "model", "until": "2026-12-25T06:51:00+08:00"}"""))
+        assertEquals(Instant.parse("2026-12-24T22:51:00Z"), turn.until)
+        // An older server does not say it.
+        assertEquals(null, Message.turn(JSONObject("""{"id": "t1", "status": "failed", "error": "model"}""")).until)
+        val state = Chat.State(listOf(question(1, "明天几点开会？", "failed").copy(turn = turn)), loaded = true)
+        compose.shoot("chat-used-up", tab = Tab.CHAT, page = chat(state))
+        compose.onNodeWithText("模型额度用完了", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("重试").assertIsDisplayed()
     }
 
     @Test

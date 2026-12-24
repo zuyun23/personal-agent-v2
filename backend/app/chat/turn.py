@@ -8,6 +8,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -52,7 +53,10 @@ class Turn:
             log.warning("turn %s goes on elsewhere", self._work.turn_id)
         except ModelError as error:
             log.warning("turn %s failed: %s", self._work.turn_id, error)
-            await self._fail("model" if error.again else "refused", start_over=not error.again)
+            away = error.again or error.back_in is not None
+            await self._fail(
+                "model" if away else "refused", start_over=not away, back_in=error.back_in
+            )
         except Exception:
             log.exception("turn %s failed", self._work.turn_id)
             await self._fail("internal", start_over=False)
@@ -139,12 +143,16 @@ class Turn:
         await self._db.run(lambda s: store.finish(s, self._work, seq, text))
         self._tell.tell()
 
-    async def _fail(self, error: str, *, start_over: bool) -> None:
+    async def _fail(
+        self, error: str, *, start_over: bool, back_in: timedelta | None = None
+    ) -> None:
         seq = self._tell.next_seq()
         while True:
             try:
                 await self._db.run(
-                    lambda s: store.fail(s, self._work, seq, error, start_over=start_over)
+                    lambda s: store.fail(
+                        s, self._work, seq, error, start_over=start_over, back_in=back_in
+                    )
                 )
                 break
             except Exception:

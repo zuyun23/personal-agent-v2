@@ -51,7 +51,7 @@ export class Live {
     on("text", ({ add }) => this.write(this.text + add));
     on("text_is", ({ text }) => this.write(text));
     on("done", ({ message }) => this.done(message));
-    on("failed", ({ error }) => this.failed(error));
+    on("failed", ({ error, until }) => this.failed({ error, until }));
     source.onerror = () => {
       // The browser would try again by itself, but from the start and without saying so.
       source.close();

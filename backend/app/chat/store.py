@@ -313,15 +313,28 @@ def _say_for(session: Session, turn: Turn, text: str) -> Message:
     return answer
 
 
-def fail(session: Session, work: Work, seq: int, error: str, *, start_over: bool) -> None:
+def fail(
+    session: Session,
+    work: Work,
+    seq: int,
+    error: str,
+    *,
+    start_over: bool,
+    back_in: timedelta | None = None,
+) -> None:
+    """`back_in` is how long the model will be away, when that is known."""
     lock_user(session, work.user_id)
     turn = session.get_one(Turn, work.turn_id, with_for_update=True)
     if turn.status != "running" or turn.attempts != work.attempt:
         return  # The answer was stored after all; only the word of it was lost.
-    if not turn.question_id and not start_over and turn.attempts < MOST_ATTEMPTS:
+    back = _full_minute(now() + back_in) if back_in else None
+    too_late = back and turn.expires_at and back > turn.expires_at
+    may_wait = not start_over and not too_late and turn.attempts < MOST_ATTEMPTS
+    if not turn.question_id and may_wait:
         # Nobody is waiting: the model may be back in a while.
-        turn.status, turn.rests_until = "queued", now() + RESTS[turn.attempts - 1]
+        turn.status, turn.rests_until = "queued", back or now() + RESTS[turn.attempts - 1]
         return
+    turn.rests_until = back
     if start_over:
         turn.transcript = []
         # Steps that stored something stay: a retry only tells of them, see `already_done`.
@@ -336,10 +349,23 @@ def _end_badly(session: Session, turn: Turn, seq: int, error: str) -> None:
         text = f"{turn.title}这次没有做成。"
         if error == "late":
             text = f"{turn.title}这次没有做：等到能做的时候，已经太晚了。"
+        elif error == "model" and turn.rests_until:
+            text = f"{turn.title}这次没有做：模型额度用完了。"
         _say_for(session, turn, text)
         notices.notify(session, turn.user_id, turn.key, "chat", turn.title or "", text)
     _close(session, turn)
-    add_event(session, turn.id, seq, "failed", {"error": error})
+    add_event(session, turn.id, seq, "failed", {"error": error, "until": _until(turn)})
+
+
+def _full_minute(at: datetime) -> datetime:
+    """The next one: said without the seconds, it is not to be too early."""
+    return (at + timedelta(seconds=59)).replace(second=0, microsecond=0)
+
+
+def _until(turn: Turn) -> str | None:
+    """Before this it is no use to try a failed one again."""
+    failed = turn.status == "failed" and turn.rests_until
+    return turn.rests_until.isoformat() if failed else None
 
 
 def plain(text: str) -> str:
@@ -364,7 +390,7 @@ def retry(session: Session, user_id: UUID, turn_id: UUID) -> Turn | None:
         update(Turn)
         .where(Turn.id == turn_id, Turn.user_id == user_id, Turn.status == "failed")
         .where(Turn.question_id.is_not(None))
-        .values(status="queued", error=None, started_at=None, finished_at=None)
+        .values(status="queued", error=None, rests_until=None, started_at=None, finished_at=None)
         .returning(Turn)
     )
     if turn is not None:
@@ -419,7 +445,12 @@ def shown(
     else:
         line |= {
             "client_id": str(message.client_id),
-            "turn": {"id": str(turn.id), "status": turn.status, "error": turn.error},
+            "turn": {
+                "id": str(turn.id),
+                "status": turn.status,
+                "error": turn.error,
+                "until": _until(turn),
+            },
             "receipts": receipts or [] if turn.answer_id is None else [],
             "pictures": [pictures.shown(picture) for picture in sent],
         }

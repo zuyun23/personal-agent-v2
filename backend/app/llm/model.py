@@ -6,6 +6,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -18,6 +19,8 @@ CONNECT_SECONDS = 10
 # The longest wait for the next piece. Thinking is streamed too, so silence means trouble.
 SILENCE_SECONDS = 45
 MAX_BYTES = 8_000_000
+# Told to wait longer than this, something is used up. Less is a busy moment, and tried again.
+BUSY_SECONDS = 300
 
 OnPiece = Callable[[str], Awaitable[None]]
 
@@ -35,11 +38,21 @@ class ModelError(Exception):
 
     `its_own` says whose fault it may be: of what was asked, or, when false, of a model that is
     away. Work in the background counts the first kind and gives up after a few; the second
-    kind it waits out, however long that takes."""
+    kind it waits out, however long that takes.
 
-    def __init__(self, reason: str, *, again: bool, its_own: bool = False) -> None:
+    `back_in` is for how long the provider takes no more, when it says so: what was paid for is
+    used up. Until then it is no use to ask."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        again: bool,
+        its_own: bool = False,
+        back_in: timedelta | None = None,
+    ) -> None:
         super().__init__(reason)
-        self.again, self.its_own = again, its_own
+        self.again, self.its_own, self.back_in = again, its_own, back_in
 
 
 @dataclass(frozen=True)
@@ -147,11 +160,12 @@ class HttpModel:
             async with self._http.stream("POST", "chat/completions", json=payload) as response:
                 if response.status_code != 200:
                     await response.aread()
-                    code = response.status_code
+                    code, back_in = response.status_code, _back_in(response)
                     raise ModelError(
-                        f"HTTP {code}",
-                        again=code in (408, 409, 429) or code >= 500,
+                        f"HTTP {code}" + (f", back in {back_in}" if back_in else ""),
+                        again=back_in is None and (code in (408, 409, 429) or code >= 500),
                         its_own=code in (400, 413, 422),
+                        back_in=back_in,
                     )
                 async for line in response.aiter_lines():
                     await reader.line(line)
@@ -167,6 +181,14 @@ class HttpModel:
             used.get("completion_tokens"),
         )
         return answer
+
+
+def _back_in(response: httpx.Response) -> timedelta | None:
+    said = response.headers.get("retry-after", "")
+    # Also said as a date, which nobody has been seen to do here. Longer than months is no answer.
+    seconds = int(said) if re.fullmatch(r"[0-9]{1,7}", said) else 0
+    used_up = response.status_code == 429 and seconds > BUSY_SECONDS
+    return timedelta(seconds=seconds) if used_up else None
 
 
 class _Reader:

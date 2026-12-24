@@ -365,8 +365,12 @@ class Chat(
                         event.type == "done" || event.type == "failed"
                     } ?: throw Offline()
                     drawing.cancelAndJoin()
-                    val message = reading { JSONObject(end.data).takeIf { end.type == "done" }?.let { Message.of(it.getJSONObject("message")) } }
-                    if (message != null) ended(turn, message) else failed(turn, JSONObject(end.data).text("error"))
+                    val told = JSONObject(end.data)
+                    if (end.type == "done") {
+                        ended(turn, reading { Message.of(told.getJSONObject("message")) })
+                    } else {
+                        failed(reading { Turn(turn, "failed", told.text("error"), Message.until(told)) })
+                    }
                     break
                 } catch (trouble: Trouble) {
                     // Followed again when that is mended.
@@ -411,9 +415,9 @@ class Chat(
         told(turn, message.text)
     }
 
-    private suspend fun failed(turn: String, error: String?) {
-        setTurn(Turn(turn, "failed", error))
-        told(turn, null)
+    private suspend fun failed(turn: Turn) {
+        setTurn(turn)
+        told(turn.id, null)
     }
 
     private suspend fun told(turn: String, text: String?) {

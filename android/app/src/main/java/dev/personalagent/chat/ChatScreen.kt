@@ -167,7 +167,7 @@ private fun Said(state: Chat.State, unsent: List<Unsent>, actions: ChatActions) 
                 Days.between(messages.getOrNull(messages.size - 2 - index)?.at, message.at, now, zone)?.let {
                     Text(it, Modifier.fillMaxWidth().padding(bottom = 14.dp), color = palette.soft, style = Tiny, textAlign = TextAlign.Center)
                 }
-                if (message.mine) Question(message, state.live[message.turn?.id], actions) else Answer(message, actions)
+                if (message.mine) Question(message, state.live[message.turn?.id], now, zone, actions) else Answer(message, actions)
             }
         }
         if (state.more) {
@@ -194,7 +194,7 @@ private fun Bubble(text: String, faint: Boolean = false) = Box(
 ) { SelectionContainer { Text(text) } }
 
 @Composable
-private fun Question(message: Message, live: Live?, actions: ChatActions) {
+private fun Question(message: Message, live: Live?, now: Instant, zone: ZoneId, actions: ChatActions) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         Pictures(message.pictures, message.text.isNotEmpty()) { actions.picture(it) }
         if (message.text.isNotEmpty()) Bubble(message.text)
@@ -203,7 +203,7 @@ private fun Question(message: Message, live: Live?, actions: ChatActions) {
             val turn = message.turn ?: return@Column
             if (turn.status == "failed") {
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    Text("没有完成：${FAILURES[turn.error] ?: "服务器出了错"}", style = Small, color = palette.problem)
+                    Text("没有完成：${whyFailed(turn, now, zone)}", Modifier.weight(1f, fill = false), style = Small, color = palette.problem)
                     Quiet("重试") { actions.retry(turn) }
                 }
             } else if (!turn.over) {
@@ -214,6 +214,9 @@ private fun Question(message: Message, live: Live?, actions: ChatActions) {
 }
 
 private val FAILURES = mapOf("model" to "模型一直没有回应", "refused" to "模型没有接受这次请求")
+
+private fun whyFailed(turn: Turn, now: Instant, zone: ZoneId): String =
+    turn.until?.let { "模型额度用完了，${Days.moment(it, now, zone)} 恢复" } ?: FAILURES[turn.error] ?: "服务器出了错"
 
 /** An answer on its way: what is happening, for how long, what was done, and the text so far. */
 @Composable
