@@ -205,17 +205,17 @@ async def test_the_month_and_the_one_before(serve, open_page, db, domains):
     async with serve(FakeModel(), domains) as device:
         life.money(db)
         async with open_page(device) as page:
-            await go(page, "关于我", "财务")
-            await expect(page.locator("#money .big")).to_have_text("3,527.90元")
-            await expect(page.locator("#money .months")).to_contain_text("12月")
+            await go(page, "关于我", "财务", "账目")
+            await expect(page.locator("#book .big")).to_have_text("3,527.90元")
+            await expect(page.locator("#book .months")).to_contain_text("12月")
             await expect(page.get_by_role("button", name="下个月")).to_be_disabled()
-            await expect(page.locator("#money .bars .note").first).to_have_text("住房")
+            await expect(page.locator("#book .bars .note").first).to_have_text("住房")
             await page.get_by_role("button", name="上个月").click()
-            await expect(page.locator("#money .big")).to_have_text("88元")
+            await expect(page.locator("#book .big")).to_have_text("88元")
             await page.get_by_role("button", name="上个月").click()
-            await expect(page.locator("#money")).to_contain_text("这个月还没有记账")
+            await expect(page.locator("#book")).to_contain_text("这个月还没有记账")
             await page.get_by_role("button", name="下个月").click()
-            await expect(page.locator("#money .big")).to_have_text("88元")
+            await expect(page.locator("#book .big")).to_have_text("88元")
 
 
 async def test_only_what_was_changed_is_sent(serve, open_page, db, domains):
@@ -223,8 +223,8 @@ async def test_only_what_was_changed_is_sent(serve, open_page, db, domains):
         with db.begin() as session:
             lunch = book.ref(life.say(session, "午饭", 25))
         async with open_page(device) as page:
-            await go(page, "关于我", "财务")
-            await page.click("#money >> text=午饭")
+            await go(page, "关于我", "财务", "账目")
+            await page.click("#book >> text=午饭")
             save = page.locator("#sheet").get_by_role("button", name="保存")
             await expect(save).to_be_disabled()
             await page.fill("#sheet input[inputmode=decimal]", "2.5.0")
@@ -236,9 +236,9 @@ async def test_only_what_was_changed_is_sent(serve, open_page, db, domains):
             assert (await device.http.patch(url, json={"text": "和小周吃饭"})).is_success
             await page.keyboard.press("Enter")
             await expect(page.locator("#sheet")).to_be_hidden()
-            row = page.locator("#money .open")
+            row = page.locator("#book .open")
             await expect(row).to_have_text("和小周吃饭购物26.50")
-            await page.locator("#money .told").get_by_role("button", name="撤销").click()
+            await page.locator("#book .told").get_by_role("button", name="撤销").click()
             await expect(row).to_have_text("和小周吃饭餐饮25")
 
 
@@ -247,16 +247,16 @@ async def test_what_was_paid_is_fixed_and_an_entry_goes(serve, open_page, db, do
         with db.begin() as session:
             life.pay(session, 36, "老街面馆", 12)
         async with open_page(device) as page:
-            await go(page, "关于我", "财务")
-            await page.click("#money >> text=老街面馆")
+            await go(page, "关于我", "财务", "账目")
+            await page.click("#book >> text=老街面馆")
             await expect(page.locator("#sheet-name")).to_have_text("今天 12:00，老街面馆")
             await expect(page.locator("#sheet input[inputmode=decimal]")).to_be_disabled()
             await page.locator("#sheet").get_by_text("收入", exact=True).click()
             await expect(page.locator("#sheet").get_by_text("分类")).to_be_hidden()
             await page.locator("#sheet").get_by_role("button", name="删掉这一笔").click()
-            await expect(page.locator("#money")).to_contain_text("这个月还没有记账")
-            await page.locator("#money .told").get_by_role("button", name="撤销").click()
-            await expect(page.locator("#money .big")).to_have_text("36元")
+            await expect(page.locator("#book")).to_contain_text("这个月还没有记账")
+            await page.locator("#book .told").get_by_role("button", name="撤销").click()
+            await expect(page.locator("#book .big")).to_have_text("36元")
 
 
 @pytest.mark.parametrize("answer, spent", [("^是同一笔", "28.50元"), ("^不是", "58.50元")])
@@ -266,12 +266,12 @@ async def test_perhaps_the_same_payment(serve, open_page, db, domains, answer, s
             life.say(session, "午饭", 30)
             life.pay(session, 28.5, "老街面馆", 12, 59)
         async with open_page(device) as page:
-            await go(page, "关于我", "财务")
-            await expect(page.locator("#money .totals")).to_contain_text("可能记重了")
-            await page.click("#money >> text=可能和另一笔是同一笔")
+            await go(page, "关于我", "财务", "账目")
+            await expect(page.locator("#book .totals")).to_contain_text("可能记重了")
+            await page.click("#book >> text=可能和另一笔是同一笔")
             await page.locator("#sheet").get_by_role("button", name=re.compile(answer)).click()
-            await expect(page.locator("#money .big")).to_have_text(spent)
-            await expect(page.locator("#money .totals")).not_to_contain_text("可能记重了")
+            await expect(page.locator("#book .big")).to_have_text(spent)
+            await expect(page.locator("#book .totals")).not_to_contain_text("可能记重了")
 
 
 async def test_told_in_the_chat_and_there_beside_it(serve, open_page, domains):
@@ -279,10 +279,10 @@ async def test_told_in_the_chat_and_there_beside_it(serve, open_page, domains):
     entry["day"] = "2026-12-23"
     model = FakeModel(Says("", call("save_entries", {"entries": [entry]})), Says("记好了。"))
     async with serve(model, domains) as device, open_page(device) as page:
-        await go(page, "关于我", "财务")
-        await expect(page.locator("#money")).to_contain_text("这个月还没有记账")
+        await go(page, "关于我", "财务", "账目")
+        await expect(page.locator("#book")).to_contain_text("这个月还没有记账")
         await say(page, "咖啡 18")
-        await expect(page.locator("#money .big")).to_have_text("18元")
+        await expect(page.locator("#book .big")).to_have_text("18元")
         await expect(page.locator(".assistant .answer")).to_have_text("记好了。")
 
 
@@ -506,6 +506,6 @@ async def test_words_of_others_are_shown_never_run(serve, open_page, db, domains
         async with open_page(device) as page:
             await go(page, "提醒")
             await expect(page.locator("#reminders .open")).to_contain_text("<img src=x")
-            await go(page, "关于我", "财务")
-            await expect(page.locator("#money .open")).to_contain_text("<b>饭</b>")
+            await go(page, "关于我", "财务", "账目")
+            await expect(page.locator("#book .open")).to_contain_text("<b>饭</b>")
             await expect(page.locator("#side img, #side b")).to_have_count(0)

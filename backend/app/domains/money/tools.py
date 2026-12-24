@@ -1,6 +1,7 @@
 import re
 from collections.abc import Iterable, Sequence
 from datetime import date as Day
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -8,26 +9,28 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.dates import short
 from app.core.errors import NotDone
-from app.domains.money import book
-from app.domains.money.book import Said, describe, ref, yuan
-from app.domains.money.models import TEXT, Entry
+from app.domains.money import balances, book, months
+from app.domains.money.book import Said, describe, ref
+from app.domains.money.models import PLACE, TEXT, Entry
 from app.domains.money.same import waiting
-from app.domains.money.totals import Totals, add_up, between, month_of
+from app.domains.money.totals import Totals, add_up, between, month_of, yuan
 from app.domains.money.words import CATEGORIES
 from app.kernel.domain import Asking, Result, Tool
 
-LISTED = 50
+LISTED, MONTH = 50, timedelta(days=31)
 
 GUIDE = """\
 # 记账
 - 对方说到自己花了、收到了一笔具体的钱，就直接用 save_entries 记，不用先问，也不用对方说“记账”。一句话里有几笔就一次记几笔。
 - 不记：问价格、想买还没买、打算、假设、一段时间的总数（“这个月大概花了三千”）、别人付的钱。只说了“三十多”这种范围，先问具体多少。
-- 花出去的是 spent；给父母的钱、红包、礼物也是 spent，分类用“人情”。工资、奖金、利息是 earned。退货、报销、别人分摊还回来的饭钱是 refund，分类用原来那笔的。自己账户之间转钱、还信用卡和花呗、借出去、还给别人是 moved_out；借进来、别人还的借款是 moved_in，这两种都不算收支。
+- 花出去的是 spent；给父母的钱、红包、礼物也是 spent，分类用“人情”。工资、奖金、利息是 earned。退货、报销、别人分摊还回来的饭钱是 refund，分类用原来那笔的。自己账户之间转钱（转一次只记这一笔）、还信用卡和花呗、借出去、还给别人是 moved_out；借进来、别人还的借款是 moved_in，这两种都不算收支。
 - 只记人民币。对方说的是外币，问实际扣了多少人民币，外币写在 text 里。
 - 账本里写着“付给某某”的，来自手机上的付款通知或导入的账单，钱已经算了。对方说起它是什么（“那单外卖是给同事点的”），就用 change_entry 补上 text，分类本来就对也要补，不要再记一笔；说的是几笔付款的合计（“两杯咖啡一共 50”，账上有两笔 25），就给那几笔各补一次。对方没提就不要追问，每次记完账都问一句很烦人；对方在查账、对账时可以一起说。
 - 工具返回 saved: false，就是没有记，因为账上有一笔看着一样。按对方的话判断：就是那一笔，用 change_entry 或 merge_entries；对方说了“又”“另外”，或者明显是另一件事，就再调用一次，把 if_another 抄进 confirm；判断不了就问对方，不要说记好了。
-- 合计、比较一律用 read_entries 或工具返回的数，不要自己加。问某段时间花了多少、花在哪，先查再答。
+- 合计、比较、平均一律用 read_entries 或工具返回的数，不要自己加。问某段时间花了多少、花在哪，先查再答；问平时一个月花多少、能剩多少，查最近几个月，用里面的“平均每月”。
+- 对方说某个地方现在有多少钱、欠多少（“招商卡里还有三万二”“花呗欠 1800”“房贷还剩 80 万”），用 save_balances；还清了就写 0。它和记账是两回事：“工资到账 9000，现在卡里有 41000”两样都记，只说花了、收到一笔就只记账，不要自己去改余额。房子、车、打算存多少、别人的钱都不算。
 - 对方想导入微信或支付宝的账单：在网页的“关于我”→“财务”里点“导入账单”，那里也写着怎么导出。
   收到的压缩包直接选，不用解开，有密码就在那里填；导错了能整份撤销。你自己导不了。"""
 
@@ -73,6 +76,29 @@ class MergeEntries(BaseModel):
     ids: list[str] = Field(
         min_length=2, max_length=10, description="说过的一笔和它的付款，或者一件事分几次付的"
     )
+
+
+class PlaceNow(BaseModel):
+    id: str | None = Field(None, description="［余额］里已经有的那一处，如 p3；新的一处不写")
+    name: str | None = Field(
+        None,
+        max_length=PLACE,
+        description="新的一处叫什么，短，如“招商卡”“余额宝”“花呗”；已有的只在改名时写",
+    )
+    owed: bool = Field(description="欠着的写 true：信用卡、花呗、贷款、欠别人的")
+    amount: Decimal | None = Field(
+        None,
+        ge=0,
+        max_digits=11,
+        decimal_places=2,
+        description="那里一共有多少或欠多少元，如 32000",
+    )
+    day: Day | None = Field(None, description="对方说的是哪天的数；不写就是今天")
+    remove: bool = Field(False, description="对方说不用再记这一处时写 true")
+
+
+class SaveBalances(BaseModel):
+    places: list[PlaceNow] = Field(min_length=1, max_length=10)
 
 
 class ReadEntries(BaseModel):
@@ -210,6 +236,60 @@ def in_words(totals: Totals) -> dict[str, Any]:
     return said
 
 
+def balances_in_words(session: Session, asking: Asking) -> list[str]:
+    """有：p1 招商卡 32,000.00 元（12月24日说的）、p2 余额宝 5,000.00 元（12月20日说的）；一共 37,000.00 元"""
+    today = asking.at.astimezone(ZoneInfo(asking.timezone)).date()
+    all_, lines = balances.held(session, asking.user_id), []
+    for verb, owed in (("有", False), ("欠", True)):
+        some = [one for one in all_ if one.place.owed == owed]
+        if some:
+            each = "、".join(
+                f"{balances.ref(one.place)} {one.place.name} {yuan(one.cents)} 元"
+                f"（{short(one.day, today)}说的）"
+                for one in some
+            )
+            lines.append(f"{verb}：{each}；一共 {yuan(sum(one.cents for one in some))} 元")
+    return lines
+
+
+def save_balances(session: Session, asking: Asking, wanted: SaveBalances) -> Result:
+    today = asking.at.astimezone(ZoneInfo(asking.timezone)).date()
+    for new in wanted.places:
+        place = balances.by_ref(session, asking.user_id, new.id) if new.id else None
+        if new.remove:
+            if place is None:
+                raise NotDone("要写 id，才知道不记哪一处")
+            balances.remove(session, asking.turn_id, place)
+            continue
+        balances.tell(
+            session,
+            asking.user_id,
+            asking.turn_id,
+            today,
+            place=place,
+            name=new.name,
+            owed=new.owed,
+            cents=None if new.amount is None else _cents(new.amount),
+            day=new.day,
+        )
+    now = balances_in_words(session, asking)
+    # All of them: the same card may be there under another name.
+    return Result({"现在": now or "没有记着的余额"}, note=f"{len(wanted.places)} 处")
+
+
+def _usual(session: Session, asking: Asking) -> dict[str, str]:
+    """What is usual, by the same months as on the page."""
+    today = asking.at.astimezone(ZoneInfo(asking.timezone)).date()
+    mean = months.usual(months.look(session, asking.user_id, today))
+    if mean is None:
+        return {}
+    named = "、".join(f"{first.month}月" for first in mean.months)
+    said = f"支出 {yuan(mean.spent)}"
+    if mean.earned is not None:
+        said += f"，收入 {yuan(mean.earned)}，剩 {yuan(mean.left)}"
+    return {f"平均每月（按{named}的账）": said}
+
+
 def read_entries(session: Session, asking: Asking, wanted: ReadEntries) -> Result:
     if wanted.last < wanted.first:
         raise NotDone("开始的日子晚于结束的日子")
@@ -220,6 +300,7 @@ def read_entries(session: Session, asking: Asking, wanted: ReadEntries) -> Resul
     data = {
         "单位": "元",
         **in_words(add_up(rows, waits)),
+        **(_usual(session, asking) if wanted.last - wanted.first > MONTH else {}),
         "笔数": f"共 {len(rows)} 笔" + (f"，列出最近 {LISTED} 笔" if len(rows) > LISTED else ""),
         "明细": [line(entry, zone, waits) for entry in rows[:LISTED]],
     }
@@ -258,6 +339,15 @@ def tools() -> list[Tool]:
             "并账",
             lambda w: _names(w.ids),
             work=merge_entries,
+            changes=True,
+        ),
+        Tool(
+            "save_balances",
+            "记余额：对方说某处现在有多少钱、欠多少。",
+            SaveBalances,
+            "记余额",
+            lambda w: _names([p.name or p.id or "" for p in w.places]),
+            work=save_balances,
             changes=True,
         ),
         Tool(

@@ -30,6 +30,7 @@ from app.domains.money.models import (
     PaymentNotice,
 )
 from app.domains.money.same import day_of, fits, live, near, same_way, waiting
+from app.domains.money.totals import yuan
 from app.domains.money.words import CATEGORIES, told_by
 from app.kernel.changes import Change, record
 
@@ -47,11 +48,6 @@ KINDS = {
 
 def zone_of(session: Session, user_id: UUID) -> ZoneInfo:
     return ZoneInfo(session.get_one(User, user_id).timezone)
-
-
-def yuan(cents: int) -> str:
-    sign, cents = "-" if cents < 0 else "", abs(cents)
-    return f"{sign}{cents // 100:,}.{cents % 100:02d}"
 
 
 def ref(entry: Entry) -> str:

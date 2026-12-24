@@ -3,9 +3,9 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from app.domains.money import api, book, imports, tools
+from app.domains.money import api, balances, book, imports, tools
 from app.domains.money.same import waiting
-from app.domains.money.totals import add_up, between, month_of
+from app.domains.money.totals import add_up, between, month_of, yuan
 from app.kernel.domain import Asking, Domain
 
 RECENT, OPEN = 5, 3
@@ -19,17 +19,19 @@ def brief(session: Session, asking: Asking) -> str:
     today = asking.at.astimezone(zone).date()
     first, last = month_of(today)
     rows = between(session, asking.user_id, min(first, today - LOOK_BACK), last)
+    there = tools.balances_in_words(session, asking)
+    there = ["［余额］", *there] if there else []
     if not rows:
-        return ""
+        return "\n".join(there)
     waits = waiting(session, rows)
     totals = add_up([entry for entry in rows if entry.day >= first], waits)
-    month = f"{today.month}月到今天支出 {book.yuan(totals.net)} 元"
+    month = f"{today.month}月到今天支出 {yuan(totals.net)} 元"
     if totals.unexplained:
-        month += f"，其中 {book.yuan(totals.unexplained)} 元没说明用途"
+        month += f"，其中 {yuan(totals.unexplained)} 元没说明用途"
     if totals.waiting:
-        month += f"，另有 {book.yuan(totals.waiting)} 元可能重复，没算进来"
+        month += f"，另有 {yuan(totals.waiting)} 元可能重复，没算进来"
     if totals.earned:
-        month += f"；收入 {book.yuan(totals.earned)} 元"
+        month += f"；收入 {yuan(totals.earned)} 元"
     lines = ["［账本］", month + "。", "最近几笔："]
     recent = rows[:RECENT]
     lines += [f"- {tools.line(entry, zone, waits)}" for entry in recent]
@@ -37,7 +39,7 @@ def brief(session: Session, asking: Asking) -> str:
     if unclear:
         lines.append(f"更早还有 {len(unclear)} 笔没弄清的付款：")
         lines += [f"- {tools.line(entry, zone, waits)}" for entry in unclear[:OPEN]]
-    return "\n".join(lines)
+    return "\n".join(lines + there)
 
 
 def domain() -> Domain:
@@ -54,6 +56,8 @@ def domain() -> Domain:
             "money.merged": book.undo_merged,
             "money.sorted": book.undo_sorted,
             "money.imported": imports.undo_imported,
+            "money.balance": balances.undo_told,
+            "money.place_removed": balances.undo_removed,
         },
         router=api.router,
     )

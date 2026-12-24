@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.clock import now
 from app.core.db import Base
 
-TEXT, PAYEE = 60, 40
+TEXT, PAYEE, PLACE = 60, 40, 20
 # Which way the money went.
 OUT = ("spent", "moved_out")
 IN = ("earned", "refund", "moved_in", "received")
@@ -18,6 +18,8 @@ IN = ("earned", "refund", "moved_in", "received")
 SPENDING = ("spent", "refund")
 # WeChat Pay and Alipay write their bills in the time of China.
 CHINA = ZoneInfo("Asia/Shanghai")
+# Whose bills and notices are read.
+APPS = {"wechat": "微信", "alipay": "支付宝"}
 
 
 class Entry(Base):
@@ -70,6 +72,43 @@ class Entry(Base):
     def explained(self) -> bool:
         """Whether it is known what it was for, if only from the kind of shop."""
         return bool(self.text or self.category)
+
+
+class Place(Base):
+    """Where the user has money, or to whom they owe some: a card, 余额宝, 花呗, a loan. Nothing
+    here is worked out from the payments: it is what the user said, and when."""
+
+    __tablename__ = "places"
+    __table_args__ = (
+        Index(
+            "uq_places_user_id_name",
+            "user_id",
+            "name",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(PLACE))
+    owed: Mapped[bool]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    ended_at: Mapped[datetime | None]
+
+
+class Balance(Base):
+    """How much it was on one day. The latest day counts; the ones before stay, to see how it
+    went."""
+
+    __tablename__ = "balances"
+    __table_args__ = (CheckConstraint("cents >= 0", name="cents"),)
+
+    place_id: Mapped[int] = mapped_column(
+        ForeignKey("places.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(primary_key=True)
+    cents: Mapped[int] = mapped_column(BigInteger)
 
 
 class Bill(Base):

@@ -8,6 +8,7 @@ import { $, face, make, reveal } from "./dom.js";
 import { listen } from "./news.js";
 import { Notices } from "./notices.js";
 import { about } from "./pages/about.js";
+import { book } from "./pages/book.js";
 import { memory } from "./pages/memory.js";
 import { money } from "./pages/money.js";
 import { people } from "./pages/people.js";
@@ -17,11 +18,16 @@ import { belongsTo, call, wait, whenNobody, whose } from "./server.js";
 import { close as closeSheet } from "./sheet.js";
 
 let notices;
+const entries = book(ask);
 // By their name in the address. All but the reminders belong to 关于我.
 const PAGES = {
   reminders: reminders((ref) => notices.handled(ref), ask),
   about: about(ask),
-  money: money(ask),
+  money: money(ask, (month, category) => {
+    entries.go(month, category);
+    location.hash = "#book";
+  }),
+  book: entries,
   people: people(ask),
   topic: topic(ask),
   memory: memory(ask),

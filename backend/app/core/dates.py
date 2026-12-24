@@ -70,5 +70,10 @@ def away(when: date, today: date) -> str:
     return f"{near}，星期{WEEKDAYS[when.weekday()]}"
 
 
+def short(day: date, today: date) -> str:
+    """12月9日, or 2025年12月9日 when that is not this year."""
+    return ("" if day.year == today.year else f"{day.year}年") + f"{day.month}月{day.day}日"
+
+
 def written(day: date) -> str:
     return f"{day.year}年{day.month}月{day.day}日"

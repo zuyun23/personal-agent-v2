@@ -18,8 +18,8 @@ from app.core.clock import now
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
-from app.domains.money import bill_files, bills, book, imports, notices
-from app.domains.money.models import TEXT, Entry
+from app.domains.money import balances, bill_files, bills, book, imports, months, notices
+from app.domains.money.models import APPS, TEXT, Entry
 from app.domains.money.notices import Told
 from app.domains.money.same import waiting
 from app.domains.money.tools import CATEGORIES, Category, Kind
@@ -105,6 +105,102 @@ def month(
             "entries": [_shown(entry, waits) | told[entry.id] for entry in rows],
             "bills": imports.kept(session, me.user_id),
         }
+
+
+@router.get("/overview")
+def overview(me: Me, db: Db) -> dict[str, Any]:
+    with db.begin() as session:
+        today = now().astimezone(book.zone_of(session, me.user_id)).date()
+        found = months.look(session, me.user_id, today)
+        mean = months.usual(found)
+        return {
+            "places": [_place(one) for one in balances.held(session, me.user_id)],
+            "month": _going(found) if found.looked_at else None,
+            "usual": mean
+            and {
+                "months": [f"{first:%Y-%m}" for first in mean.months],
+                "spent": mean.spent,
+                "earned": mean.earned,
+                "left": mean.left,
+            },
+            "months": [
+                {
+                    "month": f"{one.first:%Y-%m}",
+                    "entries": one.entries,
+                    "spent": one.totals.net,
+                    "earned": one.totals.earned,
+                    "fair": one.fair,
+                    "reason": months.reason(one, mean, today),
+                }
+                for one in found.all
+            ],
+        }
+
+
+def _place(one: balances.Held) -> dict[str, Any]:
+    return {
+        "id": balances.ref(one.place),
+        "name": one.place.name,
+        "owed": one.place.owed,
+        "cents": one.cents,
+        "day": one.day.isoformat(),
+    }
+
+
+def _going(found: months.Months) -> dict[str, Any]:
+    """The month that is looked at, day by day, beside the one before."""
+    this, course = found.looked_at, months.course(found)
+    return {
+        "month": f"{this.first:%Y-%m}",
+        "days": this.last.day,
+        "spent": this.totals.net,
+        "earned": this.totals.earned,
+        "received": this.totals.received,
+        "waiting": this.totals.waiting,
+        "categories": [{"name": n, "cents": c} for n, c in this.totals.categories.items()],
+        "ends": [{"app": APPS[app], "day": day.isoformat()} for app, day in found.ends],
+        "line": course.line,
+        "before": course.before,
+        "compared": course.compared
+        and dict(zip(("day", "now", "before"), course.compared, strict=True)),
+    }
+
+
+class Telling(BaseModel):
+    cents: int = Field(ge=0, lt=10**11)
+
+
+@router.patch("/places/{ref}")
+def tell(ref: str, new: Telling, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    """How much there is now."""
+
+    def do(session: Session) -> Change | None:
+        today = now().astimezone(book.zone_of(session, me.user_id)).date()
+        place = balances.by_ref(session, me.user_id, ref)
+        _, change = balances.tell(session, me.user_id, None, today, place=place, cents=new.cents)
+        return change
+
+    return _receipt(me, db, hub, do)
+
+
+@router.delete("/places/{ref}")
+def no_longer(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    def do(session: Session) -> Change:
+        return balances.remove(session, None, balances.by_ref(session, me.user_id, ref))
+
+    return _receipt(me, db, hub, do)
+
+
+def _receipt(me: Me, db: Database, hub: News, do: Callable[[Session], Change | None]):
+    try:
+        with db.begin() as session:
+            lock_user(session, me.user_id)
+            change = do(session)
+            answer = {"receipt": changes.shown(change) if change else None}
+    except NotDone as reason:
+        raise HTTPException(409, str(reason)) from None
+    hub.tell(me.user_id)
+    return answer
 
 
 @router.post("/notices")

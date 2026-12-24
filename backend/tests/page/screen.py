@@ -26,7 +26,9 @@ async def say(page, text):
     await page.keyboard.press("Enter")
 
 
-async def go(page, name, further=None):
-    await page.get_by_role("navigation").get_by_role("link", name=name).click()
+async def go(page, name, further=None, tab=None):
+    await page.locator("#tabs").get_by_role("link", name=name).click()
     if further:
         await page.locator("#about").get_by_role("link", name=further).click()
+    if tab:
+        await page.locator(".sides:visible").get_by_role("link", name=tab).click()

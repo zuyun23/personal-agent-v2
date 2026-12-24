@@ -36,9 +36,9 @@ def file(content, name="微信支付账单.zip"):
 
 async def test_from_an_empty_book_to_a_full_one_and_back(serve, open_page, domains):
     async with serve(FakeModel(), domains) as device, open_page(device) as page:
-        await go(page, "关于我", "财务")
-        sheet, told = page.locator("#sheet"), page.locator("#money .told")
-        await page.locator("#money .body > .buttons button").click()
+        await go(page, "关于我", "财务", "账目")
+        sheet, told = page.locator("#sheet"), page.locator("#book .told")
+        await page.locator("#book .body > .buttons button").click()
         await sheet.get_by_text("怎么从微信导出").click()
         await expect(sheet).to_contain_text("用于个人对账")
 
@@ -57,23 +57,23 @@ async def test_from_an_empty_book_to_a_full_one_and_back(serve, open_page, domai
         # It leads to the month of the bill, and says what was left out.
         await expect(sheet).to_be_hidden()
         await expect(told).to_contain_text("新记 3 笔。没有记 1 笔：自己账户之间转的 1 笔")
-        await expect(page.locator("#money .months strong")).to_have_text("11月")
-        await expect(page.locator("#money .big")).to_have_text("76元")
+        await expect(page.locator("#book .months strong")).to_have_text("11月")
+        await expect(page.locator("#book .big")).to_have_text("76元")
         await told.get_by_role("button", name="撤销").click()
         await expect(sheet).to_contain_text("会从账本里去掉 3 笔")
         await sheet.get_by_role("button", name="撤销这次导入").click()
-        await expect(page.locator("#money")).to_contain_text("这个月还没有记账")
+        await expect(page.locator("#book")).to_contain_text("这个月还没有记账")
 
 
 async def test_a_whole_shop_and_only_one_category(serve, open_page, domains):
     async with serve(FakeModel(), domains) as device, open_page(device) as page:
         await device.http.post("/api/money/bills", content=wechat_csv(ROWS))
-        await go(page, "关于我", "财务")
+        await go(page, "关于我", "财务", "账目")
         await page.get_by_role("button", name="上个月").click()
-        await page.locator("#money .bars button", has_text="未分类").click()
-        await expect(page.locator("#money .only")).to_contain_text("只看未分类，2 笔")
-        await expect(page.locator("#money .open")).to_have_count(2)
-        await page.locator("#money .open").last.click()
+        await page.locator("#book .bars button", has_text="未分类").click()
+        await expect(page.locator("#book .only")).to_contain_text("只看未分类，2 笔")
+        await expect(page.locator("#book .open")).to_have_count(2)
+        await page.locator("#book .open").last.click()
         sheet = page.locator("#sheet")
         await expect(sheet).to_contain_text("账单上写着：红烧牛肉面")
         await expect(sheet).to_contain_text("来自微信账单（11月1日到11月30日）")
@@ -82,10 +82,10 @@ async def test_a_whole_shop_and_only_one_category(serve, open_page, domains):
         await sheet.get_by_text("餐饮", exact=True).click()
         await expect(everywhere).to_have_text("付给街角小店的都算餐饮")
         await everywhere.click()
-        await expect(page.locator("#money .told")).to_contain_text("付给街角小店的 2 笔都算餐饮")
+        await expect(page.locator("#book .told")).to_contain_text("付给街角小店的 2 笔都算餐饮")
         # Nothing is left of what was looked at.
-        await expect(page.locator("#money .only")).to_have_count(0)
-        await expect(page.locator("#money .open")).to_have_count(3)
+        await expect(page.locator("#book .only")).to_have_count(0)
+        await expect(page.locator("#book .open")).to_have_count(3)
 
 
 async def test_a_bill_is_taken_out_with_what_the_user_decides(serve, open_page, db, domains):
@@ -98,7 +98,7 @@ async def test_a_bill_is_taken_out_with_what_the_user_decides(serve, open_page, 
             if entry["payee"] == "街角小店":
                 new = {"text": f"{entry['cents']} 分的面"}
                 await device.http.patch(f"/api/money/entries/{entry['id']}", json=new)
-        await go(page, "关于我", "财务")
+        await go(page, "关于我", "财务", "账目")
         await page.get_by_role("button", name="上个月").click()
         await page.get_by_role("button", name="导入记录").click()
         sheet = page.locator("#sheet")
@@ -109,17 +109,17 @@ async def test_a_bill_is_taken_out_with_what_the_user_decides(serve, open_page, 
         await expect(sheet).to_contain_text("还有 2 笔你后来改过，会留下")
         await sheet.get_by_label("2200 分的面").check()
         await sheet.get_by_role("button", name="撤销这次导入").click()
-        await expect(page.locator("#money .told")).to_contain_text("已撤销")
-        await expect(page.locator("#money .open")).to_have_count(2)
-        await expect(page.locator("#money .big")).to_have_text("54元")
+        await expect(page.locator("#book .told")).to_contain_text("已撤销")
+        await expect(page.locator("#book .open")).to_have_count(2)
+        await expect(page.locator("#book .big")).to_have_text("54元")
         await expect(page.get_by_role("button", name="导入记录")).to_have_count(0)
 
 
 async def test_the_answer_got_lost(serve, open_page, domains):
     async with serve(FakeModel(), domains) as device, open_page(device) as page:
-        await go(page, "关于我", "财务")
+        await go(page, "关于我", "财务", "账目")
         await page.route("**/api/money/bills", lambda route: route.abort())
-        await page.locator("#money").get_by_role("button", name="导入账单").click()
+        await page.locator("#book").get_by_role("button", name="导入账单").click()
         sheet = page.locator("#sheet")
         await sheet.locator("input[type=file]").set_input_files(file(wechat_csv(ROWS), "账单.csv"))
         await sheet.get_by_role("button", name="导入", exact=True).click()

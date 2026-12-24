@@ -1,6 +1,5 @@
 /** Who the user is, as far as the assistant knows, and the sides of their life. */
 
-import { today } from "../days.js";
 import { button, make } from "../dom.js";
 import { icon } from "../icons.js";
 import { call } from "../server.js";
@@ -15,13 +14,13 @@ export function about(ask) {
   const page = new Page("about", {
     title: "关于我",
     read: async () => {
-      const [known, book] = await Promise.all([readKnown(), call("GET", `/money?month=${today().slice(0, 7)}`)]);
-      return { known, book };
+      const [known, money] = await Promise.all([readKnown(), call("GET", "/money/overview")]);
+      return { known, money };
     },
-    draw: ({ known, book }) => {
+    draw: ({ known, money }) => {
       const all = allNotes(known);
       const topics = known.topics.filter(({ key }) => key !== "money");
-      const areas = [moneyArea(book), peopleArea(known), ...topics.map((topic) => topicArea(known, topic))];
+      const areas = [moneyArea(money), peopleArea(known), ...topics.map((topic) => topicArea(known, topic))];
       return [...who(known, all), make("ul", "areas", ...areas.filter(Boolean))];
     },
   });

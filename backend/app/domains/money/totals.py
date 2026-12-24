@@ -11,6 +11,11 @@ from sqlalchemy.orm import Session
 from app.domains.money.models import SPENDING, Entry
 
 
+def yuan(cents: int) -> str:
+    sign, cents = "-" if cents < 0 else "", abs(cents)
+    return f"{sign}{cents // 100:,}.{cents % 100:02d}"
+
+
 @dataclass
 class Totals:
     """In cents. Refunds are taken off what was spent, on the day they came."""

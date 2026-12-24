@@ -23,6 +23,17 @@ LAYERS = [
 ]
 # Inside kernel, in this order. (api is what the pages of all layers share.)
 KERNEL = [("changes", "notices", "topics"), ("domain",), ("loop", "api")]
+# The same inside the one domain that is large.
+MONEY = [
+    ("models",),
+    ("words", "same", "lines", "totals", "bill_files"),
+    ("book", "months", "balances", "bill_rules"),
+    ("notices", "imports"),
+    ("bills",),
+    ("tools",),
+    ("api",),
+    ("domain",),
+]
 
 
 def name_of(path: Path) -> str:
@@ -86,14 +97,13 @@ def test_only_the_list_knows_the_domains():
         assert known <= {unit(module)} or module == "app.areas", module
 
 
-def test_the_kernel_is_in_order():
-    order = {name: number for number, names in enumerate(KERNEL) for name in names}
-    for module in MODULES:
-        if module.startswith("app.kernel."):
-            for other in imports(module):
-                if other.startswith("app.kernel."):
-                    mine, theirs = module.split(".")[2], other.split(".")[2]
-                    assert order[theirs] < order[mine], f"{module} must not import {other}"
+@pytest.mark.parametrize("package, names", [("app.kernel", KERNEL), ("app.domains.money", MONEY)])
+def test_the_order_inside(package, names):
+    order = {f"{package}.{name}": number for number, some in enumerate(names) for name in some}
+    assert order.keys() == {module for module in MODULES if module.startswith(f"{package}.")}
+    for module in order:
+        for other in imports(module) & order.keys():
+            assert order[other] < order[module], f"{module} must not import {other}"
 
 
 def test_there_are_no_circles():
@@ -147,9 +157,10 @@ WEB_LAYERS = [
 ]
 # Inside a folder, in this order.
 WEB_INSIDE = [
-    {"markdown.js", "pictures.js", "outbox.js", "page.js"},
+    {"markdown.js", "pictures.js", "outbox.js", "page.js", "amounts.js", "charts.js"},
     {"steps.js", "compose.js", "noted.js", "bills.js"},
-    {"live.js", "row.js", "reminders.js", "money.js", "people.js", "topic.js", "memory.js"},
+    {"live.js", "row.js"}
+    | {"reminders.js", "money.js", "book.js", "people.js", "topic.js", "memory.js"},
     {"chat.js", "about.js"},
 ]
 

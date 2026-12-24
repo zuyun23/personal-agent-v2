@@ -34,7 +34,6 @@ WIDE, LONG = 20, 200
 
 App = Literal["wechat", "alipay"]
 Way = Literal["in", "out", "neither"]
-NAMES: dict[str, str] = {"wechat": "微信", "alipay": "支付宝"}
 
 # What each column is called, in the versions seen.
 COLUMNS: dict[App, dict[str, tuple[str, ...]]] = {

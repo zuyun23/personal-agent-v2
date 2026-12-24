@@ -4,7 +4,6 @@ one of them out again."""
 from collections import defaultdict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -12,24 +11,21 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import now
+from app.core.dates import short
 from app.core.errors import NotDone
-from app.domains.money.bill_files import NAMES
 from app.domains.money.book import put_back, state
 from app.domains.money.lines import from_phone, in_bills, paid_back, these, these_ids, was_paid
-from app.domains.money.models import CHINA, Bill, Entry, PaymentNotice
+from app.domains.money.models import APPS, CHINA, Bill, Entry, PaymentNotice
 from app.kernel.changes import Change
 
 
 def days(bill: Bill) -> str:
-    def named(day: date) -> str:
-        year = "" if day.year == now().astimezone(CHINA).year else f"{day.year}年"
-        return f"{year}{day.month}月{day.day}日"
-
-    return f"{named(bill.first)}到{named(bill.last)}"
+    today = now().astimezone(CHINA).date()
+    return f"{short(bill.first, today)}到{short(bill.last, today)}"
 
 
 def called(bill: Bill) -> str:
-    return f"{NAMES[bill.app]}账单（{days(bill)}）"
+    return f"{APPS[bill.app]}账单（{days(bill)}）"
 
 
 def kept(session: Session, user_id: UUID) -> list[dict[str, Any]]:

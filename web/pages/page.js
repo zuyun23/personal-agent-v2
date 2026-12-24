@@ -12,8 +12,9 @@ import { open } from "../sheet.js";
 export class Page {
   /** `read` gets it from the server, `draw` makes the elements of it. Both `title` and `draw`
    * may need to know `which`: what stands behind the name in the address, "health" in
-   * #topic/health. `under` is for a page that belongs to 关于我 and leads back there. */
-  constructor(id, { title, under = false, read, draw }) {
+   * #topic/health. `under` is for a page that belongs to 关于我 and leads back there. `tabs` are
+   * the names and addresses of the pages that make up one side of it, this one among them. */
+  constructor(id, { title, under = false, tabs = [], read, draw }) {
     this.name = make("h1", "", typeof title === "string" ? title : "");
     this.name.tabIndex = -1;
     const head = make("div", "head", this.name);
@@ -21,6 +22,15 @@ export class Page {
       const back = make("a", "back", icon("back"), "关于我");
       back.href = "#about";
       head.prepend(back);
+    }
+    this.tabs = tabs.map(([words, at]) => Object.assign(make("a", "", words), { href: at }));
+    // Where they all have the same heading, it is the tab that says which page this is.
+    this.tab = this.tabs.find(({ hash }) => hash === `#${id}`);
+    if (this.tab) {
+      this.tab.setAttribute("aria-current", "page");
+      const bar = make("nav", "sides", ...this.tabs);
+      bar.setAttribute("aria-label", title);
+      head.append(bar);
     }
     this.problem = make("p", "note");
     this.body = make("div", "body", make("p", "waiting", "正在读…"));
@@ -45,7 +55,9 @@ export class Page {
 
   show(on, which) {
     // Going back finds the page where it was; going in begins at the top.
-    if (this.visible && !on) this.top = this.under ? 0 : this.content.scrollTop;
+    const stays = !this.under || this.tabs.some(({ hash }) => location.hash.split("/")[0] === hash);
+    if (!on && !stays) this.top = 0;
+    else if (!on && this.visible) this.top = this.content.scrollTop;
     const enters = on && !this.visible;
     this.visible = on;
     this.element.hidden = !on;
@@ -61,7 +73,7 @@ export class Page {
   /** For those who hear the page: where they are now. It may not be known yet what it is called. */
   focus() {
     this.unsaid = !this.name.textContent;
-    if (!this.unsaid) this.name.focus({ preventScroll: true });
+    if (!this.unsaid) (this.tab ?? this.name).focus({ preventScroll: true });
   }
 
   /** What is shown may be old. Read when it is seen, not before. */
@@ -98,7 +110,7 @@ export class Page {
     const now = JSON.stringify([this.value, this.which, today()]);
     if (now === this.drawn && !anyway) return;
     this.drawn = now;
-    const places = () => [...this.body.querySelectorAll("button, a")];
+    const places = () => [...this.body.querySelectorAll("button, a, input")];
     const called = (place) => place?.getAttribute("aria-label") ?? place?.textContent;
     const before = places();
     const at = before.indexOf(document.activeElement);

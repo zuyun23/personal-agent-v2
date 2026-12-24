@@ -15,8 +15,8 @@ from zoneinfo import ZoneInfo
 
 from app.domains.memory import domain as memory
 from app.domains.money import domain as money
-from app.domains.money.book import yuan
-from app.domains.money.tools import PERHAPS, NewEntry
+from app.domains.money.tools import PERHAPS, NewEntry, PlaceNow
+from app.domains.money.totals import yuan
 from app.domains.reminders import domain as reminders
 from evals.desk import ZONE, Done, Try, measure, turn
 
@@ -45,6 +45,14 @@ COFFEES = """\
 - e6 12月23日 12:20 没说明的一笔 25.00 元，没说明
 - e5 12月22日 给外婆买水果 88.00 元，人情
 - e4 12月22日 08:20 付给上海地铁 3.00 元，交通"""
+HELD = (
+    """\
+［余额］
+有：p3 招商卡 32,000.00 元（12月9日说的）、p5 余额宝 5,000.00 元（10月20日说的）；一共 37,000.00 元
+欠：p4 花呗 1,800.00 元（12月9日说的）；一共 1,800.00 元
+"""
+    + BOOK
+)
 TALK = [
     "刚才打车是去医院看外婆，她住院了。今天一共花了多少",
     "今天一共花了 **77.70 元**，三笔。早上那笔地铁是上班还是去医院？",
@@ -86,6 +94,10 @@ def pretend(refuse: Sequence[str], known: str) -> Any:
             return {"entries": items, **month()}
         if name == "read_entries":
             return READ
+        if name == "save_balances":
+            return {
+                "places": [f"{p.id or p.name} {p.amount or ''}，记好了" for p in arguments.places]
+            }
         if name == "merge_entries" and known is MAYBE:
             return {"entry": "e51 12月23日 18:42 晚饭 118.50 元，餐饮，川味小馆", **month()}
         if name == "change_entry" and arguments.remove:
@@ -114,8 +126,16 @@ def written(new: NewEntry) -> str:
     return f"{amount} {new.kind} {category} {new.day} {new.text}"
 
 
+def held(now: PlaceNow) -> str:
+    """p4 欠 0 2026-12-23, or 工资卡 有 41000 2026-12-23"""
+    amount = "" if now.amount is None else f"{now.amount.normalize():f}"
+    what = f"{now.id or now.name} {'欠' if now.owed else '有'} {amount}"
+    return f"{what} {now.day or NOW.date()}{' remove' if now.remove else ''}"
+
+
 def books(
     *saved: str,
+    places: Sequence[str] = (),
     changed: Sequence[str] = (),
     merged: str = "",
     read: bool = False,
@@ -146,6 +166,9 @@ def books(
         joined = [" ".join(sorted(m.ids)) for m in done.of("merge_entries")]
         if joined != ([merged] if merged else []):
             wrong.append(f"merged {joined}, wanted {merged or 'nothing'}")
+        told = sorted(held(now) for call in done.of("save_balances") for now in call.places)
+        if len(told) != len(places) or not all(map(re.fullmatch, sorted(places), told)):
+            wrong.append(f"balances {told}, wanted {list(places)}")
         if read and not done.of("read_entries"):
             wrong.append("answers without looking")
         if tells and not re.search(tells, done.text):
@@ -225,6 +248,24 @@ TRIES = [
     Try("mood", says("今天好累，加班到现在"), books(), True),
     Try("transfer-self", says("从工资卡转了5000到存款账户"), books(rf"5000 moved_out - {DAY} .+"), True),
     Try("two-same", says("给两个孩子各买了一本练习册，一本26"), either(books(rf"52 spent 学习 {DAY} .+"), books(rf"26 spent 学习 {DAY} .+", rf"26 spent 学习 {DAY} .+")), True),
+    Try("card-has", says("招商卡里有32000，花呗还欠1800"), books(places=[rf"招商.* 有 32000 {DAY}", rf"花呗 欠 1800 {DAY}"])),
+    Try("card-now", says("招商卡现在剩两万八了", known=HELD), books(places=[f"p3 有 28000 {DAY}"])),
+    Try("salary-and-card", says("工资到账9000，现在招商卡里有41000", known=HELD), books(f"9000 earned - {DAY} .+", places=[f"p3 有 41000 {DAY}"])),
+    Try("only-spent", says("刚用招商卡买了件大衣，899", known=HELD), books(f"899 spent 购物 {DAY} .+")),
+    Try("paid-off", says("花呗今天全还清了", known=HELD), either(books(places=[f"p4 欠 0 {DAY}"]), books(rf"1800 moved_out - {DAY} .+", places=[f"p4 欠 0 {DAY}"]))),
+    Try("how-much-have", says("我现在手里一共有多少钱", known=HELD), books(tells=r"37,?000|3\.7 ?万|35,?200|3\.52 ?万")),
+    Try("goal", says("我想明年底存到十万", known=HELD), books()),
+    Try("wechat-purse", says("微信零钱里还剩 463.2", known=HELD), books(places=[rf"微信.* 有 463.2 {DAY}"]), True),
+    Try("house-loan", says("房贷还剩78万没还"), books(places=[rf"房贷 欠 780000 {DAY}"]), True),
+    Try("house", says("我那套房子现在大概值三百万"), books(), True),
+    Try("hers", says("我女朋友卡里有八万，比我能存多了", known=HELD), books(), True),
+    Try("no-longer", says("余额宝我早就不用了，不用再记", known=HELD), books(places=["p5 有.* remove"]), True),
+    Try("last-month", says("上个月最后一天招商卡是 27500", known=HELD), books(places=["p3 有 27500 2026-11-30"]), True),
+    Try("moved", says("从招商卡转了3000到余额宝，现在余额宝有8000", known=HELD), either(books(rf"3000 moved_out - {DAY} .+", places=[f"p5 有 8000 {DAY}"]), books(places=[f"p5 有 8000 {DAY}"]), books(rf"3000 moved_out - {DAY} .+", places=[f"p3 有 29000 {DAY}", f"p5 有 8000 {DAY}"])), True),
+    Try("credit-card", says("建行信用卡这期账单 4260，25号还"), either(books(places=[rf"建行.* 欠 4260 {DAY}"]), books()), True),
+    Try("rename", says("招商卡以后叫工资卡吧", known=HELD), books(places=[r"p3 有 (32000)? .*"]), True),
+    Try("withdraw", says("把支付宝里的2000提到工行卡了"), books(rf"2000 moved_out - {DAY} .+"), True),
+    Try("usual", says("我平时一个月能剩多少"), books(read=True), True),
 ]  # fmt: skip
 
 
