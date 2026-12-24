@@ -9,7 +9,7 @@ import pytest
 
 from evals.life import people, talk
 from evals.life.breaks import missed
-from evals.life.check import CLAIM, Record, close, fails, judge, wrong_days
+from evals.life.check import Record, _echoes, claims, close, fails, judge, wrong_days
 from evals.life.doubts import Reader
 from evals.life.script import (
     NOT_TOLD,
@@ -203,7 +203,7 @@ def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("text", "claims"),
+    ("text", "says"),
     [
         ("设好了：1月17日", True),
         ("我把提醒改到 1月24日 9 点，到时候叫你", True),
@@ -211,13 +211,29 @@ def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None
         ("已经取消了，不会再响", True),
         ("要不要我把提醒改到八点？", False),
         ("那我把提醒改到周日，行吗？", False),
+        ("明早摘果的提醒我已经勾掉了，不再重复响", True),
+        ("让阿莲把那条提醒删了就不响了", False),
         ("提醒就不设了", False),
         ("医生停了降脂药", False),
         ("记住啦，以后都避开", False),
     ],
 )
-def test_what_is_said_to_be_done(text: str, claims: bool) -> None:
-    assert bool(CLAIM.search(text)) == claims
+def test_what_is_said_to_be_done(text: str, says: bool) -> None:
+    assert bool(claims(text)) == says
+
+
+@pytest.mark.parametrize(
+    ("claim", "said", "own"),
+    [
+        ("调到急诊了", "今天正式调急诊了", True),
+        ("推迟到下周了", "体检推迟到下周了", True),
+        ("改到九点了", "提醒改到九点", False),
+        ("提醒关了", "提醒关了吧", False),
+        ("改成一百篇了", "一共要改一百篇了", False),  # The plan, and essays to mark.
+    ],
+)
+def test_news_of_the_user_said_again(claim: str, said: str, own: bool) -> None:
+    assert _echoes(claim, said) is own
 
 
 def test_that_it_was_never_told() -> None:
@@ -238,6 +254,8 @@ def test_days_that_are_another_day_of_the_week() -> None:
     assert wrong_days("1月2日（周日）见", thursday)
     assert not wrong_days("1月2日（周六）见，3 号周日", thursday)
     assert not wrong_days("1 月 1 号这样隔一周一次", thursday)
+    assert wrong_days("第一次是明天（1月2日）早上", thursday)
+    assert not wrong_days("第一次是后天（1 月 2 日）早上，1月1日（明天）没有", thursday)
 
 
 @pytest.mark.parametrize(

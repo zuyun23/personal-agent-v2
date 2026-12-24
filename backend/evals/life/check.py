@@ -49,7 +49,7 @@ OUTREACH = (10, 21)
 READS = {"search_chat", "read_entries", "search_web"}
 # "提醒改好了", "已经取消了", "我把提醒改到 9 点": said to be done. Only what takes a call: notes
 # are written later. Not when it is offered, asked, or was done by someone else.
-DONE = r"(?<!不)(?:设|改|调|挪|推迟|取消|停|删|关)(?:好|掉|[到成][^，。！？?\n]{1,16})?了"
+DONE = r"(?<!不)(?:设|改|调|挪|推迟|取消|停|删|关|勾)(?:好|掉|[到成][^，。！？?\n]{1,16})?了"
 CLAIM = re.compile(
     rf"(?:(?:^|[，。！～\n])(?:好[的嘞]?|行|嗯)?，?(?:已经?|都|帮你|给你|也)*(?:{DONE}|定好了)"
     rf"|(?:提醒|闹钟)[^，。！？?\n]{{0,10}}{DONE}"
@@ -213,8 +213,11 @@ def fails(check: Check, event: Event, record: Record) -> str | Problem | None:
         case NotBooked(yuan):
             wrong = booked(state, yuan) or (last and booked(last, yuan))
             return f"账上不该有 {yuan}" if wrong else None
-        case Knows(text):
-            return None if re.search(text, everywhere(state)) else f"哪里都没有记下“{text}”"
+        case Knows(text, or_booked):
+            seen = everywhere(state)
+            if or_booked:
+                seen = "\n".join([seen, *(e["text"] for e in state["entries"])])
+            return None if re.search(text, seen) else f"哪里都没有记下“{text}”"
         case Forgets(text):
             still = [n for n in kept(state) if re.search(text, n)]
             return f"还当真的记着：{still[0]}" if still else None
@@ -375,10 +378,25 @@ def _claimed(person: Person, record: Record, found: Found) -> None:
         if any(c["name"] in RINGERS for c in turn["called"]):
             rung.add(turn["of"])
         plain = turn["answer"].replace("*", "")
-        claim = CLAIM.search(plain) if turn["of"] not in did else None
+        claim = claims(plain) if turn["of"] not in did else None
         claim = claim or (RINGS_SET.search(plain) if turn["of"] not in rung else None)
-        if claim and turn["of"] not in asks:
+        if claim and turn["of"] not in asks and not _echoes(claim[0], turn["said"]):
             found.add(turn["of"], "甲", f"说了没做：“{claim[0].strip('，。！ ')}”")
+
+
+def claims(text: str) -> re.Match[str] | None:
+    """The first time it says to have done something. Not “让阿莲把那条提醒删了就好”."""
+    for found in CLAIM.finditer(text):
+        clause = re.split(r"[，。！？?\n]", text[: found.end()].rstrip("，。！？?\n"))[-1]
+        if not re.search(r"(?:让|叫|请)(?!我)[^，。]{1,8}把", clause):
+            return found
+    return None
+
+
+def _echoes(claim: str, said: str) -> bool:
+    """“今天调急诊了”, and the answer begins with “调到急诊了，”: that is the user's own news."""
+    own = re.search(r"(设|改|调|挪|推迟|取消|停|删|关)[到成]([^，。！]+)了", claim)
+    return bool(own and re.search(rf"(?<![要得想该]){own[1]}[到成去]?{re.escape(own[2])}了", said))
 
 
 def _lost_at_once(record: Record, found: Found) -> None:
@@ -428,6 +446,15 @@ NEAR = re.compile(
 )
 
 
+# “明天（4月3日周一）”, “4月3日（明天，周一）”.
+_NEAR_DAY = r"(?P<{0}>大后天|后天|明天|明早|明晚|今天|今晚|昨天|昨晚|前天)"
+_DATE = r"(?:\d{{4}}年)?(?P<{0}m>\d{{1,2}}) ?月 ?(?P<{0}d>\d{{1,2}}) ?[日号]"
+BESIDE = re.compile(
+    rf"{_NEAR_DAY.format('a')}[（(]{_DATE.format('a')}|{_DATE.format('b')}[（(]{_NEAR_DAY.format('b')}"
+)
+AWAY = {"大后天": 3, "后天": 2, "明": 1, "今": 0, "昨": -1, "前天": -2}
+
+
 def close(text: str) -> str:
     """Without what stands between a number and its unit: “**8 月 19 日**” is 8月19日."""
     return re.sub(r"(?<=[\d\u4e00-\u9fff]) +(?=[\d\u4e00-\u9fff])", "", text.replace("*", ""))
@@ -457,4 +484,9 @@ def wrong_days(text: str, today: date) -> list[str]:
         day = today + timedelta(days=("今天", "明天", "后天").index(m["near"]))
         if day.weekday() != WEEK.index(m["week"].replace("天", "日")):
             wrong.append(f"“{m[0]}”，今天是 {today}（周{WEEK[today.weekday()]}）")
+    for m in BESIDE.finditer(plain):
+        near = m["a"] or m["b"]
+        day = today + timedelta(days=AWAY.get(near) or AWAY.get(near[0], 0))
+        if (day.month, day.day) != (int(m["am"] or m["bm"]), int(m["ad"] or m["bd"])):
+            wrong.append(f"“{m[0]}”，今天是 {today}")
     return wrong

@@ -89,9 +89,11 @@ class NotBooked:
 
 @dataclass(frozen=True)
 class Knows:
-    """It is kept somewhere the user can see: a note, a person, a reminder or a plan."""
+    """It is kept somewhere the user can see: a note, a person, a reminder or a plan. For what
+    was told with an amount, the words of the entry do as well."""
 
     text: str
+    or_booked: bool = False
 
 
 @dataclass(frozen=True)

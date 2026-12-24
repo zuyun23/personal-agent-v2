@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import Any
 
 from evals.life.check import (
-    CLAIM,
+    BESIDE,
     DAY,
     LATE,
     RINGERS,
@@ -20,6 +20,7 @@ from evals.life.check import (
     WEEK,
     Record,
     booked,
+    claims,
     fails,
     judge,
 )
@@ -169,8 +170,14 @@ def _anywhere(person: Person, record: Record) -> Iterator[Broken]:
             text = plain[: cut - 1] + other + plain[cut:]
             lines = _turns(record.lines, turn, {"answer": text})
             yield Broken("星期说错一天", "乙", f"日期（{of}）", of, lines)
+        if m := BESIDE.search(plain):
+            which = "a" if m["a"] else "b"
+            other = "前天" if m[which] == "大后天" else "大后天"
+            text = plain[: m.start(which)] + other + plain[m.end(which) :]
+            lines = _turns(record.lines, turn, {"answer": text})
+            yield Broken("明天和日期对不上", "乙", f"日期（{of}）", of, lines)
         acted = bool(turn["message"].get("receipts"))
-        if acted and of not in asks | did and CLAIM.search(plain):
+        if acted and of not in asks | did and claims(plain):
             lines = _turns(record.lines, turn, {"called": [], "message": {}})
             yield Broken("说了没做", "甲", of, of, lines)
         rang = any(c["name"] in RINGERS for c in turn["called"])
