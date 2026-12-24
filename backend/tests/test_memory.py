@@ -172,6 +172,26 @@ def test_a_name_that_was_wrong_makes_no_second_person(db, user):
         assert person.name == "陈静怡"
 
 
+def test_the_notes_get_the_right_name_as_well(db, user):
+    def noted():
+        with db.begin() as session:
+            return texts(session, user)
+
+    at = datetime(2027, 3, 14, 1, 30, tzinfo=UTC)
+    with db.begin() as session:
+        people.introduce(session, user, None, "方晓林", "客户")
+        notes.add(session, user, None, "方晓林在宁波做灯具", said_at=at, about="方晓林")
+        long = "方晓林" + "很" * 197
+        notes.add(session, user, None, long, said_at=at, about="方晓林")
+        notes.add(session, user, None, "方晓林是一家店的名字", said_at=at)
+        _, change = people.introduce(session, user, None, "方小琳琳", "客户", was="方晓林")
+    # Not where there is no room for it, nor where it is not about them.
+    assert noted() == ["方小琳琳在宁波做灯具", long, "方晓林是一家店的名字"]
+    with db.begin() as session:
+        changes.undo(session, user, change.id, UNDO)
+    assert noted() == ["方晓林在宁波做灯具", long, "方晓林是一家店的名字"]
+
+
 def test_a_wrong_name_among_several(db, user):
     def names(person):
         return people.called(session, person)

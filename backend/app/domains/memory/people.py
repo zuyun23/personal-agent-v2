@@ -7,6 +7,7 @@ user picks says nothing new, so all of them lead to the same person.
 from collections.abc import Collection
 from dataclasses import asdict, replace
 from datetime import date, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import now
 from app.core.dates import Yearly
 from app.core.errors import NotDone
-from app.domains.memory.models import NAME, WHAT, Note, OtherName, Person, PersonDay
+from app.domains.memory.models import NAME, NOTE, WHAT, Note, OtherName, Person, PersonDay
 from app.kernel.changes import Change, record
 from app.kernel.domain import Occasion
 
@@ -167,6 +168,8 @@ def introduce(
     session.add_all(OtherName(user_id=user_id, person_id=person.id, name=o) for o in added)
     session.flush()
     before |= {"added": added, "removed": removed}
+    if wrong is not None:
+        before["notes"] = _respell(session, person, tidy(was), said)
     if not (new or added or person.name != before["name"] or person.relation != before["relation"]):
         return person, None
     had = before["relation"]
@@ -184,6 +187,25 @@ def introduce(
     )
 
 
+def _respell(session: Session, person: Person, was: str, name: str) -> list[list[Any]]:
+    """The right name in what is noted about someone. Left with the wrong one, a note was ended
+    for being wrong, with all else it said. Returns what the notes said before."""
+    notes = session.scalars(
+        select(Note).where(
+            Note.person_id == person.id,
+            Note.ended_at.is_(None),
+            Note.text.contains(was, autoescape=True),
+        )
+    ).all()
+    before = []
+    for note in notes:
+        text = note.text.replace(was, name)
+        if len(text) <= NOTE:
+            before.append([note.id, note.text, text])
+            note.text = text
+    return before
+
+
 def _words(relation: str | None) -> tuple[str | None, ...]:
     return SAME.get(relation or "", (relation,))
 
@@ -199,6 +221,10 @@ def undo_person(session: Session, change: Change) -> None:
         )
     )
     person.name, person.relation = before["name"], before["relation"]
+    for id, old, new in before.get("notes", ()):
+        note = session.get(Note, id)
+        if note is not None and note.text == new:
+            note.text = old
     session.flush()
     for name in before.get("removed", ()):
         if _named(session, person.user_id, (name,)) is None:
