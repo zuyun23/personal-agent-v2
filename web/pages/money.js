@@ -1,9 +1,11 @@
-/** One month of the book. New payments are told in the chat, or come from the phone. */
+/** One month of the book, and what was noted about money. New payments are told in the chat, or
+ * come from the phone. */
 
 import { clock, sayDay, today } from "../days.js";
-import { button, make } from "../dom.js";
+import { button, choice, make } from "../dom.js";
 import { call } from "../server.js";
-import { line, nothing, Page, part } from "./page.js";
+import { noteLine, readKnown, under } from "./noted.js";
+import { area, line, nothing, Page, part } from "./page.js";
 
 // What each is called, whether the money went out, and whether it goes with a category.
 const KINDS = {
@@ -15,19 +17,29 @@ const KINDS = {
   received: { words: "收到" },
 };
 
-export function money() {
+const thisMonth = () => today().slice(0, 7);
+
+/** `ask` puts words into the message box. */
+export function money(ask) {
   let month = null; // Another one than the present one, which changes by itself.
-  const thisMonth = () => today().slice(0, 7);
   const shown = () => month ?? thisMonth();
 
   const page = new Page("money", {
-    read: () => call("GET", `/money?month=${shown()}`),
-    draw: (book) => [
-      months(book.month),
-      ...(book.entries.length
-        ? [totals(book), ...bars(book.categories), ...days(book)]
-        : nothing("这个月还没有记账", "在对话里说“午饭 25”就行。微信和支付宝的付款可以自动记，在手机 app 的设置里打开。")),
-    ],
+    title: "财务",
+    under: true,
+    read: async () => {
+      const [book, known] = await Promise.all([call("GET", `/money?month=${shown()}`), readKnown()]);
+      return { book, known };
+    },
+    draw: ({ book, known }) => {
+      const notes = under(known, "money").map((note) => noteLine(page, known, note));
+      const noted = notes.length ? [part("记着的事", notes)] : [];
+      if (!book.entries.length) {
+        const how = "说一句就行。微信和支付宝的付款可以自动记，在手机 app 的设置里打开。";
+        return [months(book.month), nothing("这个月还没有记账", how, ["午饭 25", "工资到账 9000"], ask), ...noted];
+      }
+      return [months(book.month), make("div", "month", totals(book), ...bars(book.categories)), ...days(book), ...noted];
+    },
   });
 
   function months(here) {
@@ -43,9 +55,7 @@ export function money() {
     const on = button("›", "quiet", to(1));
     on.setAttribute("aria-label", "下个月");
     on.disabled = here >= thisMonth();
-    const [year, number] = here.split("-").map(Number);
-    const name = `${here.slice(0, 4) === today().slice(0, 4) ? "" : `${year}年`}${number}月`;
-    return make("div", "months", back, make("strong", "", name), on);
+    return make("div", "months", back, make("strong", "", nameOfMonth(here)), on);
   }
 
   const days = (book) =>
@@ -132,7 +142,15 @@ export function money() {
   return page;
 }
 
+/** 12月, or 2025年12月. */
+function nameOfMonth(month) {
+  const [year, number] = month.split("-");
+  return `${year === today().slice(0, 4) ? "" : `${year}年`}${Number(number)}月`;
+}
+
 const nameOf = ({ text, payee }) => text ?? payee ?? "没说明的一笔";
+
+const big = (cents) => make("p", "big", yuan(cents), make("small", "", "元"));
 
 function totals({ spent, earned, received, waiting }) {
   const open = [
@@ -142,16 +160,24 @@ function totals({ spent, earned, received, waiting }) {
   return make(
     "div",
     "totals",
-    make("p", "sum", `${yuan(spent)} 元`),
+    big(spent),
     make("p", "note", `花掉的${earned ? ` · 收入 ${yuan(earned)} 元` : ""}`),
     ...open.filter(Boolean).map((one) => make("p", "note", one)),
   );
 }
 
-function bars(categories) {
+export function moneyArea({ month, entries, spent, earned, categories }) {
+  const name = nameOfMonth(month);
+  const content = entries.length
+    ? [big(spent), make("p", "note", `${name}花掉的${earned ? ` · 收入 ${yuan(earned)} 元` : ""}`), ...bars(categories, 3)]
+    : [make("p", "", `${name}还没有记账`), make("p", "note", "在对话里说“午饭 25”就行")];
+  return area("money", "财务", "#money", ...content);
+}
+
+function bars(categories, few = Infinity) {
   if (categories.length < 2) return [];
   const most = Math.max(1, ...categories.map(({ cents }) => cents));
-  const lines = categories.filter(({ cents }) => cents > 0).map(({ name, cents }) => {
+  const lines = categories.filter(({ cents }) => cents > 0).slice(0, few).map(({ name, cents }) => {
     const bar = make("span", "bar");
     bar.style.width = `${(100 * cents) / most}%`;
     return make("li", "", make("span", "note", name), make("span", "track", bar), make("span", "end", yuan(cents)));
@@ -162,14 +188,6 @@ function bars(categories) {
 function field(words, properties) {
   const input = Object.assign(make("input"), properties);
   return Object.assign(make("label", "", words, input), { input });
-}
-
-function choice(title, name, options, chosen) {
-  const all = options.map(([value, words]) => {
-    const input = Object.assign(make("input"), { type: "radio", name, value, checked: value === chosen });
-    return make("label", "", input, make("span", "", words));
-  });
-  return make("fieldset", "", make("legend", "", title), ...all);
 }
 
 /** 1,234.50; whole amounts without the cents. */

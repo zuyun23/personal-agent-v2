@@ -158,6 +158,25 @@ async def test_what_the_model_refuses_to_sort_is_not_asked_for_ever(serve, db, i
             assert placed(session, user)["不吃香菜"] == (None, "model" if its_own else None)
 
 
+async def test_a_reworded_note_stays_where_it_was_when_the_model_says_nothing(db, user):
+    model = FakeModel()
+    [chore] = sorter.chores(Kit(db, Hub(), model, None, None))
+    refused = ModelError("no", again=False, its_own=True)
+    for answer in ({"notes": []}, refused):
+        model.finds["sort notes"] = [answer]
+        with db.begin() as session:
+            lock_user(session, user)
+            add(session, user, "每天跑步")
+            note = notes.current(session, user, TODAY)[-1]
+            note.topic, note.sorted_by = "health", "model"
+            add(session, user, "每天游泳", replaces=note)
+        await chore.do(user)
+        with db.begin() as session:
+            assert placed(session, user) == {"每天游泳": ("health", "model")}
+            for note in notes.current(session, user, TODAY):
+                note.ended_at = clock.now()
+
+
 async def test_moved_while_the_model_was_thinking(db, user):
     with db.begin() as session:
         lock_user(session, user)
@@ -280,6 +299,50 @@ def test_an_event_that_is_over_is_not_in_the_portrait(db, user):
         session.flush()
         assert len(portrait.shown(session, user, TODAY)) == 1
         assert portrait.shown(session, user, TODAY + timedelta(days=1)) == []
+
+
+class Endless(FakeModel):
+    async def stream(self, *args, **more):
+        await asyncio.sleep(60)
+
+
+@pytest.mark.parametrize("fails", ["refused", "nothing sound", "too long"])
+async def test_a_failed_portrait_leaves_the_one_before(db, user, monkeypatch, fails):
+    model = Endless() if fails == "too long" else FakeModel()
+    monkeypatch.setattr("app.llm.ask.SECONDS", 0.05)
+    refused = ModelError("no", again=False, its_own=True)
+    model.finds["portrait"] = [refused if fails == "refused" else sentences(("你 30 岁。", [1]))]
+    with db.begin() as session:
+        lock_user(session, user)
+        for text in ("在银行上班", "在学游泳", "喜欢爬山"):
+            add(session, user, text)
+        first = notes.current(session, user, TODAY)[0]
+        made = [{"text": "你在银行上班。", "notes": [first.id]}]
+        ago = clock.now() - portrait.REST
+        session.add(Portrait(user_id=user, sentences=made, of="", made_at=ago))
+    [chore] = portrait.chores(Kit(db, Hub(), model, None, None))
+    await chore.do(user)
+    with db.begin() as session:
+        assert [one["text"] for one in portrait.shown(session, user, TODAY)] == ["你在银行上班。"]
+        # And it is not asked again before something is different.
+        later = clock.now() + 2 * portrait.REST
+        assert not chore.find(session, later)
+
+
+async def test_a_portrait_is_written_from_the_newest(db, user, monkeypatch):
+    monkeypatch.setattr(portrait, "CHARS", 10)
+    model = FakeModel()
+    model.finds["portrait"] = [sentences(("你喜欢爬山。", [2]))]
+    with db.begin() as session:
+        lock_user(session, user)
+        for text in ("在银行上班", "在学游泳", "喜欢爬山"):
+            add(session, user, text)
+    [chore] = portrait.chores(Kit(db, Hub(), model, None, None))
+    await chore.do(user)
+    [(_, asked)] = model.judged
+    assert [note["text"] for note in asked["notes"]] == ["在学游泳", "喜欢爬山"]
+    with db.begin() as session:
+        assert not chore.find(session, clock.now())
 
 
 async def test_a_portrait_that_came_to_nothing_waits_for_something_new(serve, db):

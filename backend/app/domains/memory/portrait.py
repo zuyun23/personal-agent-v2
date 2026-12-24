@@ -4,7 +4,6 @@ It is written again in the background some time after the notes changed. What is
 does not wait for that: a sentence is shown only as long as all its notes hold."""
 
 import hashlib
-import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,14 +23,14 @@ from app.domains.memory import notes, people
 from app.domains.memory.models import Note, Person, Portrait
 from app.domains.memory.prompts import PORTRAIT
 from app.kernel.domain import Chore, Kit
-from app.llm.ask import ask_json
-from app.llm.model import Model, ModelError
-
-log = logging.getLogger(__name__)
+from app.llm.ask import ask_json, attempt
+from app.llm.model import Model
 
 # Fewer notes say more by themselves.
 ENOUGH = 3
 MOST, LONGEST = 4, 60
+# It is written from the newest of them.
+CHARS = 6000
 # Between two versions, unless there is nothing left to show of the last one.
 REST = timedelta(hours=2)
 
@@ -114,10 +113,14 @@ def _known(session: Session, user: User, holding: Sequence[Note]) -> list[Known]
         person.id: people.called(session, person)
         for person in session.scalars(select(Person).where(Person.user_id == user.id))
     }
-    return [
-        Known(note.id, note.text, note.said_at.astimezone(zone).date(), names.get(note.person_id))
-        for note in holding
-    ]
+    known, left = [], CHARS
+    for note in reversed(holding):
+        left -= len(note.text)
+        if left < 0:
+            break
+        said = note.said_at.astimezone(zone).date()
+        known.append(Known(note.id, note.text, said, names.get(note.person_id)))
+    return known[::-1]
 
 
 def _mark(known: Sequence[Known]) -> str:
@@ -151,24 +154,20 @@ def chores(kit: Kit) -> Sequence[Chore]:
 
     def put(session: Session, user_id: UUID, mark: str, sentences: list[dict[str, Any]]) -> None:
         lock_user(session, user_id)
-        portrait = session.get(Portrait, user_id) or Portrait(user_id=user_id)
-        # Also when nothing came of it: then it waits until something is different.
-        portrait.sentences, portrait.of, portrait.made_at = sentences, mark, now()
+        portrait = session.get(Portrait, user_id) or Portrait(user_id=user_id, sentences=[])
+        # When nothing came of it, those of before stay, as far as they are true, and it waits
+        # until something is different.
+        portrait.sentences = sentences or portrait.sentences
+        portrait.of, portrait.made_at = mark, now()
         session.add(portrait)
 
     async def do(user_id: UUID) -> None:
         known = await kit.db.run(lambda s: gather(s, user_id))
         if not known:
             return
-        try:
-            sentences = await write(kit.model, known)
-        except (ModelError, ValidationError) as error:
-            if isinstance(error, ModelError) and not error.its_own:
-                raise  # The model is away: later.
-            log.warning("no portrait: %s", type(error).__name__)
-            sentences = []
+        sentences = await attempt(write(kit.model, known), "portrait")
         # The mark is of what it was written from, not of what there is by now.
-        await kit.db.run(lambda s: put(s, user_id, _mark(known), sentences))
+        await kit.db.run(lambda s: put(s, user_id, _mark(known), sentences or []))
         kit.hub.tell(user_id)
 
     return [Chore("portrait", due, do, every=20)]

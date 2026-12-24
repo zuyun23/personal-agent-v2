@@ -4,23 +4,37 @@
 
 import { today } from "../days.js";
 import { $, button, make } from "../dom.js";
+import { icon } from "../icons.js";
 import { receiptList } from "../receipts.js";
 import { whyNot, worker } from "../server.js";
 import { open } from "../sheet.js";
 
 export class Page {
-  /** `read` gets it from the server, `draw` makes the elements of it. */
-  constructor(id, { read, draw }) {
-    this.element = $(id);
-    this.element.tabIndex = -1;
+  /** `read` gets it from the server, `draw` makes the elements of it. Both `title` and `draw`
+   * may need to know `which`: what stands behind the name in the address, "health" in
+   * #topic/health. `under` is for a page that belongs to 关于我 and leads back there. */
+  constructor(id, { title, under = false, read, draw }) {
+    this.name = make("h1", "", typeof title === "string" ? title : "");
+    this.name.tabIndex = -1;
+    const head = make("div", "head", this.name);
+    if (under) {
+      const back = make("a", "back", icon("back"), "关于我");
+      back.href = "#about";
+      head.prepend(back);
+    }
+    this.problem = make("p", "note");
+    this.body = make("div", "body", make("p", "waiting", "正在读…"));
+    this.content = make("div", "content", make("div", "column", head, this.problem, this.body));
     this.said = make("div", "told");
     this.said.setAttribute("role", "status");
-    this.problem = make("p", "note");
-    this.content = make("div", "content", make("p", "nothing", "正在读…"));
     // What was done is said below the list: above it, every line would move under the mouse.
-    this.element.append(this.problem, this.content, this.said);
-    Object.assign(this, { read, draw });
+    this.element = make("section", "", this.content, this.said);
+    this.element.id = id;
+    this.element.hidden = true;
+    $("side").append(this.element);
+    Object.assign(this, { title, under, read, draw });
     this.subject = 0;
+    this.top = 0;
     this.visible = false;
     this.stale = true;
     this.look = worker(
@@ -29,12 +43,25 @@ export class Page {
     );
   }
 
-  show(on) {
+  show(on, which) {
+    // Going back finds the page where it was; going in begins at the top.
+    if (this.visible && !on) this.top = this.under ? 0 : this.content.scrollTop;
+    const enters = on && !this.visible;
     this.visible = on;
     this.element.hidden = !on;
-    if (!on) this.tell();
-    if (on && this.stale) this.look();
-    else if (on) this.redraw();
+    if (!on) return this.tell();
+    if (which !== this.which) this.drawn = null;
+    this.which = which;
+    this.element.dataset.which = which ?? "";
+    this.redraw();
+    if (enters) this.content.scrollTop = this.top;
+    if (this.stale) this.look();
+  }
+
+  /** For those who hear the page: where they are now. It may not be known yet what it is called. */
+  focus() {
+    this.unsaid = !this.name.textContent;
+    if (!this.unsaid) this.name.focus({ preventScroll: true });
   }
 
   /** What is shown may be old. Read when it is seen, not before. */
@@ -67,21 +94,24 @@ export class Page {
   /** Only when it would look different: today is another day tomorrow. */
   redraw() {
     if (this.value === undefined) return;
-    const now = JSON.stringify([this.value, today()]);
+    const now = JSON.stringify([this.value, this.which, today()]);
     if (now === this.drawn) return;
     this.drawn = now;
-    const buttons = () => [...this.content.querySelectorAll("button")];
-    const at = buttons().indexOf(document.activeElement);
-    this.content.replaceChildren(...this.draw(this.value));
+    const places = () => [...this.body.querySelectorAll("button, a")];
+    const at = places().indexOf(document.activeElement);
+    if (typeof this.title === "function") this.name.textContent = this.title(this.value, this.which);
+    this.body.replaceChildren(...this.draw(this.value, this.which).filter(Boolean));
+    if (this.unsaid && this.visible && document.activeElement === document.body) this.focus();
     // Who works with the keyboard goes on where they were.
-    if (at >= 0) (buttons()[Math.min(at, buttons().length - 1)] ?? this.element).focus({ preventScroll: true });
+    if (at >= 0) (places()[Math.min(at, places().length - 1)] ?? this.name).focus({ preventScroll: true });
   }
 
-  /** `work` changes something on the server and returns its answer. */
-  async change(work) {
+  /** `work` changes something on the server and returns its answer. `done` says so where the
+   * change leaves no receipt. */
+  async change(work, done) {
     try {
       const { receipt } = await work();
-      this.tell(receipt && receiptList([receipt]));
+      this.tell(receipt ? receiptList([receipt]) : done && make("span", "", done));
     } finally {
       // Also when it went wrong: what was on screen may have been old, or the answer got lost.
       // And also when nothing is different in the end: the lines may have been touched.
@@ -117,4 +147,16 @@ export function line(act, words, more, end, { before = [], faint = false } = {})
 
 export const part = (title, lines) => make("section", "", make("h2", "", title), make("ul", "lines", ...lines));
 
-export const nothing = (words, more) => [make("p", "nothing", words, make("span", "note", more))];
+/** Nothing there yet: how it comes to be there. `examples` are put into the message box when
+ * they are clicked, for `ask` to finish and send. */
+export function nothing(words, more, examples = [], ask) {
+  const chips = examples.map((one) => button(one, "example", () => ask(one)));
+  return make("div", "nothing", words, make("span", "note", more), ...(chips.length ? [make("div", "examples", ...chips)] : []));
+}
+
+/** What 关于我 shows of one side of the user's life. All of it leads to its page. */
+export function area(key, name, at, ...content) {
+  const link = make("a", "", icon(key), name);
+  link.href = at;
+  return make("li", `area ${key}`, make("h2", "", link, icon("next")), ...content.filter(Boolean));
+}

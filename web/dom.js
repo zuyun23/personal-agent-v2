@@ -20,6 +20,22 @@ export function button(text, className, act) {
  * hits may only just have come to lie under the mouse. */
 export const single = (act) => (event) => event.detail > 1 || act(event);
 
+/** Somebody's name begins with it. Drawn, not written: it would be read out before the name. */
+export function face(name) {
+  const face = make("span", "face");
+  face.dataset.first = [...name][0];
+  return face;
+}
+
+/** One of a few, all in sight. */
+export function choice(title, name, options, chosen) {
+  const all = options.map(([value, words]) => {
+    const input = Object.assign(make("input"), { type: "radio", name, value, checked: value === chosen });
+    return make("label", "", input, make("span", "", words));
+  });
+  return make("fieldset", "", make("legend", "", title), ...all);
+}
+
 export function newId() {
   // crypto.randomUUID exists only on HTTPS and localhost.
   const bytes = crypto.getRandomValues(new Uint8Array(16));

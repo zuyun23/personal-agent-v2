@@ -64,6 +64,14 @@ export function writeAgain({ text: words, pictures = [] }) {
   return true;
 }
 
+/** An example to go on from. What is being written is worth more. */
+export function suggest(words) {
+  if (busy) return;
+  if (!text.value.trim()) text.value = words;
+  draw();
+  text.focus();
+}
+
 function say(problem = "") {
   $("say-problem").textContent = problem;
 }

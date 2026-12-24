@@ -10,6 +10,7 @@ from app.core import clock
 from app.core.dates import Yearly
 from app.core.db import lock_user
 from app.domains.memory import notes, people
+from app.domains.memory.models import Note, Portrait
 from app.domains.money import book
 from app.domains.reminders import due, service
 from app.domains.reminders.schedule import Schedule
@@ -93,3 +94,34 @@ def memory(db):
         note("下个月搬去杭州", about="小周")
         note("不吃香菜", "我不吃香菜的")
         note("在准备一月的驾照考试", "一月要考科目三", until=date(2027, 1, 16))
+
+
+def known(db):
+    """More of the same person: every note in its place, and a few sentences made of them."""
+    memory(db)
+    with clock.moved_to(NOW), db.begin() as session:
+        user = someone(session)
+
+        def note(text, topic=None, quote=""):
+            notes.add(session, user, None, text, quote=quote, said_at=clock.now())
+            session.flush()
+            added = session.scalars(select(Note).order_by(Note.id.desc()).limit(1)).one()
+            added.topic, added.sorted_by = topic, "model"
+            return added.id
+
+        work = note("在苏州做室内设计", quote="我在苏州做室内设计")
+        note("每月 5 号交房租", "money")
+        saving = note("在攒钱买相机", "money", "想攒钱买个相机")
+        early = note("想改成十一点半前睡", "health", "这个月想十一点半前睡")
+        run = note("每周跑步两次", "health")
+        note("对芒果过敏", "health")
+        note("去年体检血压正常", "health")
+        swim = session.scalar(select(Note.id).where(Note.text.startswith("在学游泳")))
+        sentences = [
+            ("你在苏州做室内设计。", [work]),
+            ("阿青最近在学游泳，每周二晚上去。", [swim]),
+            ("你想改成十一点半前睡，每周跑步两次。", [early, run]),
+            ("在攒钱买相机。", [saving]),
+        ]
+        made = [{"text": text, "notes": ids} for text, ids in sentences]
+        session.add(Portrait(user_id=user, sentences=made, of="", made_at=clock.now()))

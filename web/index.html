@@ -28,12 +28,26 @@
       </form>
     </main>
     <div id="app" hidden>
-      <header>
+      <div id="rail">
         <strong>个人助手</strong>
-        <button id="open-account" class="quiet" aria-haspopup="dialog">账号</button>
-      </header>
+        <nav id="tabs" aria-label="页面">
+          <a href="#chat">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5c-1.3 0-2.5-.3-3.6-.9L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5Z" /></svg>
+            对话
+          </a>
+          <a href="#reminders">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16v-5a5.5 5.5 0 0 1 11 0v5l1.5 2H5l1.5-2ZM10 20.5h4" /></svg>
+            提醒
+          </a>
+          <a href="#about">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11.75a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5M4.75 20c.7-3.5 3.6-5.75 7.25-5.75s6.55 2.25 7.25 5.75" /></svg>
+            关于我
+          </a>
+        </nav>
+        <button id="open-account" class="quiet" aria-haspopup="dialog"></button>
+      </div>
       <ul id="notices" role="status" aria-label="提醒"></ul>
-      <main id="chat">
+      <section id="chat">
         <div id="scroll">
           <div id="empty" class="nothing" hidden>
             想到什么就说什么
@@ -56,18 +70,8 @@
             </button>
           </div>
         </form>
-      </main>
-      <aside id="side" tabindex="-1" aria-label="提醒、账本和记忆">
-        <section id="reminders" aria-label="提醒" hidden></section>
-        <section id="money" aria-label="账本" hidden></section>
-        <section id="memory" aria-label="记忆" hidden></section>
-      </aside>
-      <nav id="tabs" aria-label="页面">
-        <a href="#chat">对话</a>
-        <a href="#reminders">提醒</a>
-        <a href="#money">账本</a>
-        <a href="#memory">记忆</a>
-      </nav>
+      </section>
+      <main id="side" tabindex="-1"></main>
     </div>
     <dialog id="sheet" aria-labelledby="sheet-name"></dialog>
     <dialog id="account" aria-labelledby="who">

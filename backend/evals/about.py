@@ -225,8 +225,9 @@ async def main() -> None:
     times = range(options.repeat)
 
     async def sort(name: str) -> list[list[str | None]]:
-        texts = [text for text, _ in sets[name]]
-        return await asyncio.gather(*(places(model, texts, TOPICS) for _ in times))
+        texts = {n: text for n, (text, _) in enumerate(sets[name])}
+        found = await asyncio.gather(*(places(model, texts, TOPICS) for _ in times))
+        return [[one.get(n) for n in texts] for one in found]
 
     async def portray(person: Person) -> list[list[dict]]:
         known = [

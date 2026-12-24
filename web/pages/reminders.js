@@ -11,14 +11,16 @@ import { line, nothing, Page, part } from "./page.js";
 export const end = (id, why, seen) => call("POST", `/reminders/${id}/end`, { why, ...seen });
 export const later = (id, seen) => call("POST", `/reminders/${id}/later`, { minutes: 60, ...seen });
 
-/** `handled` hears of one that was dealt with here, by its id. */
-export function reminders(handled) {
+/** `handled` hears of one that was dealt with here, by its id. `ask` puts words into the message
+ * box. */
+export function reminders(handled, ask) {
   const page = new Page("reminders", {
+    title: "提醒",
     read: async () => (await call("GET", "/reminders")).reminders,
     draw: (all) =>
       all.length
         ? sorted(all).map(([title, rows]) => part(title, rows.map(lineOf)))
-        : nothing("没有要提醒的事", "在对话里说“明天下午三点提醒我交房租”，或者“每周日晚上帮我看看下周天气”。"),
+        : [nothing("没有要提醒的事", "在对话里说一句就行：", ["明天下午三点提醒我交房租", "每周日晚上帮我看看下周天气"], ask)],
   });
 
   const did = async (reminder, work) => {

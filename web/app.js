@@ -2,21 +2,29 @@
 
 import "./account.js";
 import * as chat from "./chat/chat.js";
+import { suggest } from "./chat/compose.js";
 import { askWho } from "./door.js";
-import { $, reveal } from "./dom.js";
+import { $, face, make, reveal } from "./dom.js";
 import { listen } from "./news.js";
 import { Notices } from "./notices.js";
+import { about } from "./pages/about.js";
 import { memory } from "./pages/memory.js";
 import { money } from "./pages/money.js";
+import { people } from "./pages/people.js";
 import { end, later, reminders } from "./pages/reminders.js";
+import { topic } from "./pages/topic.js";
 import { belongsTo, call, wait, whenNobody, whose } from "./server.js";
 import { close as closeSheet } from "./sheet.js";
 
 let notices;
+// By their name in the address. All but the reminders belong to 关于我.
 const PAGES = {
-  reminders: reminders((ref) => notices.handled(ref)),
-  money: money(),
-  memory: memory(),
+  reminders: reminders((ref) => notices.handled(ref), ask),
+  about: about(ask),
+  money: money(ask),
+  people: people(ask),
+  topic: topic(ask),
+  memory: memory(ask),
 };
 const NOTICES = {
   reminder: {
@@ -26,36 +34,51 @@ const NOTICES = {
       一小时后再提醒: ({ id, ref }) => later(ref, { notice: id }),
     },
   },
-  day: { at: "#memory", acts: {} },
+  day: { at: "#people", acts: {} },
 };
 
 // ---- What is in front ----
 
-// As in style.css: the chat with a page beside it, or one of them at a time.
-const wide = matchMedia("(min-width: 900px)");
-let beside = "reminders";
+// As in style.css: where there is room, the chat stays beside a page.
+const roomy = matchMedia("(min-width: 1200px)");
 
 /** The address says it after the #, so that going back and loading again work. */
 function arrange() {
-  const wanted = location.hash.slice(1);
-  const some = Object.hasOwn(PAGES, wanted);
-  if (some) beside = wanted;
-  const page = some || wide.matches ? beside : null;
-  chat.visible(wide.matches || !some);
+  const [wanted, which] = location.hash.slice(1).split("/");
+  const page = Object.hasOwn(PAGES, wanted) ? wanted : null;
+  chat.visible(!page || roomy.matches);
+  // Hidden last and shown first: a page that is not laid out does not know how far it was read.
+  if (page) $("side").hidden = false;
+  for (const [name, one] of Object.entries(PAGES)) one.show(name === page, which);
   $("side").hidden = !page;
-  for (const [name, one] of Object.entries(PAGES)) one.show(name === page);
-  for (const tab of $("tabs").children) {
-    if (tab.hash === `#${page ?? "chat"}`) tab.setAttribute("aria-current", "page");
-    else tab.removeAttribute("aria-current");
+  const tab = page && page !== "reminders" ? "about" : (page ?? "chat");
+  for (const link of $("tabs").children) {
+    if (link.hash === `#${tab}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   }
+  return PAGES[page];
 }
+
+// On a phone this would bring up the keyboard before anyone asked for it.
+const write = () => matchMedia("(pointer: fine)").matches && $("text").focus();
 
 window.addEventListener("hashchange", () => {
   if (!whose()) return;
   closeSheet();
-  arrange();
+  const page = arrange();
+  if (page) page.focus();
+  else write();
 });
-wide.addEventListener("change", () => whose() && arrange());
+roomy.addEventListener("change", () => whose() && arrange());
+
+/** Words to begin with, in the message box. */
+function ask(words) {
+  if ($("chat").hidden) {
+    location.hash = "#chat";
+    arrange();
+  }
+  suggest(words);
+}
 
 // ---- Coming in ----
 
@@ -80,13 +103,14 @@ async function begin(tries = 0) {
   belongsTo(account);
   $("lost").hidden = $("door").hidden = true;
   $("app").hidden = false;
+  $("open-account").replaceChildren(face(account.name), make("span", "words", account.name));
+  $("open-account").setAttribute("aria-label", `账号：${account.name}`);
   notices = new Notices(account, NOTICES);
   notices.look();
-  arrange();
+  const page = arrange();
   chat.begin(account);
   listen(changed, notices.look);
-  // On a phone this would bring up the keyboard before anyone asked for it.
-  if (matchMedia("(pointer: fine)").matches && !$("chat").hidden) $("text").focus();
+  if (!page) write();
 }
 
 whenNobody(() => {

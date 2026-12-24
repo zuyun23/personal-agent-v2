@@ -176,6 +176,15 @@ export function visible(on) {
   if (on) scroll.scrollTo({ top: atEnd ? scroll.scrollHeight : top });
 }
 
+// Beside a page it is narrower than alone, and the same words take more room. The browser moves
+// what is in sight then, and tells of that first as if someone had scrolled.
+let width = 0;
+new ResizeObserver(() => {
+  if ($("chat").hidden) return;
+  width = scroll.clientWidth;
+  if (atEnd) toEnd();
+}).observe(scroll);
+
 let loading = false;
 async function older() {
   if (loading || !more) return;
@@ -196,7 +205,8 @@ async function older() {
 
 scroll.addEventListener("scroll", () => {
   if ($("chat").hidden) return;
-  $("to-end").hidden = nearEnd();
+  if (scroll.clientWidth === width) atEnd = nearEnd();
+  $("to-end").hidden = atEnd;
   if (scroll.scrollTop < 200) older();
 });
 $("to-end").onclick = toEnd;

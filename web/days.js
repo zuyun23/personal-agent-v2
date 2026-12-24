@@ -12,6 +12,8 @@ export const clock = (at) => clockOf(new Date(at));
 
 const number = (day) => Date.parse(`${day}T00:00Z`) / 86_400_000;
 
+export const daysTo = (day) => number(day) - number(today());
+
 /** 今天, 昨天, 明天, 周五（12月25日）, 12月9日, 2025年12月9日. */
 export function sayDay(day, now = today()) {
   const [year, month, date] = day.split("-").map(Number);

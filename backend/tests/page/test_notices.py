@@ -48,7 +48,7 @@ async def test_it_stays_until_it_is_closed(serve, open_page, db):
         await expect(page).to_have_title("(1) 个人助手")
         await page.reload()
         await line.get_by_role("link").click()
-        await expect(page.locator("#memory")).to_be_visible()
+        await expect(page.locator("#people")).to_be_visible()
         await line.get_by_role("button", name="知道了").click()
         await expect(line).to_have_count(0)
         await expect(page).to_have_title("个人助手")
@@ -75,6 +75,7 @@ async def test_the_newest_is_in_front_of_the_others(serve, open_page, db):
 async def test_ticked_off_right_there(serve, open_page, db):
     with clock.moved_to(life.NOW):
         async with serve(FakeModel(), [reminders.domain()]) as device, open_page(device) as page:
+            await page.get_by_role("navigation").get_by_role("link", name="提醒").click()
             await looked(page)
             life.reminders(db)
             await news(device)

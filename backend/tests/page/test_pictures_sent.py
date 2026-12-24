@@ -1,10 +1,13 @@
 """Pictures sent from the page: chosen, pasted or dropped, and what happens when that fails."""
 
+import asyncio
 import base64
 
 import pytest
 
 from app.chat import domain as chat
+from app.domains.memory import domain as memory
+from app.domains.money import domain as money
 from tests.conftest import FakeModel, Says
 from tests.page.screen import expect, say
 from tests.test_pictures import drawn
@@ -60,7 +63,7 @@ async def test_pasted_and_dropped(serve, open_page):
         # From a document both come, and the words are meant.
         assert not await page.evaluate(GIVE, ["paste", "#text", pixels(), "表格里的字"])
         # Beside the field too, or the browser would open it in place of the page.
-        assert await page.evaluate(GIVE, ["drop", "#side", pixels(), ""])
+        assert await page.evaluate(GIVE, ["drop", "#rail", pixels(), ""])
         await expect(page.locator("#chosen canvas")).to_have_count(2)
 
 
@@ -179,6 +182,28 @@ async def test_a_picture_not_ready_yet_goes_with_its_message(serve, open_page):
         await expect(page.locator(".answer")).to_have_text("好的。")
         [question, _] = (await device.chat())["messages"]
         assert question["text"] == "这是啥" and len(question["pictures"]) == 1
+
+
+async def test_an_example_does_not_slip_into_what_is_being_sent(serve, open_page):
+    domains = [chat.domain(), memory.domain(), money.domain()]
+    async with serve(FakeModel(), domains) as device, open_page(device) as page:
+        arrives = asyncio.Event()
+
+        async def slowly(route):
+            await arrives.wait()
+            await route.continue_()
+
+        await page.route("**/api/pictures?id=*", slowly)
+        await page.get_by_role("navigation").get_by_role("link", name="关于我").click()
+        await page.set_input_files("#file", file())
+        await expect(page.locator("#chosen canvas")).to_have_count(1)
+        await page.click("#send")
+        await expect(page.locator("#text")).to_be_disabled()
+        await page.get_by_role("button", name="最近想早点睡").click()
+        arrives.set()
+        await expect(page.locator(".answer")).to_have_text("好的。")
+        [question, _] = (await device.chat())["messages"]
+        assert question["text"] == "" and len(question["pictures"]) == 1
 
 
 async def test_taken_back_only_when_there_is_room(serve, open_page):

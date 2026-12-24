@@ -140,7 +140,7 @@ def test_tables_point_only_to_users_and_their_own():
 WEB = ROOT.parent / "web"
 # From the bottom up, as above. What stands in one line does not know of each other.
 WEB_LAYERS = [
-    {"dom.js", "days.js", "server.js"},
+    {"dom.js", "days.js", "icons.js", "server.js"},
     {"receipts.js", "sheet.js"},
     {"chat", "pages", "door.js", "account.js", "notices.js", "news.js"},
     {"app.js"},
@@ -148,9 +148,9 @@ WEB_LAYERS = [
 # Inside a folder, in this order.
 WEB_INSIDE = [
     {"markdown.js", "pictures.js", "outbox.js", "page.js"},
-    {"steps.js", "compose.js", "reminders.js", "money.js", "memory.js"},
-    {"live.js", "row.js"},
-    {"chat.js"},
+    {"steps.js", "compose.js", "noted.js"},
+    {"live.js", "row.js", "reminders.js", "money.js", "people.js", "topic.js", "memory.js"},
+    {"chat.js", "about.js"},
 ]
 
 
