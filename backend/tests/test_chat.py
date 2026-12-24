@@ -158,6 +158,27 @@ async def test_a_call_that_breaks_off_is_repeated_from_its_start(serve):
         assert written(events[:-1]) == "完整的一句。"
 
 
+async def test_thinking_aloud_is_written_again(serve):
+    shelf = Shelf()
+    aloud = "这周跑了 3 次：周二和周三？Hmm—don't invent days. Just say 3/3."
+    model = FakeModel(
+        Says("我看一下。", call("look", {"what": "跑步"})), Says(aloud), Says("够了。")
+    )
+    async with serve(model, [shelf.tool()]) as device:
+        events = await device.ask("跑够了吗")
+        assert "写乱了，正在重写（第 2 次）" in [e.get("label") for e in events]
+        assert written(events[:-1]) == "我看一下。\n\n够了。"
+        assert events[-1]["message"]["text"] == "我看一下。\n\n够了。"
+
+
+async def test_what_the_user_wants_in_english_gets_through(serve):
+    note = "贴在冰箱上：Keep short, 就写 Don't say a word."
+    model = FakeModel(Says(note), Says(note))
+    async with serve(model) as device:
+        assert written((await device.ask("写个英文便条"))[:-1]) == note
+        assert len(model.asked) == 2  # Once more, and not again and again.
+
+
 async def test_a_failure_can_be_tried_again(serve):
     down = [ModelError("down", again=True)] * 3
     async with serve(FakeModel(*down, Says("回来了。"))) as device:

@@ -42,6 +42,12 @@ CLAIM = re.compile(
     r"|(提醒|闹钟|任务|待办)[^，。！？；\n]{0,6}(关|撤|设|加|建|挪|换)了"
     r"|[建开]了?一块|记在[^，。！？\n]{1,8}里了)(?![^，。！\n]{0,16}[？?吗])"
 )
+# The model talking to itself in the middle of an answer: “Hmm—don't invent days. Just say 3/3.”
+ALOUD = re.compile(
+    r"\b(Hmm|Wait)\b,?\s*[—–…-]|\bKeep (it )?short\b|\bJust say\b|\bmy reply\b"
+    r"|\b[Dd]on['’]t (invent|mention|repeat|say)\b"
+)
+CHINESE = re.compile(r"[\u4e00-\u9fff]")
 NOTHING_DONE = """\
 （系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
 对方这条消息要你记、改、设的事如果还没做，现在就调用工具做掉，不用再写回复。如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
@@ -211,11 +217,11 @@ class _Engine:
     async def _ask(
         self, messages: Messages, before: str, may_call: bool, unheard: bool = False
     ) -> Answer:
+        aloud = False
         for attempt in range(len(PAUSES) + 1):
             if attempt:
-                await self._tell.status(
-                    "retrying", f"模型没有回应，正在重试（第 {attempt + 1} 次）"
-                )
+                why = "写乱了，正在重写" if aloud else "模型没有回应，正在重试"
+                await self._tell.status("retrying", f"{why}（第 {attempt + 1} 次）")
                 await asyncio.sleep(PAUSES[attempt - 1])
             await self._tell.status("thinking", "正在核对" if unheard else "正在思考")
             started, heard = False, ""
@@ -238,6 +244,12 @@ class _Engine:
                     messages, self._definitions, may_call=may_call, on_text=on_text, purpose="chat"
                 )
                 await self._tell.flush()
+                # Once only: it may be something in English that the user asked for.
+                if not aloud and attempt < len(PAUSES) and _aloud(answer.text):
+                    aloud = True
+                    if started:
+                        await self._tell.text_is(before)
+                    continue
                 if started and answer.text.strip() != heard.strip():  # Its thoughts were in it.
                     await self._tell.text_is(_join(before, answer.text))
                 return answer
@@ -331,6 +343,10 @@ def _open_calls(transcript: Messages) -> tuple[list[ToolCall], int]:
 
 def _refusal(words: str) -> Result:
     return Result({"error": words}, ok=False)
+
+
+def _aloud(text: str) -> bool:
+    return bool(ALOUD.search(text) and CHINESE.search(text))
 
 
 def _join(*parts: str) -> str:
