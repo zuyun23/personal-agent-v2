@@ -1,10 +1,10 @@
 from datetime import date as Day
 from datetime import datetime, timedelta
 from datetime import time as Clock
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotDone
@@ -13,6 +13,11 @@ from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
 from app.domains.reminders.schedule import Repeat, Schedule, moved, span
 from app.kernel.changes import Change
 from app.kernel.domain import Asking, Result, Tool
+
+# What the list adds to a text is taken off before the length is looked at.
+Words = Annotated[
+    str, BeforeValidator(lambda text: service.bare(text) if isinstance(text, str) else text)
+]
 
 GUIDE = """\
 # 提醒和定时任务
@@ -130,7 +135,7 @@ class SaveReminder(When):
         description="once 到时候提醒一次；daily、weekly、monthly、yearly 重复提醒；"
         "todo 是没有日子的待办，不会提醒"
     )
-    text: str = Field(
+    text: Words = Field(
         max_length=TEXT,
         description="到时候要做什么，短句，如“带妈妈去复查”。改已有的，原来写的“明天”“后天”要照样"
         "留着：提前响的提醒，那是从响的那天算的",
@@ -138,7 +143,7 @@ class SaveReminder(When):
 
 
 class SaveTask(When):
-    title: str = Field(max_length=TEXT, description="短名字，如“苏州天气”")
+    title: Words = Field(max_length=TEXT, description="短名字，如“苏州天气”")
     instruction: str = Field(
         max_length=INSTRUCTION,
         description="到点时要做什么，写给到时候的自己看，要完整：查什么、哪个城市、写哪些内容、多长、"
@@ -212,7 +217,7 @@ def save_reminder(session: Session, asking: Asking, wanted: SaveReminder) -> Res
         session,
         asking.user_id,
         asking.turn_id,
-        service.bare(wanted.text),
+        wanted.text,
         wanted.schedule(_here(asking), old and old.schedule),
         old=old,
     )

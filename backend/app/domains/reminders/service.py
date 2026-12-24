@@ -166,6 +166,7 @@ def this_time(
     if when is None or when.repeat == "once":
         raise NotDone("这条不重复，直接改它")
     zone, before, single = zone_of(session, reminder.user_id), _as_data(reminder), None
+    was_told = reminder.told_at
     if rang:
         reminder.told_at = None
     else:
@@ -177,7 +178,10 @@ def this_time(
         if at <= now():
             raise NotDone(f"{at.astimezone(zone):%H:%M} 已经过去了")
         at = at.astimezone(zone).replace(second=0, microsecond=0)
-        single = Reminder(user_id=reminder.user_id, text=reminder.text, next_at=at)
+        text, day = reminder.text, (was_told if rang else usual).astimezone(zone).date()
+        if day != at.date() and not reminder.instruction:
+            text = _dated(text, day)
+        single = Reminder(user_id=reminder.user_id, text=text, next_at=at)
         single.instruction, single.schedule = reminder.instruction, Schedule(at.date(), at.time())
         session.add(single)
         session.flush()
@@ -289,6 +293,8 @@ def later(session: Session, user_id: UUID, reminder: Reminder, minutes: int) -> 
     local = at.astimezone(zone_of(session, user_id)).replace(second=0, microsecond=0)
     new = Schedule(local.date(), local.time())
     text, instruction = reminder.text, reminder.instruction
+    if local.date() != when.first and not instruction:
+        text = _dated(text, when.first)
     return save(session, user_id, None, text, new, instruction, reminder)[1]
 
 
@@ -403,7 +409,16 @@ def moment(at: datetime, zone: ZoneInfo, today: date) -> str:
     return f"{dates.written(local.date())} {local:%H:%M}（{dates.away(local.date(), today)}）"
 
 
-_THAT_DAY = re.compile(r"[今明昨][天早晚日]|大?后天|前天")
+# Not 以后天天, 三天前天气 or 说明天气.
+_THAT_DAY = re.compile(
+    r"[今昨][天早晚]|(?<![说透声证表文发])明[天早晚]"
+    r"|大后天|(?<![以之今然往])后天|大前天|(?<![天年月])前天"
+)
+_WHOLE = {"大后天": 3, "后天": 2, "前天": -2, "大前天": -3}
+
+
+def _away(word: str) -> int:
+    return _WHOLE[word] if word in _WHOLE else {"昨": -1, "今": 0, "明": 1}[word[0]]
 
 
 def _then(text: str, day: date, today: date) -> str:
@@ -420,14 +435,31 @@ def _then(text: str, day: date, today: date) -> str:
     return f"{text}（从响的那天算，{'，'.join(words)}）"
 
 
-def _away(word: str) -> int:
-    whole = {"大后天": 3, "后天": 2, "前天": -2}
-    return whole[word] if word in whole else {"昨": -1, "今": 0, "明": 1}[word[0]]
+def _speaks_from(reminder: Reminder, zone: ZoneInfo) -> date | None:
+    """The day it is meant for: one that was told late, after a stop, is not meant for that day."""
+    if reminder.first and reminder.schedule.repeat == "once":
+        return reminder.first
+    rings = reminder.next_at or reminder.told_at
+    return rings and rings.astimezone(zone).date()
 
 
 def bare(text: str) -> str:
     """Without what _then adds, which now and then is copied into a reminder that is changed."""
-    return re.sub(r"（从响的那天算，[^（）]*）", "", text).strip()
+    return re.sub(r"[（(]从响的那天算[^（()）]*[）)]", "", text).strip()
+
+
+def _dated(text: str, day: date) -> str:
+    """A reminder written for `day` that is to ring on another one: its “明早” is a date now.
+    “今晚倒垃圾” goes along with it."""
+
+    def on(found: re.Match[str]) -> str:
+        if not (away := _away(found[0])):
+            return found[0]
+        d = day + timedelta(days=away)
+        return f"{d.month}月{d.day}日" + {"早": "早上", "晚": "晚上"}.get(found[0][-1], "")
+
+    dated = _THAT_DAY.sub(on, text)
+    return dated if len(dated) <= TEXT else text
 
 
 def brief(session: Session, asking: Asking) -> str:
@@ -436,8 +468,7 @@ def brief(session: Session, asking: Asking) -> str:
     rows = current(session, asking.user_id)
     lines = ["［提醒和定时任务］"]
     for reminder in rows[:SHOWN]:
-        rings = reminder.next_at or reminder.told_at
-        text = _then(reminder.text, rings.astimezone(zone).date() if rings else today, today)
+        text = _then(reminder.text, _speaks_from(reminder, zone) or today, today)
         parts = [f"{ref(reminder)} {what(reminder)}：{text}"]
         if reminder.next_at:
             if reminder.schedule.repeat != "once":

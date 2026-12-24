@@ -181,11 +181,82 @@ def test_words_like_tomorrow_are_meant_from_the_day_it_rings(db, user, monkeypat
     meant = "（从响的那天算，“明早”是12月26日星期六，“今晚”是12月25日星期五）"
     assert f"今晚别吃夜宵{meant}" in brief
     assert brief.count("从响的那天算") == 1  # Not of what rings today or names no such day.
-    # It belongs to this list, and not into the reminder.
-    assert service.bare(f"明早空腹抽血，今晚别吃夜宵{meant}") == "明早空腹抽血，今晚别吃夜宵"
+
+
+@pytest.mark.parametrize(
+    ("text", "meant"),
+    [
+        ("后天交表", "“后天”是12月27日星期日"),
+        ("大后天开会", "“大后天”是12月28日星期一"),
+        ("回大前天的信", "“大前天”是12月22日星期二"),
+        ("明天天气不好，带伞", "“明天”是12月26日星期六"),
+        ("以后天天吃药", None),
+        ("看今日头条", None),
+        ("把透明天窗擦了", None),
+        ("三天前天台漏水", None),
+    ],
+)
+def test_which_words_name_a_day(db, user, text, meant):
     with db.begin() as s:
-        that_day = service.brief(s, Asking(user, "Asia/Shanghai", at(25, 9)))
-    assert "今晚别吃夜宵，下次" in that_day
+        save(s, user, text, once(25, 20))
+    with db.begin() as s:
+        brief = service.brief(s, Asking(user, "Asia/Shanghai", START))
+    assert f"{text}（从响的那天算，{meant}）" in brief if meant else "从响的那天算" not in brief
+
+
+def test_what_the_list_adds_does_not_get_into_a_reminder(db, user):
+    """It is copied now and then, and makes a text too long that is not."""
+    asking = Asking(user, "Asia/Shanghai", START)
+    long = "明早空腹抽血" + "，带上医保卡和上次的单子" * 4
+    save_as = {tool.name: tool for tool in domain().tools}
+    when = {"kind": "once", "date": "2026-12-25", "time": "20:00"}
+    task = {"instruction": "写明天的天气"}
+    for name, key, more in (("save_reminder", "text", {}), ("save_task", "title", task)):
+        for brackets in ("（）", "()"):
+            added = "从响的那天算，“明早”是12月26日星期六".join(brackets)
+            tool = save_as[name]
+            with db.begin() as s:
+                lock_user(s, user)
+                tool.work(s, asking, tool.arguments(**{key: long + added}, **when, **more))
+                assert service.current(s, user)[-1].text == long
+
+
+def test_what_moves_to_another_day_keeps_its_own_days(db, user):
+    """“明早空腹抽血”, put off by an hour past midnight, is not a day later."""
+    asking = Asking(user, "Asia/Shanghai", START)
+    weekly = Schedule(date(2026, 12, 24), time(23, 30), "weekly", 1, "4")
+    with db.begin() as s:
+        blood = save(s, user, "明早空腹抽血", once(24, 23, 30))[0].id
+        rubbish = save(s, user, "今晚倒垃圾，后天交表", weekly)[0].id
+        paper = save(s, user, "明天的纸样", weekly, "写一写")[0].id
+    with clock.moved_to(at(24, 23, 40)):
+        for id in (blood, rubbish):
+            with db.begin() as s:
+                assert due.fire(s, id)
+        with db.begin() as s:
+            # Before midnight it stays as it is.
+            change = service.later(s, user, s.get(Reminder, blood), 10)
+            assert s.get(Reminder, blood).text == "明早空腹抽血"
+            changes.undo(s, user, change.id, UNDO)
+            for id in (blood, rubbish):
+                service.later(s, user, s.get(Reminder, id), 60)
+            service.this_time(s, None, s.get(Reminder, paper), at(25, 0, 40), rang=False)
+    with clock.moved_to(at(25, 0, 10)), db.begin() as s:
+        soon = {r.text for r in service.current(s, user) if r.next_at == at(25, 0, 40)}
+        # What is done on the day goes along with it, and a task has its own words for it.
+        assert soon == {"12月25日早上空腹抽血", "今晚倒垃圾，12月26日交表", "明天的纸样"}
+        assert "12月25日早上空腹抽血，下次" in service.brief(s, replace(asking, at=clock.now()))
+
+
+def test_told_late_it_still_speaks_from_its_own_day(db, user):
+    with db.begin() as s:
+        id = save(s, user, "明早空腹抽血", once(24, 20))[0].id
+    with clock.moved_to(at(25, 1)):
+        with db.begin() as s:
+            assert due.fire(s, id)
+        with db.begin() as s:
+            brief = service.brief(s, Asking(user, "Asia/Shanghai", clock.now()))
+    assert "“明早”是12月25日星期五" in brief
 
 
 def test_the_same_thing_is_not_set_twice(db, user):
