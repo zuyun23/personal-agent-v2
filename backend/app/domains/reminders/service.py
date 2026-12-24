@@ -27,6 +27,7 @@ MOST, MOST_TASKS = 200, 10
 # Told but not said to be done: it stays in view this long.
 IN_VIEW = timedelta(days=3)
 SHOWN = 40
+NEAR, MOST_NEAR = timedelta(hours=2), 5
 
 
 def zone_of(session: Session, user_id: UUID) -> ZoneInfo:
@@ -55,6 +56,25 @@ def current(session: Session, user_id: UUID) -> list[Reminder]:
     )
     since = now() - IN_VIEW
     return [r for r in rows if r.next_at or r.first is None or (r.told_at and r.told_at > since)]
+
+
+def near(session: Session, reminder: Reminder, zone: ZoneInfo) -> list[str]:
+    """What else there is around the time of something that happens once. The assistant has it all
+    in view and still overlooks that somebody cannot be in two places."""
+    at = reminder.next_at
+    if at is None or reminder.schedule.repeat != "once":
+        return []
+    begins, ends = at - NEAR, at + NEAR
+    found = []
+    for other in current(session, reminder.user_id):
+        if other.id == reminder.id or other.instruction or not other.next_at:
+            continue
+        when = other.next_at
+        if when < begins:
+            when = other.schedule.next(begins, zone) or when
+        if begins <= when <= ends:
+            found.append(f"{when.astimezone(zone):%H:%M} {other.text}")
+    return found[:MOST_NEAR]
 
 
 def things(session: Session, user_id: UUID) -> list[Thing]:

@@ -155,6 +155,22 @@ def kept(session, user):
     return [service.describe(r) for r in service.current(session, user)]
 
 
+def test_what_else_there_is_around_that_time(db, user):
+    zone = ZoneInfo("Asia/Shanghai")
+    with db.begin() as s:
+        save(s, user, "上瑜伽课", Schedule(date(2026, 12, 23), time(19, 30), "weekly", 1, "3"))
+        save(s, user, "吃维生素", Schedule(date(2026, 12, 23), time(21), "daily"))
+        save(s, user, "拿快递", once(30, 17, 59))
+        save(s, user, "列清单", once(30, 20), "列出来")
+        save(s, user, "买灯泡")
+        dinner = save(s, user, "跟客户吃饭", once(30, 20))[0]
+        # In a week, though both come sooner; no task, nothing without a time, not itself.
+        assert service.near(s, dinner, zone) == ["19:30 上瑜伽课", "21:00 吃维生素"]
+        daily = save(s, user, "记账", Schedule(date(2026, 12, 23), time(21), "daily"))[0]
+        assert service.near(s, daily, zone) == []
+        assert service.near(s, save(s, user, "修窗")[0], zone) == []
+
+
 def test_words_like_tomorrow_are_meant_from_the_day_it_rings(db, user, monkeypatch):
     with db.begin() as s:
         save(s, user, "明早空腹抽血，今晚别吃夜宵", once(25, 20))

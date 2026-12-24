@@ -24,7 +24,8 @@ GUIDE = """\
 - 重复的只有这一次要推迟、提前，或者某天、某几天不用（“今晚晚点再叫我”“明天不用”“放假那几天别叫”），用 change_this_time，不要动原来那条。刚响过、对方说等会儿再叫的，也是它，which 写 rang。
 - 对方说做完了，或者以后都不用了，用 end_reminders。重复的说做完了，只是这一次，以后照样响；以后都不用了要写 cancelled。标着“提醒过，还没说做没做”的，对方说到相关的事时可以问一句，别的时候不要追问。
 - 最短每天一次。一天要提醒几次，就设几条；做不到一直盯着，只能按定好的时间去查。
-- 家人朋友的生日、纪念日用 save_person 记，到那天会自动通知，不用再设提醒。"""
+- 家人朋友的生日、纪念日用 save_person 记，当天早上会自动通知一次，不用再设提醒。\
+不会提前通知，别说“会提前告诉你”；对方要提前的，另设一条提醒。"""
 
 
 class When(BaseModel):
@@ -190,6 +191,11 @@ def _saved(session: Session, asking: Asking, reminder: Reminder, change: Change 
         told["next"] = "没有时间，不会提醒"
     if change is None:
         told["note"] = "已经有一样的了，没有再设"
+    elif others := service.near(session, reminder, zone):
+        told["near"] = (
+            f"前后两小时内还有：{'；'.join(others)}。"
+            "两件事赶不过来才跟对方说一句，不碍事的（吃药、带东西）不要提"
+        )
     when = service.moment(reminder.next_at, zone, today) if reminder.next_at else "没有时间"
     return Result(told, note=when)
 
