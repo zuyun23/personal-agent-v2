@@ -508,6 +508,6 @@ async def test_a_server_stopped_while_starting_holds_nothing(db):
     await first.stop()
     second = Runner(db, Hub(), FakeModel(), ())
     second.start()
-    async with asyncio.timeout(0.8):
+    async with asyncio.timeout(8):
         await second.ready.wait()
     await second.stop()

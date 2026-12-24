@@ -36,6 +36,16 @@ def _url() -> str:
     return make_url(Settings().database_url).set(database=name).render_as_string(False)
 
 
+def pytest_terminal_summary(terminalreporter) -> None:
+    """On GitHub the log is only for who is signed in; these lines are on the page of the check."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        for kind in ("failed", "error"):
+            for report in terminalreporter.stats.get(kind, []):
+                why = str(report.longrepr).strip().splitlines()[-25:]
+                text = "%0A".join(line.replace("%", "%25") for line in why)
+                terminalreporter.write_line(f"::error title={report.nodeid}::{text}")
+
+
 @pytest.fixture(scope="session")
 def database_url() -> str:
     url = make_url(_url())
