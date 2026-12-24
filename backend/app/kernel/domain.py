@@ -76,9 +76,10 @@ class Tool[Arguments: BaseModel]:
     # done, so it happens exactly once. The user is locked already. Raises NotDone to refuse.
     work: Callable[[Session, Asking, Arguments], Result] | None = None
 
-    # Whether an answer says that this was done now. Said while none of the tools with the same
-    # `claimed` was used, it is looked into. A false alarm costs a call of the model.
-    claimed: Callable[[str], bool] | None = None
+    # What the user said and the answer to it: whether this had to be done now, because it was asked
+    # for or is said to be done. If none of the tools with the same `called_for` was used though
+    # something else was changed, it is looked into. A false alarm costs a call of the model.
+    called_for: Callable[[str, str], bool] | None = None
 
     def definition(self) -> dict[str, Any]:
         schema = self.arguments.model_json_schema()

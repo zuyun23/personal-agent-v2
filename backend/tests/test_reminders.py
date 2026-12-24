@@ -531,7 +531,8 @@ async def test_two_things_asked_for_and_one_done(serve):
     """The birthday was kept, the reminder only talked about."""
     day = {"name": "妈妈", "days": [{"month": 1, "day": 5, "what": "生日"}]}
     ahead = {"kind": "once", "date": "2027-01-04", "time": "19:00", "text": "给妈妈打电话"}
-    said = "记下了，1 月 5 日。提前一天的提醒也设好了：1 月 4 日晚上 7 点。"
+    # In whatever words it says so: what was asked for is what counts.
+    said = "记下了，1 月 5 日。1 月 4 日晚上 7 点会叫你打电话。"
     model = FakeModel(
         *(Says("", call("save_person", day)), Says(said), Says("", call("save_reminder", ahead))),
         # Done as it was said: that is not asked about.
@@ -547,6 +548,20 @@ async def test_two_things_asked_for_and_one_done(serve):
         assert len(checks) == 2 and all("save_reminder、save_task" in check for check in checks)
         rows = (await device.http.get("/api/reminders")).json()["reminders"]
         assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    ("said", "answer", "whether"),
+    [
+        ("妈妈1月5号生日，提前一天提醒我", "记下了。", True),
+        ("孙子1月5号生日，早两天跟我说一声", "记下了。", True),
+        ("嗯 那个也要", "记下了。提醒也设好了：1 月 4 日晚上 7 点。", True),
+        ("妈妈1月5号生日", "记下了，那天早上会提醒你一次。", False),
+        ("叫我小王就行，我在杭州上班", "好的，小王。", False),
+    ],
+)
+def test_when_a_reminder_is_called_for(said, answer, whether):
+    assert tools.called_for(said, answer) is whether
 
 
 @pytest.mark.parametrize(

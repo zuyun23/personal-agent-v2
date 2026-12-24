@@ -326,6 +326,16 @@ _NOT_NOW = re.compile(
 )
 
 
+# Asked for in the same breath as something else. Not “叫我小王就行”.
+_ASKED = re.compile(r"提醒|闹钟|[叫喊](醒)?我(?![小老阿])|说一声|通知我")
+
+
+def called_for(said: str, answer: str) -> bool:
+    """Whether a reminder was to be set. The user's words tell it better than the answer, which can
+    say that it was done in any number of ways."""
+    return bool(_ASKED.search(said)) or says_set(answer)
+
+
 def says_set(text: str) -> bool:
     """Whether an answer says that a reminder was set just now."""
     sentences = re.split(r"(?<=[。！？?；\n])", text.replace("*", ""))
@@ -342,7 +352,7 @@ def tools() -> list[Tool]:
             lambda w: w.text,
             work=save_reminder,
             changes=True,
-            claimed=says_set,
+            called_for=called_for,
         ),
         Tool(
             "save_task",
@@ -352,7 +362,7 @@ def tools() -> list[Tool]:
             lambda w: w.title,
             work=save_task,
             changes=True,
-            claimed=says_set,
+            called_for=called_for,
         ),
         Tool(
             "change_this_time",
@@ -362,7 +372,7 @@ def tools() -> list[Tool]:
             lambda w: "",
             work=change_this_time,
             changes=True,
-            claimed=says_set,
+            called_for=called_for,
         ),
         Tool(
             "end_reminders",
@@ -372,6 +382,6 @@ def tools() -> list[Tool]:
             lambda w: "、".join(w.ids),
             work=end_reminders,
             changes=True,
-            claimed=says_set,
+            called_for=called_for,
         ),
     ]

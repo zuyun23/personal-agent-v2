@@ -53,10 +53,10 @@ NOTHING_DONE = """\
 （系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
 对方这条消息要你记、改、设的事如果还没做，现在就调用工具做掉，不用再写回复。如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
 HALF_DONE = """\
-（系统核对，对方看不到）你刚才的回复里有一件事说成已经做了，可是 {tools} 一个都没有做成，\
-做成的只有别的改动。
-对方这条消息要你做的那件事如果还没做，现在就调用工具做掉，和回复里说的一样，不用再写回复。\
-如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
+（系统核对，对方看不到）这一轮做成了别的改动，可是 {tools} 一个都没有做成。
+看看对方这条消息和你刚才的回复：对方要你这样做的，或者你说已经这样做了的，如果其实还没做，\
+现在就调用工具做掉，和回复里说的一样，不用再写回复。
+如果以前就做好了，刚才的改动已经包括了，你在等对方回答，或者没有要你做，只回两个字：没有。"""
 NO_MORE = """\
 （系统提示，对方看不到）这一轮不能再查、再改了。用上面已经有的结果直接回答；没查到的，就说没查到。"""
 UNCHECKED = "（刚才说的改动没能核对。下面没有回执的话，就是没有改成，再说一次就行。）"
@@ -182,8 +182,8 @@ class _Engine:
                 answer.calls = []
             if answer.calls:
                 self._transcript.append(answer.as_message())
-            elif may_call and checked is None and (doubt := self._only_claimed(answer)):
-                log.info("says that something was done, without having done it")
+            elif may_call and checked is None and (doubt := self._left_out(answer)):
+                log.info("something asked for or said to be done was not done")
                 self._transcript += [answer.as_message(), {"role": "system", "content": doubt}]
                 await self._keep.answered(answer, self._transcript)
                 continue
@@ -197,7 +197,7 @@ class _Engine:
                 return _join(*earlier, answer.text, CUT_OFF if answer.finish == "length" else "")
             await self._finish_calls()
 
-    def _only_claimed(self, answer: Answer) -> str | None:
+    def _left_out(self, answer: Answer) -> str | None:
         """What to ask about an answer that says more than was done. It happens now and then: the
         chat is full of answers like "记好了", and the calls that came with them are not to be
         seen in it."""
@@ -206,10 +206,12 @@ class _Engine:
             return None
         if not any(self._changes(self._transcript)):
             return NOTHING_DONE if CLAIM.search(answer.text) else None
-        # Of two things asked for in one sentence it did one and said both.
-        for claimed in {tool.claimed for tool in self._tools.values() if tool.claimed}:
-            names = [name for name, tool in self._tools.items() if tool.claimed is claimed]
-            if claimed(answer.text) and not any(self._changes(self._transcript, names)):
+        # Of two things asked for in one sentence it did one, and mostly it says both.
+        for due in {tool.called_for for tool in self._tools.values() if tool.called_for}:
+            names = [name for name, tool in self._tools.items() if tool.called_for is due]
+            if not any(self._changes(self._transcript, names)) and due(
+                self._asking.question, answer.text
+            ):
                 return HALF_DONE.format(tools="、".join(names))
         return None
 
