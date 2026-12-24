@@ -59,7 +59,8 @@ HALF_DONE = """\
 如果以前就做好了，刚才的改动已经包括了，你在等对方回答，或者没有要你做，只回两个字：没有。"""
 NO_MORE = """\
 （系统提示，对方看不到）这一轮不能再查、再改了。用上面已经有的结果直接回答；没查到的，就说没查到。"""
-UNCHECKED = "（刚才说的改动没能核对。下面没有回执的话，就是没有改成，再说一次就行。）"
+# There may be a receipt, of something else.
+UNCHECKED = "（没能核对是不是都做成了。下面的回执里没有的，就是没有做成，再说一次就行。）"
 CUT_OFF = "（太长了，写到这里断了。说“继续”，我接着写。）"
 
 # In the result of a call that did not go well.
@@ -121,6 +122,13 @@ def _texts(transcript: Messages) -> list[str]:
     return [m.get("content") or "" for m in transcript if m["role"] == "assistant"]
 
 
+def _whole(transcript: Messages) -> str:
+    """The answer to keep. Some come twice, with the call and again with its result: the later
+    one knows how it went."""
+    *earlier, last = [text for text in _texts(transcript) if text.strip()] or [""]
+    return _join(*(text for text in earlier if not _again(text, last)), last)
+
+
 def _again(text: str, later: str) -> bool:
     """Whether most of it, or most of the later one, is in both. Between "I will have a look"
     and what was found it is a third at most."""
@@ -159,7 +167,7 @@ class _Engine:
             checked = next((n for n, m in enumerate(self._transcript) if _is_check(m)), None)
             tried = [] if checked is None else self._changes(self._transcript[checked:])
             if tried and all(tried):
-                return before  # Now it is true.
+                return _whole(self._transcript)  # Now it is true.
             # What it says to the check is not for the user, unless it did not work out.
             unheard = checked is not None and not tried
             asked = [*opening, *self._transcript]
@@ -169,12 +177,12 @@ class _Engine:
                 answer = await self._ask(asked, before, may_call, unheard)
             except ModelError:
                 if checked is not None:
-                    return _join(before, UNCHECKED)
+                    return _join(_whole(self._transcript), UNCHECKED)
                 raise
             if unheard:
                 answer.text = ""
                 if not answer.calls or not may_call:
-                    return before
+                    return _whole(self._transcript)
             if answer.calls and not may_call:
                 # Told to answer, it called all the same. What it said has to do.
                 if not _join(before, answer.text):
@@ -189,12 +197,8 @@ class _Engine:
                 continue
             await self._keep.answered(answer, self._transcript)
             if not answer.calls:
-                # Some answers come twice, with the call and again with its result: the later one
-                # knows how it went.
-                earlier = [
-                    text for text in _texts(self._transcript) if not _again(text, answer.text)
-                ]
-                return _join(*earlier, answer.text, CUT_OFF if answer.finish == "length" else "")
+                whole = _whole([*self._transcript, answer.as_message()])
+                return _join(whole, CUT_OFF if answer.finish == "length" else "")
             await self._finish_calls()
 
     def _left_out(self, answer: Answer) -> str | None:
@@ -207,11 +211,12 @@ class _Engine:
         if not any(self._changes(self._transcript)):
             return NOTHING_DONE if CLAIM.search(answer.text) else None
         # Of two things asked for in one sentence it did one, and mostly it says both.
-        for due in {tool.called_for for tool in self._tools.values() if tool.called_for}:
+        for due in dict.fromkeys(t.called_for for t in self._tools.values() if t.called_for):
             names = [name for name, tool in self._tools.items() if tool.called_for is due]
-            if not any(self._changes(self._transcript, names)) and due(
-                self._asking.question, answer.text
-            ):
+            tried = self._changes(self._transcript, names)
+            # Tried in vain it is not forgotten: then only an answer that says otherwise counts.
+            said = "" if tried else self._asking.question
+            if not any(tried) and due(said, answer.text):
                 return HALF_DONE.format(tools="、".join(names))
         return None
 

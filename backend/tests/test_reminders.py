@@ -551,6 +551,33 @@ async def test_two_things_asked_for_and_one_done(serve):
         assert len(rows) == 2
 
 
+async def test_one_of_two_things_that_could_not_be_done(serve):
+    """Tried and told as it is: that is not asked about, and nothing is set behind the back."""
+    day = {"name": "妈妈", "days": [{"month": 1, "day": 5, "what": "生日"}]}
+    past = {"kind": "once", "date": "2020-01-04", "time": "19:00", "text": "打电话"}
+    honest = "生日记下了。提醒没有设成：那个时间已经过了，要改到什么时候？"
+    claims = "生日记下了，提醒也设好了。"
+    both = call("save_person", day), call("save_reminder", past)
+    away = ModelError("HTTP 503", again=False)
+    model = FakeModel(Says("", *both), Says(honest), Says("", *both), Says(claims), away)
+    async with serve(model, [domain(), memory.domain()]) as device:
+        question = "妈妈1月5号生日，提前一天提醒我打电话"
+        assert (await device.ask(question))[-1]["message"]["text"] == honest
+        assert len(model.asked) == 2
+        # Said to be done all the same it is looked into. There is a receipt, but not for this.
+        text = (await device.ask(question))[-1]["message"]["text"]
+        assert text.startswith(claims) and "下面的回执里没有的，就是没有做成" in text
+
+
+async def test_looked_into_an_answer_is_not_told_twice(serve):
+    day = {"name": "妈妈", "days": [{"month": 1, "day": 5, "what": "生日"}]}
+    said = "记下了，妈妈的生日是 1 月 5 日，那天早上会通知你。"
+    model = FakeModel(Says(said, call("save_person", day)), Says(said), Says("没有"))
+    async with serve(model, [domain(), memory.domain()]) as device:
+        message = (await device.ask("妈妈1月5号生日，不用提醒我别的"))[-1]["message"]
+        assert message["text"] == said and len(model.asked) == 3
+
+
 @pytest.mark.parametrize(
     ("said", "answer", "whether"),
     [
