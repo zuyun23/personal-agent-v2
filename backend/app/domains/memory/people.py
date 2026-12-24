@@ -7,7 +7,6 @@ user picks says nothing new, so all of them lead to the same person.
 from collections.abc import Collection
 from dataclasses import asdict, replace
 from datetime import date, datetime
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import delete, func, select
@@ -16,7 +15,8 @@ from sqlalchemy.orm import Session
 from app.core.clock import now
 from app.core.dates import Yearly
 from app.core.errors import NotDone
-from app.domains.memory.models import NAME, NOTE, WHAT, Note, OtherName, Person, PersonDay, Portrait
+from app.domains.memory import spelling
+from app.domains.memory.models import NAME, WHAT, Note, OtherName, Person, PersonDay
 from app.kernel.changes import Change, record
 from app.kernel.domain import Occasion
 
@@ -169,7 +169,7 @@ def introduce(
     session.flush()
     before |= {"added": added, "removed": removed}
     if wrong is not None:
-        before["notes"] = _respell(session, person, tidy(was), said)
+        before |= spelling.put_right(session, person, tidy(was), said)
     if not (new or added or person.name != before["name"] or person.relation != before["relation"]):
         return person, None
     had = before["relation"]
@@ -187,40 +187,6 @@ def introduce(
     )
 
 
-def _respell(session: Session, person: Person, was: str, name: str) -> list[list[Any]]:
-    """The right name in what is noted about someone. Left with the wrong one, a note was ended
-    for being wrong, with all else it said. Returns what the notes said before."""
-    notes = session.scalars(
-        select(Note).where(
-            Note.person_id == person.id,
-            Note.ended_at.is_(None),
-            Note.text.contains(was, autoescape=True),
-        )
-    ).all()
-    before = []
-    for note in notes:
-        text = note.text.replace(was, name)
-        if len(text) <= NOTE:
-            before.append([note.id, note.text, text])
-            note.text = text
-    _respell_portrait(session, person.user_id, [id for id, _, _ in before], was, name)
-    return before
-
-
-def _respell_portrait(
-    session: Session, user_id: UUID, notes: Collection[int], was: str, name: str
-) -> None:
-    """It is written anew only some time later, and shows the wrong name until then."""
-    portrait = session.get(Portrait, user_id)
-    if portrait is not None:
-        portrait.sentences = [
-            one | {"text": one["text"].replace(was, name)}
-            if set(one["notes"]) & set(notes)
-            else one
-            for one in portrait.sentences
-        ]
-
-
 def _words(relation: str | None) -> tuple[str | None, ...]:
     return SAME.get(relation or "", (relation,))
 
@@ -235,16 +201,8 @@ def undo_person(session: Session, change: Change) -> None:
             OtherName.person_id == person.id, OtherName.name.in_(before["added"])
         )
     )
-    respelt = before.get("notes", ())
-    if respelt:
-        _respell_portrait(
-            session, person.user_id, [id for id, _, _ in respelt], person.name, before["name"]
-        )
     person.name, person.relation = before["name"], before["relation"]
-    for id, old, new in respelt:
-        note = session.get(Note, id)
-        if note is not None and note.text == new:
-            note.text = old
+    spelling.put_back(session, person.user_id, before)
     session.flush()
     for name in before.get("removed", ()):
         if _named(session, person.user_id, (name,)) is None:
@@ -256,11 +214,16 @@ def undo_person(session: Session, change: Change) -> None:
         session.delete(person)
 
 
-def day_name(person: Person, what: str | None) -> str:
-    """What a day of someone is called: “生日”, also when told as “妈妈的 生日”."""
+def day_name(session: Session, person: Person, what: str | None) -> str:
+    """What a day of someone is called: “生日”, also when told as “妈妈的 生日” of 老妈."""
     what = "".join((what or "").split())[:WHAT] or "生日"
-    if what.startswith(person.name) and len(what) > len(person.name):
-        what = what[len(person.name) :].removeprefix("的")
+    others = session.scalars(select(OtherName.name).where(OtherName.person_id == person.id))
+    words = {person.name, *_words(person.name), *_words(person.relation), *others} - {None}
+    for word in sorted(words, key=len, reverse=True):
+        # 哥 is in 哥伦布日 as well.
+        for lead in (f"{word}的", word) if len(word) > 1 or word == person.name else (f"{word}的",):
+            if what.startswith(lead) and len(what) > len(lead):
+                return what[len(lead) :]
     return what
 
 
@@ -273,7 +236,7 @@ def set_day(
     day: Yearly,
 ) -> Change | None:
     """Keep a yearly day of someone. None when it is kept already."""
-    what = day_name(person, what)
+    what = day_name(session, person, what)
     if not day.exists:
         raise NotDone(f"没有{day.month}月{day.day}日这一天")
     if day.year is not None and not 1900 <= day.year <= now().year:
@@ -314,7 +277,7 @@ def drop_day(
     what: str,
     how: str = "删了",
 ) -> Change:
-    what = day_name(person, what)
+    what = day_name(session, person, what)
     row = session.scalar(
         select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
     )

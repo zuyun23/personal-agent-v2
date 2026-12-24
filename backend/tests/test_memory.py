@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.accounts import service
 from app.accounts.models import User
@@ -19,7 +19,7 @@ from app.core.errors import NotDone
 from app.domains.memory import keeper, notes, people
 from app.domains.memory.domain import domain
 from app.domains.memory.models import Note, Person, PersonDay, Portrait, Reading
-from app.domains.memory.reader import Ending, Material, Outcome
+from app.domains.memory.reader import Ending, Material, NewNote, Outcome
 from app.kernel import changes
 from app.kernel.changes import Change
 from app.kernel.domain import Asking
@@ -141,13 +141,27 @@ def test_a_day_that_is_corrected_is_not_removed_as_well(db, user):
     assert told(remove_days=["生日"]) == ["删了：外婆的生日（4月18日）"]
 
 
+def test_a_day_goes_by_any_word_for_the_person(db, user):
+    with db.begin() as session:
+        mum, _ = people.introduce(session, user, None, "老妈", None, ("方阿姨",))
+        wife, _ = people.introduce(session, user, None, "阿青", "老婆")
+        named = [
+            (mum, ("妈妈的生日", "妈的 生日", "方阿姨生日", "生日", None)),
+            (wife, ("媳妇的生日", "阿青生日", "老婆生日")),
+        ]
+        for person, words in named:
+            assert {people.day_name(session, person, w) for w in words} == {"生日"}
+        assert people.day_name(session, mum, "妈祖诞辰") == "妈祖诞辰"
+
+
 def test_a_note_that_is_replaced_may_be_named_twice(db, user):
     asking = Asking(user, "Asia/Shanghai", datetime(2027, 3, 14, 1, 30, tzinfo=UTC))
     [update] = [tool for tool in domain().tools if tool.name == "update_notes"]
     with db.begin() as session:
         lock_user(session, user)
         old = f"n{add(session, user, '每月存2000').before['id']}"
-        wanted = update.arguments(add=[{"text": "每月存3000", "replaces": old}], end=[old])
+        # The second time without the n.
+        wanted = update.arguments(add=[{"text": "每月存3000", "replaces": old}], end=[old[1:]])
         assert update.work(session, asking, wanted).data["done"] == [
             "改了：每月存2000 → 每月存3000"
         ]
@@ -203,6 +217,61 @@ def test_the_notes_get_the_right_name_as_well(db, user):
         changes.undo(session, user, change.id, UNDO)
     assert noted() == ["方晓林在宁波做灯具", long, "方晓林是一家店的名字"]
     assert pictured() == ["方晓林在宁波。", "你常去方晓林。"]
+
+
+def test_a_name_is_put_right_and_nothing_that_looks_like_it(db, user):
+    at = datetime(2027, 3, 14, 1, 30, tzinfo=UTC)
+
+    def corrected(was, name, *others, texts, also=()):
+        """What the notes and the portrait say then, and that taking it back leaves no trace."""
+        with db.begin() as session:
+            session.execute(delete(Portrait))
+            session.execute(delete(Note))
+            session.execute(delete(Person))
+            person, _ = people.introduce(session, user, None, also[0] if also else was, None, also)
+            if also:
+                people.introduce(session, user, None, also[0], None, (was,))
+            for other in others:
+                people.introduce(session, user, None, other)
+            for text in texts:
+                notes.add(session, user, None, text, said_at=at, about=was)
+
+            def said():
+                kept = [n.text for n in notes.current(session, user, at.date())]
+                return kept, [one["text"] for one in session.get(Portrait, user).sentences]
+
+            ids = [note.id for note in notes.current(session, user, at.date())]
+            pictured = [{"text": f"{text}。", "notes": [ids[0]]} for text in texts]
+            session.add(Portrait(user_id=user, sentences=pictured, of="", made_at=at))
+            session.flush()
+            before = said()
+            _, change = people.introduce(session, user, None, name, None, was=was)
+            now = said()
+            assert now[1] == [f"{text}。" for text in now[0]]
+            changes.undo(session, user, change.id, UNDO)
+            assert said() == before
+            return now[0]
+
+    both = ["李明明和李明都来"]
+    assert corrected("李明", "李明明", texts=both) == ["李明明和李明明都来"]
+    assert corrected("李明", "李铭", "李明明", texts=both) == ["李明明和李铭都来"]
+    assert corrected("林", "琳", texts=["林在园林局上班"]) == ["林在园林局上班"]
+    # The wrong one was only another name.
+    texts = ["陈静仪爱跳舞"]
+    assert corrected("陈静仪", "陈静怡", texts=texts, also=("阿静",)) == ["陈静怡爱跳舞"]
+
+
+def test_the_portrait_names_people_their_notes_do_not(db, user):
+    at = datetime(2027, 3, 14, 1, 30, tzinfo=UTC)
+    with db.begin() as session:
+        people.introduce(session, user, None, "方晓林", "客户")
+        notes.add(session, user, None, "在宁波做灯具", said_at=at, about="方晓林")
+        [note] = notes.current(session, user, at.date())
+        sentences = [{"text": "方晓林在宁波做灯具。", "notes": [note.id]}]
+        session.add(Portrait(user_id=user, sentences=sentences, of="", made_at=at))
+        session.flush()
+        people.introduce(session, user, None, "方小琳", "客户", was="方晓林")
+        assert session.get(Portrait, user).sentences[0]["text"] == "方小琳在宁波做灯具。"
 
 
 def test_a_wrong_name_among_several(db, user):
@@ -593,6 +662,29 @@ async def test_the_words_a_note_comes_from_do_not_end_it(serve, db, quickly):
         await until(lambda: reading(db) != first)
         with db.begin() as session:
             assert texts(session, user) == []
+
+
+async def test_nor_does_another_note_from_the_same_words(db, user):
+    """Not in its place, but beside it. What is said later takes its place."""
+    said = datetime(2027, 3, 14, 1, 30, tzinfo=UTC)
+    for later, left in ((0, ["别追问换工作", "在换工作"]), (1, ["在换工作"])):
+        with db.begin() as session:
+            session.execute(delete(Note))
+            session.execute(delete(Reading))
+            lock_user(session, user)
+            change = notes.add(session, user, None, "别追问换工作", said_at=said)
+            ref = f"n{change.before['id']}"
+        sources = {"u1": (None, said + timedelta(days=later))}
+        unread = keeper._Unread(
+            user, Material(TODAY, ()), (0, 0), (5, 0), sources, {ref: "别追问换工作"}
+        )
+        found = Outcome(
+            add=(NewNote(text="在换工作", ref="u1", replaces=ref),),
+            end=(Ending(note=ref, state="ended", ref="u1"),),
+        )
+        with db.begin() as session:
+            keeper.write(session, unread, found)
+            assert texts(session, user) == left
 
 
 async def test_a_note_changed_meanwhile_is_left_alone(db, user):

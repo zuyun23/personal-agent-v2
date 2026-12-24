@@ -87,9 +87,9 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
             replaces=old,
         )
         done.append(change.text if change else f"已经记着：{fact.text}")
-    changed = {fact.replaces for fact in wanted.add}
+    changed = {notes.number(fact.replaces) for fact in wanted.add if fact.replaces}
     for ref in wanted.end:
-        if ref in changed:
+        if notes.number(ref) in changed:
             continue  # Ended by what took its place.
         note = notes.by_ref(session, asking.user_id, ref)
         done.append(notes.end(session, asking.user_id, asking.turn_id, note).text)
@@ -121,11 +121,11 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
     ]
     # Told that a day is another one, the model sets it and asks to remove the old one as well,
     # which is the same day by now: the user lost the birthday they had just corrected.
-    told = {people.day_name(person, day.what) for day in wanted.days}
+    told = {people.day_name(session, person, day.what) for day in wanted.days}
     made += [
         people.drop_day(session, user_id, turn_id, person, what)
         for what in wanted.remove_days
-        if people.day_name(person, what) not in told
+        if people.day_name(session, person, what) not in told
     ]
     done = [change.text for change in made if change is not None]
     # Said at once, or the assistant looks it up on the web, once for every reminder about it.

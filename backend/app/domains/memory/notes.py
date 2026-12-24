@@ -28,9 +28,15 @@ def ref(note: Note) -> str:
     return f"n{note.id}"
 
 
+def number(text: str) -> int | None:
+    """Of n12, which is written 12 or N12 now and then."""
+    digits = text.strip().lower().removeprefix("n")
+    return int(digits) if digits.isdecimal() and len(digits) < 18 else None
+
+
 def by_ref(session: Session, user_id: UUID, text: str) -> Note:
-    number = text.strip().lower().removeprefix("n")
-    note = session.get(Note, int(number)) if number.isdigit() and len(number) < 18 else None
+    id = number(text)
+    note = session.get(Note, id) if id is not None else None
     if note is None or note.user_id != user_id or note.ended_at is not None:
         raise NotDone(f"没有编号是 {text} 的笔记")
     return note
