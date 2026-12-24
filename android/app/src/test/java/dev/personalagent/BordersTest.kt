@@ -37,20 +37,36 @@ class BordersTest {
         }
     }
 
+    /** What can be in a side of the user's life knows the sides, and no other thing. A page
+     * that is made of several knows those. */
+    private val pages = mapOf(
+        "sides" to emptySet(),
+        "notes" to setOf("sides"),
+        "plans" to setOf("sides"),
+        "reminders" to setOf("sides"),
+        "things" to setOf("sides", "notes", "plans", "reminders"),
+        "money" to setOf("sides", "notes", "plans", "reminders", "things"),
+        "about" to setOf("sides", "notes", "plans", "reminders", "things", "money"),
+    )
+
     @Test
-    fun thePagesDoNotKnowEachOther() {
-        for (page in File(root, "pages").listFiles()!!.filter { it.isDirectory }) for (file in page.listFiles()!!) {
-            val others = Regex("""import dev\.personalagent\.pages\.([a-z]+)\.""").findAll(file.readText()).map { it.groupValues[1] }.toSet() - page.name
-            assertTrue("${file.name} uses $others", others.isEmpty())
+    fun aPageKnowsOnlyWhatItIsMadeOf() {
+        val folders = File(root, "pages").listFiles()!!
+        assertEquals(pages.keys, folders.filter { it.isDirectory }.map { it.name }.toSet())
+        for (page in folders.filter { it.isDirectory }) for (file in page.listFiles()!!) {
+            val others = Regex("""dev\.personalagent\.pages\.([a-z]+)\.""").findAll(file.readText()).map { it.groupValues[1] }.toSet() - page.name
+            assertTrue("${file.name} uses $others", pages.getValue(page.name).containsAll(others))
         }
+        // What all of them stand on knows none of them.
+        for (file in folders.filter { it.isFile }) assertTrue(file.name, !Regex("""dev\.personalagent\.pages\.[a-z]+\.""").containsMatchIn(file.readText()))
     }
 
     @Test
     fun nothingGoesRound() {
-        fun below(part: String, seen: Set<String> = emptySet()): Set<String> {
+        fun below(all: Map<String, Set<String>>, part: String, seen: Set<String> = emptySet()): Set<String> {
             check(part !in seen) { "$seen comes back to $part" }
-            return may.getValue(part).flatMap { below(it, seen + part) + it }.toSet()
+            return all.getValue(part).flatMap { below(all, it, seen + part) + it }.toSet()
         }
-        may.keys.forEach { below(it) }
+        for (all in listOf(may, pages)) all.keys.forEach { below(all, it) }
     }
 }

@@ -9,7 +9,7 @@
 *.keystore
 
 # 不公开的规划
-notes/
+/notes/
 
 # 真实数据和备份
 /data/*

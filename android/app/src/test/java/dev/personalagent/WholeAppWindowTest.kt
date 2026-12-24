@@ -2,22 +2,28 @@ package dev.personalagent
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.personalagent.chat.Pictures
 import dev.personalagent.core.json
 import dev.personalagent.notify.Notices
+import dev.personalagent.pages.At
+import dev.personalagent.pages.money.Looking
 import dev.personalagent.tray.Tray
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -33,6 +39,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
 import org.robolectric.annotation.GraphicsMode
+import java.time.YearMonth
 
 /** The app as it is, but for the port it asks for on the server. */
 class TestApp : App() {
@@ -70,6 +77,7 @@ class WholeAppWindowTest : RealServer() {
 
     @Test
     fun fromPairingToEveryPage() {
+        val kept = Bundle()
         Robolectric.buildActivity(MainActivity::class.java).setup().use { window ->
             see("让服务器认识这台手机")
             pair()
@@ -101,13 +109,72 @@ class WholeAppWindowTest : RealServer() {
             touch("撤销")
             see("已撤销")
             see("取快递")
-            touch("记忆")
-            see("周敏")
-            touch("账本")
+            touch("关于我")
+            see("身边的人")
+            compose.save("window-about")
+
+            // A block of one's own: it opens, is empty, and can be taken back from there.
+            compose.onNodeWithText("新建一块").performScrollTo().performClick()
+            see("建好")
+            compose.onNode(hasSetTextAction()).performTextInput("装修")
+            touch("建好")
+            see("还没有和“装修”有关的事")
+            see("撤销")
+            compose.save("window-topic")
+            // A reminder is put there.
+            touch("提醒")
+            touch("取快递")
+            compose.onNodeWithText("放在：", substring = true).performClick()
+            see("哪儿也不放")
+            compose.onAllNodesWithText("装修").onLast().performClick()
+            see("撤销")
+            // Back below 关于我 it is still the page that was left.
+            touch("关于我")
+            see("取快递")
+            touch("改名、去掉")
+            see("不要这一块了")
+            touch("不要这一块了")
+            see("比如装修、考驾照")
+            see("撤销")
+            touch("撤销")
+            see("已撤销")
+            compose.onNodeWithContentDescription("返回").assertDoesNotExist()
+
+            // It is above what is seen now.
+            compose.onNodeWithText("在对话里说“午饭 25”就行", substring = true).performScrollTo().performClick()
+            touch("账目")
             see("这个月还没有记账")
+            compose.onNodeWithContentDescription("返回").performClick()
+            touch("账目")
+            see("这个月还没有记账")
+            touch("总览")
+            compose.onNodeWithContentDescription("返回").performClick()
+            see("比如装修、考驾照")
+
+            // Of a change that is answered when the user is in the chat already, it is said there.
+            wait("everything is read") { me.reminders.state.value.fresh }
+            val one = me.reminders.state.value.value!!.single()
+            touch("对话")
+            see("记下了，一个半小时后提醒你。")
+            // Touched twice, it is done once, and that is what is said.
+            repeat(2) { me.tick(one) }
+            see("做完了：取快递")
+            me.reminders.show(true)
+            wait("it is read again") { me.reminders.state.value.fresh }
+            me.reminders.show(false)
+            assertEquals(false, me.changes.said.value?.problem)
+            // The chat has some of its own.
+            compose.onAllNodesWithText("撤销").onLast().performClick()
+            see("已撤销")
+
+            // A payment leads to the month it is in, not to the one looked at before.
+            me.look(Looking(YearMonth.now().minusMonths(3), "餐饮"))
+            window.newIntent(Intent(Tray.OPEN).putExtra(Tray.PAGE, At.BOOK))
+            see("这个月还没有记账")
+            assertNull(me.month.value ?: me.only.value)
 
             // A notification opens the page it is about, and another app shares into the chat.
-            window.newIntent(Intent(Tray.OPEN).putExtra(Tray.PAGE, Place.REMINDERS.key))
+            window.newIntent(Intent(Tray.OPEN).putExtra(Tray.PAGE, At.REMINDERS))
             see("取快递")
             window.newIntent(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://a.example/菜谱"))
             see("https://a.example/菜谱")
@@ -125,6 +192,24 @@ class WholeAppWindowTest : RealServer() {
             val top = compose.onAllNodes(heading).onFirst().fetchSemanticsNode().boundsInRoot.top
             assertTrue("the title begins at $top", top >= 120)
             compose.save("window-bars")
+
+            // The system ends the app behind the user's back: they come back to where they were.
+            touch("关于我")
+            // First to where they were below it, then to its first page.
+            see("这个月还没有记账")
+            touch("关于我")
+            compose.onNodeWithText("新建一块").performScrollTo().performClick()
+            see("建好")
+            compose.onNode(hasSetTextAction()).performTextInput("考驾")
+            window.saveInstanceState(kept)
+        }
+        again()
+        Robolectric.buildActivity(MainActivity::class.java).setup(kept).use {
+            see("建好")
+            see("考驾")
+            compose.onNode(hasSetTextAction()).performTextReplacement("考驾照")
+            touch("建好")
+            see("还没有和“考驾照”有关的事")
         }
     }
 

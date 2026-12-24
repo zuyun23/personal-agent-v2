@@ -1,7 +1,7 @@
 package dev.personalagent.ui
 
-import dev.personalagent.pages.money.cents
-import dev.personalagent.pages.money.yuan
+import dev.personalagent.core.cents
+import dev.personalagent.core.yuan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

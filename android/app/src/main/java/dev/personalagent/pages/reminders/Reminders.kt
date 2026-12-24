@@ -24,6 +24,9 @@ data class Reminder(
 ) {
     val waits: Boolean get() = told != null && kind != "task"
 
+    /** Before its time a repeating one has nothing to tick off. */
+    val canBeDone: Boolean get() = kind != "task" && (waits || repeats == null)
+
     /** What was on the screen when something was done with it. It may be yesterday's, or the
      * same button once more after an answer that got lost; the server then says so. */
     class Seen(val notice: Long? = null, val told: String? = null)

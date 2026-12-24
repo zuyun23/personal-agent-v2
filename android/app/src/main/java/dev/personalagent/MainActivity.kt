@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import dev.personalagent.chat.MOST_LETTERS
 import dev.personalagent.chat.MOST_PICTURES
 import dev.personalagent.chat.Pictures
+import dev.personalagent.pages.At
 import dev.personalagent.tray.Tray
 import dev.personalagent.ui.Said
 import dev.personalagent.ui.Theme
@@ -25,7 +26,7 @@ import kotlinx.coroutines.withContext
  * a notification opens, and what another app shares. */
 class MainActivity : ComponentActivity() {
     /** The page asked for from outside, until it is shown. */
-    val asked = MutableStateFlow<Place?>(null)
+    val asked = MutableStateFlow<String?>(null)
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -58,13 +59,13 @@ class MainActivity : ComponentActivity() {
 
     private fun take(intent: Intent) {
         if (intent.action == Tray.OPEN) {
-            asked.value = Place.of(intent.getStringExtra(Tray.PAGE))
+            asked.value = Places.of(intent.getStringExtra(Tray.PAGE))
             return
         }
         val text = Pictures.sharedText(intent)
         val pictures = Pictures.shared(intent, packageName)
         if (text == null && pictures.isEmpty()) return
-        asked.value = Place.CHAT
+        asked.value = At.CHAT
         val home = home
         home.scope.launch {
             // What was written before is read by then.

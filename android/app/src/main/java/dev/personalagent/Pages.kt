@@ -8,7 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -35,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -44,16 +44,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.personalagent.chat.ChatActions
 import dev.personalagent.chat.ChatScreen
 import dev.personalagent.link.Link
-import dev.personalagent.pages.Page
-import dev.personalagent.pages.memory.Memory
-import dev.personalagent.pages.memory.MemoryActions
-import dev.personalagent.pages.memory.MemoryScreen
-import dev.personalagent.pages.money.MoneyActions
-import dev.personalagent.pages.money.MoneyScreen
-import dev.personalagent.pages.money.Month
-import dev.personalagent.pages.reminders.Reminder
-import dev.personalagent.pages.reminders.ReminderActions
-import dev.personalagent.pages.reminders.RemindersScreen
+import dev.personalagent.pages.At
+import dev.personalagent.pages.Ways
+import dev.personalagent.pages.money.Looking
 import dev.personalagent.payments.PaymentListener
 import dev.personalagent.payments.PaymentsScreen
 import dev.personalagent.setup.PairActions
@@ -73,27 +66,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-
-enum class Place(val title: String, /** Those with one are always in reach at the foot. */ @DrawableRes val icon: Int?) {
-    CHAT("对话", R.drawable.ic_chat),
-    REMINDERS("提醒", R.drawable.ic_reminders),
-    MONEY("账本", R.drawable.ic_money),
-    MEMORY("记忆", R.drawable.ic_memory),
-    SETTINGS("设置", null),
-    PAYMENTS("付款自动记账", null),
-    ;
-
-    /** What a notification calls it. */
-    val key: String get() = name
-
-    companion object {
-        val tabs = entries.filter { it.icon != null }
-        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: CHAT
-    }
-}
 
 /** Joins the pages to what they show. The pages themselves know neither the server nor each
  * other. */
@@ -134,21 +108,43 @@ private fun Pair(home: Home, activity: MainActivity) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Paired(home: Home, account: Account, activity: MainActivity) {
-    var place by rememberSaveable { mutableStateOf(Place.CHAT) }
+    var at by rememberSaveable { mutableStateOf(At.CHAT) }
+    // Where the user was last below 关于我, and what they opened the settings from.
+    var below by rememberSaveable { mutableStateOf(At.ABOUT) }
+    var before by rememberSaveable { mutableStateOf(At.CHAT) }
+    // What lies on top of the page, the last one uppermost.
+    var opened by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    // How far down each page was, and what was chosen on it.
+    val held = rememberSaveableStateHolder()
+
+    /** [saying]: what was just done is still to be said there. */
+    fun go(next: String, saying: Boolean = false) {
+        if (!saying) account.changes.heard()
+        opened = emptyList()
+        if (next == at) return
+        // Who has gone up begins at the top the next time.
+        if (next == Places.above(at) && !Places.isTab(at)) held.removeState(at)
+        if (next == At.SETTINGS && at != At.PAYMENTS) before = at
+        if (Places.tab(next) == Tab.ABOUT) below = next
+        at = next
+    }
+    val up = { (if (at == At.SETTINGS) before else Places.above(at))?.let { go(it) } ?: Unit }
     val asked by activity.asked.collectAsStateWithLifecycle()
     LaunchedEffect(asked) {
         asked?.let {
-            place = it
+            // What it tells of was paid just now.
+            if (it == At.BOOK) account.look(Looking(YearMonth.now()))
+            go(it)
             activity.asked.value = null
         }
     }
     // Straight after pairing: what the system has to allow for reminders to get through.
     val fresh by home.justPaired.collectAsStateWithLifecycle()
     LaunchedEffect(fresh) {
-        if (fresh) place = Place.SETTINGS
+        if (fresh) go(At.SETTINGS)
         home.justPaired.value = false
     }
-    BackHandler(place != Place.CHAT) { place = if (place == Place.PAYMENTS) Place.SETTINGS else Place.CHAT }
+    BackHandler(at != At.CHAT, up)
     // Counts up whenever the user comes back from somewhere, perhaps from the system's settings.
     var returned by remember { mutableIntStateOf(0) }
     LifecycleResumeEffect(Unit) {
@@ -169,28 +165,46 @@ private fun Paired(home: Home, account: Account, activity: MainActivity) {
             Permissions.askNotifications(activity)
         }
     }
+    val arrive = { next: String ->
+        // From the sum of this month on 关于我, and not to where the user last looked.
+        if (next == At.BOOK && at == At.ABOUT) account.look(Looking(YearMonth.now()))
+        go(next)
+    }
+    val ways = Ways(arrive, { opened = opened + it }) { words ->
+        // What is there already is not thrown away.
+        if (account.chat.draft.value.text.isBlank()) account.chat.draft.update { it.copy(text = words) }
+        else account.chat.said.value = Said("输入框里还有没发的话")
+        go(At.CHAT)
+    }
+    val here = Here(home, account, ways, { go(At.SETTINGS) }, up, opened.isNotEmpty(), returned)
     Column(Modifier.fillMaxSize().background(palette.paper).imePadding()) {
         Box(Modifier.weight(1f)) {
-            val settings: () -> Unit = { place = Place.SETTINGS }
-            when (place) {
-                Place.CHAT -> ChatPage(home, account, activity, returned, settings, askNotifications)
-                Place.REMINDERS -> RemindersPage(home, account.reminders, settings)
-                Place.MONEY -> MoneyPage(home, account, settings)
-                Place.MEMORY -> MemoryPage(home, account.memory, settings)
-                Place.SETTINGS -> SettingsPage(home, activity, returned, askNotifications, { place = Place.PAYMENTS }) { place = Place.CHAT }
-                Place.PAYMENTS -> PaymentsPage(home, account, activity, returned) { place = Place.SETTINGS }
+            when (at) {
+                At.CHAT -> ChatPage(home, account, activity, returned, here.settings, askNotifications)
+                At.SETTINGS -> SettingsPage(home, account, activity, returned, askNotifications, { go(At.PAYMENTS) }, up)
+                At.PAYMENTS -> PaymentsPage(home, account, activity, returned, up)
+                else -> held.SaveableStateProvider(at) { ServerPage(at, here) }
             }
         }
         // Under the keyboard it would only take room.
-        if (!WindowInsets.isImeVisible) Tabs(place) { place = it }
+        if (!WindowInsets.isImeVisible) Tabs(Places.tab(at)) { tab ->
+            // Back to where the user was; touched once more, to the first page.
+            go(if (tab == Tab.ABOUT && Places.tab(at) != tab) below else tab.at)
+        }
+    }
+    opened.lastOrNull()?.let { level ->
+        Opened(
+            level, here, close = { opened = emptyList() }, back = { opened = opened.dropLast(1) }.takeIf { opened.size > 1 },
+            made = { go(At.side(it), saying = true) }, gone = { go(At.ABOUT, saying = true) },
+        )
     }
 }
 
 @Composable
-fun Tabs(place: Place, open: (Place) -> Unit) = NavigationBar(containerColor = palette.field) {
-    Place.tabs.forEach { tab ->
+fun Tabs(chosen: Tab?, open: (Tab) -> Unit) = NavigationBar(containerColor = palette.field) {
+    Tab.entries.forEach { tab ->
         NavigationBarItem(
-            tab == place, { open(tab) }, { Icon(painterResource(tab.icon!!), null) }, label = { Text(tab.title, style = dev.personalagent.ui.Tiny) },
+            tab == chosen, { open(tab) }, { Icon(painterResource(tab.icon), null) }, label = { Text(tab.title, style = dev.personalagent.ui.Tiny) },
             colors = NavigationBarItemDefaults.colors(
                 selectedIconColor = palette.accent, selectedTextColor = palette.accent, indicatorColor = palette.bubble,
                 unselectedIconColor = palette.soft, unselectedTextColor = palette.soft,
@@ -201,7 +215,7 @@ fun Tabs(place: Place, open: (Place) -> Unit) = NavigationBar(containerColor = p
 
 /** Said under the title when there is something to say, and not for a moment's break. */
 @Composable
-private fun connection(home: Home): String? {
+fun connection(home: Home): String? {
     val state by home.link.state.collectAsStateWithLifecycle()
     val words = when (val it = state) {
         Link.State.On -> null
@@ -216,7 +230,7 @@ private fun connection(home: Home): String? {
 }
 
 @Composable
-private fun Gear(open: () -> Unit) = IconButton(open) { Icon(Icons.Default.Settings, "设置", tint = palette.soft) }
+fun Gear(open: () -> Unit) = IconButton(open) { Icon(Icons.Default.Settings, "设置", tint = palette.soft) }
 
 @Composable
 private fun ChatPage(home: Home, account: Account, activity: MainActivity, returned: Int, settings: () -> Unit, askNotifications: () -> Unit) {
@@ -264,69 +278,13 @@ private fun ChatPage(home: Home, account: Account, activity: MainActivity, retur
             else -> null
         }
     }
-    Frame("助手", connection(home), actions = { Gear(settings) }, said = said, heard = { chat.said.value = null }) {
+    Told(account, "助手", connection(home), actions = { Gear(settings) }, other = said, heard = { chat.said.value = null }) {
         ChatScreen(state, unsent, draft, actions, notice)
     }
 }
 
-/** A page that shows something of the server while it is on screen. */
 @Composable
-private fun <T : Any> PageFrame(home: Home, page: Page<T>, title: String, settings: () -> Unit, content: @Composable (Page.State<T>) -> Unit) {
-    val state by page.state.collectAsStateWithLifecycle()
-    LifecycleStartEffect(page) {
-        page.show(true)
-        onStopOrDispose { page.show(false) }
-    }
-    Frame(title, connection(home), actions = { Gear(settings) }, said = state.said, undo = page::undo, heard = { page.heard() }) { content(state) }
-}
-
-@Composable
-private fun RemindersPage(home: Home, page: Page<List<Reminder>>, settings: () -> Unit) = PageFrame(home, page, Place.REMINDERS.title, settings) { state ->
-    val now = remember(state) { Instant.now() }
-    val actions = remember {
-        ReminderActions(
-            done = { page.change { server -> Reminder.end(server, it.id, done = true, Reminder.Seen(told = it.toldAs)) } },
-            cancel = { page.change { server -> Reminder.end(server, it.id, done = false, Reminder.Seen(told = it.toldAs)) } },
-            later = { page.change { server -> Reminder.later(server, it.id, 60, Reminder.Seen(told = it.toldAs)) } },
-        )
-    }
-    RemindersScreen(state, now, ZoneId.systemDefault(), actions)
-}
-
-@Composable
-private fun MoneyPage(home: Home, account: Account, settings: () -> Unit) = PageFrame(home, account.money, Place.MONEY.title, settings) { state ->
-    val page = account.money
-    val chosen by account.month.collectAsStateWithLifecycle()
-    val month = chosen ?: YearMonth.now()
-    // A month ended since it was read.
-    LaunchedEffect(month) { if (state.value?.let { it.month != month } == true) page.empty() }
-    val actions = remember {
-        MoneyActions(
-            month = {
-                account.month.value = it.takeIf { it != YearMonth.now() }
-                page.empty()
-            },
-            change = { entry, new -> page.change { Month.change(it, entry.id, new) } },
-            remove = { entry -> page.change { Month.remove(it, entry.id) } },
-            merge = { one, other -> page.change { Month.merge(it, listOf(one.id, other.id)) } },
-        )
-    }
-    MoneyScreen(state, month, LocalDate.now(), actions)
-}
-
-@Composable
-private fun MemoryPage(home: Home, page: Page<Memory>, settings: () -> Unit) = PageFrame(home, page, Place.MEMORY.title, settings) { state ->
-    val actions = remember {
-        MemoryActions(
-            forget = { note -> page.change { it.send("DELETE", "/memory/notes/${note.id}") } },
-            drop = { day -> page.change { it.send("DELETE", "/memory/days/${day.id}") } },
-        )
-    }
-    MemoryScreen(state, LocalDate.now(), actions)
-}
-
-@Composable
-private fun SettingsPage(home: Home, activity: MainActivity, returned: Int, askNotifications: () -> Unit, payments: () -> Unit, back: () -> Unit) {
+private fun SettingsPage(home: Home, account: Account, activity: MainActivity, returned: Int, askNotifications: () -> Unit, payments: () -> Unit, back: () -> Unit) {
     val link by home.link.state.collectAsStateWithLifecycle()
     val update by home.updater.state.collectAsStateWithLifecycle()
     val offline by produceState<kotlin.Pair<Int, Int>?>(null, link, returned) {
@@ -365,7 +323,7 @@ private fun SettingsPage(home: Home, activity: MainActivity, returned: Int, askN
         },
         unpair = { home.scope.launch { home.unpair() } },
     )
-    Frame("设置", back = back) { SettingsScreen(settings, actions) }
+    Told(account, "设置", back = back) { SettingsScreen(settings, actions) }
 }
 
 @Composable
@@ -376,7 +334,7 @@ private fun PaymentsPage(home: Home, account: Account, activity: MainActivity, r
         value = withContext(Dispatchers.IO) { account.payments.seen() }
     }
     val allowed = remember(returned) { PaymentListener.allowed(activity) }
-    Frame("付款自动记账", back = back) {
+    Told(account, "付款自动记账", back = back) {
         PaymentsScreen(on, allowed, seen, remember(seen) { Instant.now() }, ZoneId.systemDefault(), {
             on = it
             home.store.payments = it

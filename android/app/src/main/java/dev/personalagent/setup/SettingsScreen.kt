@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.personalagent.ui.Line
+import dev.personalagent.ui.Lines
 import dev.personalagent.ui.Part
 import dev.personalagent.ui.Quiet
 import dev.personalagent.ui.Small
@@ -52,23 +53,31 @@ fun SettingsScreen(settings: Settings, actions: SettingsActions) {
     var asking by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         Part("连接")
-        Line {
-            Two(settings.connection, settings.offline?.let { offline(it) })
-            if (!settings.connected) Quiet("重试", onClick = actions.reconnect)
-        }
+        Group({
+            Line {
+                Two(settings.connection, settings.offline?.let { offline(it) })
+                if (!settings.connected) Quiet("重试", onClick = actions.reconnect)
+            }
+        })
         Part("提醒能准时到")
-        Allowed("通知", settings.notifications, "没有打开，收不到提醒", actions.notifications)
-        Allowed("在后台保持连接", settings.background, "省电策略要设成“无限制”，不然锁屏后收不到", actions.background)
-        if (settings.autostart) {
-            Line(actions.autostart) { Two("自启动", "小米手机要打开它，重启后才会自己连上。这里看不到有没有打开") }
-        }
+        Group(
+            { Allowed("通知", settings.notifications, "没有打开，收不到提醒", actions.notifications) },
+            { Allowed("在后台保持连接", settings.background, "省电策略要设成“无限制”，不然锁屏后收不到", actions.background) },
+            *(if (settings.autostart) arrayOf<@Composable () -> Unit>({
+                Line(actions.autostart) { Two("自启动", "小米手机要打开它，重启后才会自己连上。这里看不到有没有打开") }
+            }) else emptyArray()),
+        )
         Part("记账")
-        Line(actions.payments) { Two("付款自动记账", if (settings.payments) "已打开" else "没有打开") }
+        Group({ Line(actions.payments) { Two("付款自动记账", if (settings.payments) "已打开" else "没有打开") } })
         Part("这个应用")
-        Line(actions.update) { Two("更新", settings.update) }
-        Line({ asking = true }.takeIf { !settings.leaving }) {
-            Two(if (settings.leaving) "正在取消配对…" else "取消配对", "${settings.name}，${settings.server}", palette.problem)
-        }
+        Group(
+            { Line(actions.update) { Two("更新", settings.update) } },
+            {
+                Line({ asking = true }.takeIf { !settings.leaving }) {
+                    Two(if (settings.leaving) "正在取消配对…" else "取消配对", "${settings.name}，${settings.server}", palette.problem)
+                }
+            },
+        )
     }
     if (asking) {
         AlertDialog(
@@ -81,6 +90,9 @@ fun SettingsScreen(settings: Settings, actions: SettingsActions) {
         )
     }
 }
+
+@Composable
+private fun Group(vararg lines: @Composable () -> Unit) = Lines(lines.toList()) { it() }
 
 @Composable
 private fun Allowed(what: String, yes: Boolean, otherwise: String, allow: () -> Unit) = Line(if (yes) null else allow) {

@@ -28,6 +28,7 @@ import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
+import java.time.Duration
 
 /** What the tests against a real server share: the way to it, and what it should do. They run
  * with scripts/test-phone.sh. */
@@ -58,6 +59,9 @@ abstract class RealServer {
     fun stop() {
         if (PORT == null) return
         home.stop()
+        // What is still to be done on the main thread is thrown away between two tests. Compose
+        // waits for it for ever then, and nothing that is drawn in the next one comes to rest.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
         road.shut()
         SshServer.stop()
         turn?.close()
@@ -102,7 +106,7 @@ abstract class RealServer {
     protected fun wait(what: String, seconds: Int = 12, until: () -> Boolean) {
         val end = System.nanoTime() + seconds * 1_000_000_000L
         while (!until()) {
-            check(System.nanoTime() < end) { "$what: did not happen. link ${home.link.state.value}, chat ${home.account?.chat?.state?.value}, waiting ${home.account?.chat?.outbox?.waiting?.value}, ${home.pairing.state.value.problem}, ${home.account?.money?.state?.value}, ${ShadowLog.getLogsForTag("Link").lastOrNull()?.throwable}" }
+            check(System.nanoTime() < end) { "$what: did not happen. link ${home.link.state.value}, chat ${home.account?.chat?.state?.value}, waiting ${home.account?.chat?.outbox?.waiting?.value}, ${home.pairing.state.value.problem}, ${home.account?.book?.state?.value}, ${ShadowLog.getLogsForTag("Link").lastOrNull()?.throwable}" }
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(20)
         }

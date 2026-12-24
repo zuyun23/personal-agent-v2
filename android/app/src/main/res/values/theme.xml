@@ -4,6 +4,6 @@
     <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
     </style>
-    <color name="paper">#FFFBFAF7</color>
+    <color name="paper">#FFF3F4F2</color>
     <color name="icon">#FF2F6F5E</color>
 </resources>

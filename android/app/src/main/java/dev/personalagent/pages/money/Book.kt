@@ -4,6 +4,7 @@ import dev.personalagent.core.json
 import dev.personalagent.core.list
 import dev.personalagent.core.strings
 import dev.personalagent.core.text
+import dev.personalagent.core.yuan
 import dev.personalagent.link.Server
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,14 +39,24 @@ data class Entry(
     val payee: String?,
     /** Not counted as long as this names the one it may be the same as. */
     val maybe: String?,
+    /** What stands on the bill. */
+    val item: String? = null,
+    /** Where it is known from: the chat, a bill, a notice. */
+    val from: List<String> = emptyList(),
 ) {
     val name: String get() = text ?: payee ?: "没说明的一笔"
+
+    val title: String get() = "$name ${yuan(cents)} 元"
+
+    /** Under which it is counted. */
+    val countedAs: String? get() = if (kind.sorted && maybe == null) category ?: "未分类" else null
 
     companion object {
         fun of(json: JSONObject) = Entry(
             json.getString("id"), LocalDate.parse(json.getString("day")), json.text("at")?.let(::clock),
             json.getLong("cents"), Kind.entries.firstOrNull { it.key == json.getString("kind") } ?: Kind.SPENT,
             json.text("category"), json.text("text"), json.text("payee"), json.text("maybe"),
+            json.text("item"), json.optJSONArray("from")?.strings().orEmpty(),
         )
 
         private fun clock(text: String) = OffsetDateTime.parse(text).atZoneSameInstant(ZoneId.systemDefault()).toLocalTime()
@@ -64,6 +75,8 @@ data class Month(
     val allCategories: List<String>,
     val entries: List<Entry>,
 ) {
+    fun find(id: String): Entry? = entries.firstOrNull { it.id == id }
+
     companion object {
         suspend fun read(server: Server, month: YearMonth): Month {
             val json = server.get("/money?month=$month")
@@ -78,19 +91,11 @@ data class Month(
 
         suspend fun change(server: Server, id: String, new: JSONObject): JSONObject = server.send("PATCH", "/money/entries/$id", new)
 
+        /** All that was paid to the same one goes with that category. */
+        suspend fun sort(server: Server, id: String, category: String): JSONObject = server.post("/money/sort", json("id" to id, "category" to category))
+
         suspend fun remove(server: Server, id: String): JSONObject = server.send("DELETE", "/money/entries/$id")
 
         suspend fun merge(server: Server, ids: List<String>): JSONObject = server.post("/money/merge", json("ids" to JSONArray(ids)))
     }
 }
-
-/** 1,234.50; whole amounts without the cents. */
-fun yuan(cents: Long): String {
-    val whole = "%,d".format(cents / 100)
-    return if (cents % 100 == 0L) whole else whole + ".%02d".format(cents % 100)
-}
-
-/** What was typed as an amount, in cents; null when it is none. */
-fun cents(text: String): Long? = text.trim().replace(",", "").replace("，", "").toBigDecimalOrNull()
-    ?.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= 2 && it < 1_000_000_000.toBigDecimal() }
-    ?.movePointRight(2)?.toLong()

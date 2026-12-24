@@ -14,10 +14,13 @@ import dev.personalagent.link.Keys
 import dev.personalagent.link.Link
 import dev.personalagent.link.Tunnel
 import dev.personalagent.notify.Notices
-import dev.personalagent.pages.memory.Note
 import dev.personalagent.pages.money.Kind
 import dev.personalagent.pages.money.Month
+import dev.personalagent.pages.money.Overview
+import dev.personalagent.pages.notes.Note
+import dev.personalagent.pages.plans.Plans
 import dev.personalagent.pages.reminders.Reminder
+import dev.personalagent.pages.sides.Sides
 import dev.personalagent.payments.PaymentNotice
 import dev.personalagent.payments.Payments
 import dev.personalagent.setup.Pairing
@@ -51,6 +54,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Socket
 import java.time.Instant
+import java.time.LocalDate
 
 /** The whole app without its pages, through a real SSH server to a real backend. Only the
  * model is scripted. */
@@ -174,10 +178,10 @@ class WholeAppTest : RealServer() {
         wait("the page") { me.reminders.state.value.value != null }
         val reminder = me.reminders.state.value.value!!.single()
         assertEquals("吃药 每天 08:00 null", "${reminder.text} ${reminder.repeats} ${reminder.told}")
-        me.reminders.change { Reminder.end(it, reminder.id, done = false, Reminder.Seen(told = reminder.toldAs)) }
-        wait("its receipt") { me.reminders.state.value.said?.receipt != null }
+        me.changes.start { Reminder.end(it, reminder.id, done = false, Reminder.Seen(told = reminder.toldAs)) }
+        wait("its receipt") { me.changes.said.value?.receipt != null }
         wait("it is gone") { me.reminders.state.value.value!!.isEmpty() }
-        me.reminders.undo(me.reminders.state.value.said!!.receipt!!)
+        me.changes.undo(me.changes.said.value!!.receipt!!)
         wait("it is back") { me.reminders.state.value.value!!.size == 1 }
     }
 
@@ -214,23 +218,23 @@ class WholeAppTest : RealServer() {
         wait("both are known", 20) { me.payments.waiting().isEmpty() }
         assertTrue(me.payments.seen().none { it.outcome == Payments.WAITS })
         wait("both are told") { shown().any { it == "已记账：支付宝付款 18.50 元|巷口面馆" } }
-        me.money.show(true)
-        wait("the page") { me.money.state.value.value != null }
-        fun month() = me.money.state.value.value!!
+        me.book.show(true)
+        wait("the page") { me.book.state.value.value != null }
+        fun month() = me.book.state.value.value!!
         assertEquals(listOf(1850L, 3200L), month().entries.map { it.cents }.sorted())
         assertEquals(5050L, month().spent)
         val noodles = month().entries.first { it.payee == "巷口面馆" }
         // What the notice said is what was paid.
-        me.money.change { Month.change(it, noodles.id, json("cents" to 2000)) }
-        wait("a refusal in words") { me.money.state.value.said?.problem == true }
-        me.money.change { Month.change(it, noodles.id, json("text" to "两碗面", "category" to "人情")) }
+        me.changes.start { Month.change(it, noodles.id, json("cents" to 2000)) }
+        wait("a refusal in words") { me.changes.said.value?.problem == true }
+        me.changes.start { Month.change(it, noodles.id, json("text" to "两碗面", "category" to "人情")) }
         wait("the change") { month().entries.any { it.text == "两碗面" && it.category == "人情" } }
-        me.money.undo(me.money.state.value.said!!.receipt!!)
+        me.changes.undo(me.changes.said.value!!.receipt!!)
         wait("it is taken back") { month().entries.none { it.text == "两碗面" } }
-        me.money.change { Month.change(it, noodles.id, json("kind" to Kind.MOVED_OUT.key)) }
+        me.changes.start { Month.change(it, noodles.id, json("kind" to Kind.MOVED_OUT.key)) }
         wait("it is no spending") { month().spent == 3200L }
-        me.money.change { Month.merge(it, month().entries.map { e -> e.id }) }
-        wait("two different payments are not one") { me.money.state.value.said?.problem == true || month().entries.size == 1 }
+        me.changes.start { Month.merge(it, month().entries.map { e -> e.id }) }
+        wait("two different payments are not one") { me.changes.said.value?.problem == true || month().entries.size == 1 }
     }
 
     private fun photo(): ByteArray = ByteArrayOutputStream().also {
@@ -415,16 +419,64 @@ class WholeAppTest : RealServer() {
         me.chat.show(true)
         me.chat.say("记住，我姐周敏 3 月 20 号生日，在成都开花店。我不吃香菜")
         wait("the answer") { said.size == 2 }
-        me.memory.show(true)
-        wait("the page") { me.memory.state.value.value?.people?.isNotEmpty() == true }
-        val memory = me.memory.state.value.value!!
+        me.known.show(true)
+        wait("the page") { me.known.state.value.value?.people?.isNotEmpty() == true }
+        val memory = me.known.state.value.value!!
         val sister = memory.people.single()
         assertEquals("周敏 姐姐 生日 在成都开花店", "${sister.name} ${sister.relation} ${sister.days.single().what} ${sister.notes.single().text}")
         val note: Note = memory.notes.single()
-        me.memory.change { it.send("DELETE", "/memory/notes/${note.id}") }
-        wait("it is forgotten") { me.memory.state.value.value!!.notes.isEmpty() }
-        me.memory.undo(me.memory.state.value.said!!.receipt!!)
-        wait("it is back") { me.memory.state.value.value!!.notes.singleOrNull()?.text == "不吃香菜" }
+        me.changes.start { it.send("DELETE", "/memory/notes/${note.id}") }
+        wait("it is forgotten") { me.known.state.value.value!!.notes.isEmpty() }
+        me.changes.undo(me.changes.said.value!!.receipt!!)
+        wait("it is back") { me.known.state.value.value!!.notes.singleOrNull()?.text == "不吃香菜" }
+    }
+
+    @Test
+    fun plansMoneyAndTheSidesOfLife() {
+        pair()
+        says(
+            tool("save_plan", "name" to "考驾照", "steps" to JSONArray(listOf("科目二", "科目三")), "done" to JSONArray(listOf("科目一"))),
+            tool("save_plan", "name" to "减到 65 公斤", "target" to 65, "unit" to "公斤", "now" to 70, "less" to true),
+            tool("save_balances", "places" to JSONArray(listOf(json("name" to "招商卡", "owed" to false, "amount" to 32000)))),
+            words("都记下了。"),
+        )
+        me.chat.show(true)
+        me.chat.say("帮我记三件事")
+        wait("the answer") { said.size == 2 }
+        (me.things + me.overview).forEach { it.show(true) }
+        wait("the pages") { (me.things + me.overview).all { it.state.value.value != null } }
+        fun plan(name: String) = me.plans.state.value.value!!.all.first { it.name == name }
+        val test = plan("考驾照")
+        assertEquals("科目一 true, 科目二 false, 科目三 false", test.steps.joinToString { "${it.text} ${it.done}" })
+        me.changes.start { Plans.tick(it, test.steps[1], true) }
+        wait("it is ticked off") { plan("考驾照").steps[1].done }
+        me.changes.start { Plans.mark(it, plan("减到 65 公斤"), "68.5") }
+        wait("it is lighter") { plan("减到 65 公斤").now == "68.5" }
+        assertTrue(plan("减到 65 公斤").marks.first().what!!.contains("68.5"))
+        me.changes.start { Plans.change(it, plan("减到 65 公斤"), "减到 64 公斤", LocalDate.now().plusDays(90), "64") }
+        wait("it is another plan") { me.plans.state.value.value!!.all.any { it.name == "减到 64 公斤" && it.target == "64" && it.until != null } }
+        me.changes.start { Plans.change(it, plan("减到 64 公斤"), "减到 64 公斤", null, "64") }
+        wait("it has no last day") { plan("减到 64 公斤").until == null }
+
+        val card = me.overview.state.value.value!!.places.single()
+        me.changes.start { Overview.change(it, card, 3_150_000) }
+        wait("the other amount") { me.overview.state.value.value!!.places.single().cents == 3_150_000L }
+
+        fun sides() = me.sides.state.value.value!!
+        me.changes.start { Sides.make(it, "学车") }
+        wait("the new side") { sides().all.any { it.name == "学车" && it.own } }
+        val own = sides().all.first { it.own }
+        me.changes.start { Sides.put(it, test.id, own.key) }
+        wait("the plan is there") { sides().of(test.id) == own || sides().of(test.id)?.key == own.key }
+        me.changes.start { Sides.change(it, own, "考驾照", "练车和考试") }
+        wait("its other name") { sides().find(own.key)?.let { it.name == "考驾照" && it.about == "练车和考试" } == true }
+        me.changes.start { Sides.remove(it, sides().find(own.key)!!) }
+        wait("it is gone, and the plan is not") { sides().all.none { it.own } && plan("考驾照").steps.size == 3 }
+
+        me.changes.start { Plans.end(it, plan("考驾照"), done = true) }
+        wait("it has ended") { me.plans.state.value.value!!.ended.singleOrNull()?.done == true }
+        me.changes.start { Plans.reopen(it, me.plans.state.value.value!!.ended.single()) }
+        wait("it goes on") { me.plans.state.value.value!!.ended.isEmpty() }
     }
 
     @Test
