@@ -8,6 +8,7 @@ from app.core import clock
 from app.domains.memory import domain as memory
 from app.domains.money import balances
 from app.domains.money import domain as money
+from app.domains.plans import domain as plans
 from tests.bill_samples import alipay, alipay_csv, wechat, wechat_csv
 from tests.conftest import FakeModel, Says, call
 from tests.page import life
@@ -25,7 +26,7 @@ def one_o_clock():
 
 @pytest.fixture
 def domains():
-    return [memory.domain(), money.domain()]
+    return [memory.domain(), money.domain(), plans.domain({"money": money.gauges})]
 
 
 def held(db, *places):

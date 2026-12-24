@@ -95,6 +95,10 @@ def pretend(refuse: Sequence[str], known: str) -> Any:
         if name == "read_entries":
             return READ
         if name == "save_balances":
+            if any(p.added is not None and not p.id for p in arguments.places):
+                return {
+                    "error": "没有做成：写现在一共多少，或者多了多少，写一个；原来没有记着的，写一共多少"
+                }
             return {
                 "places": [f"{p.id or p.name} {p.amount or ''}，记好了" for p in arguments.places]
             }

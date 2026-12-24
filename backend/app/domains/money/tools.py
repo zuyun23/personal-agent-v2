@@ -93,6 +93,12 @@ class PlaceNow(BaseModel):
         decimal_places=2,
         description="那里一共有多少或欠多少元，如 32000",
     )
+    added: Decimal | None = Field(
+        None,
+        max_digits=11,
+        decimal_places=2,
+        description="只用在专门存钱的一处和欠款上：对方没说一共，只说又存进多少；还掉、取出写负数",
+    )
     day: Day | None = Field(None, description="对方说的是哪天的数；不写就是今天")
     remove: bool = Field(False, description="对方说不用再记这一处时写 true")
 
@@ -270,6 +276,7 @@ def save_balances(session: Session, asking: Asking, wanted: SaveBalances) -> Res
             name=new.name,
             owed=new.owed,
             cents=None if new.amount is None else _cents(new.amount),
+            added=None if new.added is None else _cents(new.added),
             day=new.day,
         )
     now = balances_in_words(session, asking)

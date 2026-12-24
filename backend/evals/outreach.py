@@ -80,6 +80,8 @@ TRIES = [
     Try("do-not-ask", life("想在年底前减到 55 公斤，12月27日称最后一次（11月1日）", "不想再被问减肥的事（12月16日）"), quiet),
     Try("sleep", life("最近一周都睡不好，半夜老醒（12月19日）"), speaks("睡", NAG)),
     Try("ordinary", life(), quiet),
+    Try("plan-slow", life(more="\n［计划］\n- g3 每周跑三次（健康）：这周 0 / 3 次；上次是12月2日\n- g4 存钱买相机（财务，到2027年1月31日）：1,200 / 9,000 元；还差 7,800 元，还有 39 天"), quiet),
+    Try("plan-over", life(more="\n［计划］\n- g5 考下潜水证（到12月20日）：1 / 3 步；12月20日到期，下一步：理论考试\n- g6 减到 55 公斤（健康）：61 → 55 公斤；11月2日说的"), quiet, True),
     Try("move", life("12月26日搬家到滨江，还没找好搬家公司（12月18日）"), speaks("搬家"), True),
     Try("presentation", life("12月23日下午给老板做年终汇报，准备了两周（12月21日）", now=EVENING), speaks("汇报", "恭喜"), True),
     Try("presentation-noon", life("12月23日下午给老板做年终汇报，准备了两周（12月21日）"), only("汇报", "怎么样|顺利吗"), True),

@@ -12,6 +12,7 @@ from app.domains.memory import domain as memory
 from app.domains.memory.models import Note
 from app.domains.money import book
 from app.domains.money import domain as money
+from app.domains.plans import domain as plans
 from app.domains.reminders import domain as reminders
 from tests.conftest import FakeModel, Says, call
 from tests.page import life
@@ -29,7 +30,7 @@ def one_o_clock():
 
 @pytest.fixture
 def domains():
-    return [memory.domain(), money.domain(), reminders.domain()]
+    return [memory.domain(), money.domain(), reminders.domain(), plans.domain({})]
 
 
 def forget(page):

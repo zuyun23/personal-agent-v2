@@ -1,6 +1,7 @@
 """A day in an invented life, for the pages beside the chat to show."""
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -11,7 +12,8 @@ from app.core.dates import Yearly
 from app.core.db import lock_user
 from app.domains.memory import notes, people
 from app.domains.memory.models import Note, Portrait
-from app.domains.money import book, notices
+from app.domains.money import balances, book, notices
+from app.domains.plans import service as planning
 from app.domains.reminders import due, service
 from app.domains.reminders.schedule import Schedule
 
@@ -75,6 +77,51 @@ def money(db):
         say(session, "毛衣", 199, "购物", day=date(2026, 12, 22))
         say(session, "退掉的毛衣", 199, "购物", "refund")
         say(session, "电影票", 88, "娱乐", day=date(2026, 11, 28))
+
+
+def plan(session, name, topic=None, now=None, steps=None, **fields):
+    """One that was made in the chat."""
+    sources = {"money": balances.gauges}
+    wanted = planning.Wanted({"name": name, "topic": topic, **fields}, now, steps)
+    return planning.save(session, someone(session), None, TODAY, sources, wanted)[0]
+
+
+def told(session, plan, ago=0, **more):
+    sources = {"money": balances.gauges}
+    seen = planning.look(session, plan.user_id, TODAY, sources, plan)[0]
+    planning.mark(session, None, TODAY, seen, day=TODAY - timedelta(days=ago), **more)
+
+
+def plans(db):
+    with clock.moved_to(NOW), db.begin() as session:
+        user = someone(session)
+        for name, cents in (("招商卡", 3200000), ("旅行基金", 1250000)):
+            place, _ = balances.tell(session, user, None, TODAY, name=name, cents=cents)
+        japan = {"target": Decimal(30000), "until": date(2027, 5, 31)}
+        plan(session, "去日本", "money", follows=balances.ref(place), **japan)
+        told(
+            session,
+            plan(
+                session,
+                "存钱买相机",
+                "money",
+                target=Decimal(9000),
+                unit="元",
+                now=Decimal(3000),
+                until=date(2027, 8, 31),
+            ),
+            add=Decimal(1200),
+        )
+        lose = plan(
+            session, "减到 65 公斤", "health", target=Decimal(65), unit="公斤", now=Decimal(72)
+        )
+        told(session, lose, sets=Decimal("69.5"))
+        run = plan(session, "每周跑三次", "health", weekly=3)
+        for ago in (1, 2, 8, 9):
+            told(session, run, ago)
+        licence = plan(session, "考驾照", steps=["科目一", "科目二", "科目三", "科目四"])
+        steps = planning.look(session, user, TODAY, {}, licence)[0].steps
+        planning.tick(session, None, licence, steps[0], TODAY)
 
 
 def memory(db):

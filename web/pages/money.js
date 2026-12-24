@@ -10,6 +10,7 @@ import { takeIn } from "./bills.js";
 import { columns, course } from "./charts.js";
 import { noteLine, readKnown, under } from "./noted.js";
 import { area, line, nothing, Page, part } from "./page.js";
+import { EXAMPLES, howTo, plansPart, readPlans } from "./planned.js";
 
 // After so many days what somebody has may well be something else.
 const OLD = 30 * 86_400_000;
@@ -26,18 +27,18 @@ export function money(ask, open) {
     under: true,
     tabs: MONEY,
     read: async () => {
-      const [all, known] = await Promise.all([call("GET", "/money/overview"), readKnown()]);
-      return { all, known };
+      const [all, known, planned] = await Promise.all([call("GET", "/money/overview"), readKnown(), readPlans()]);
+      return { all, known, planned };
     },
-    draw: ({ all, known }) => {
+    draw: ({ all, known, planned }) => {
       const notes = under(known, "money").map((note) => noteLine(page, known, note));
       const noted = notes.length > 0 && part("记着的事", notes);
       if (!all.month && !all.places.length) {
         const how = "说一句就行。以前的可以用微信和支付宝的账单补上，以后的付款可以自动记，在手机 app 的设置里打开。";
         const examples = ["午饭 25", "工资到账 9000", "招商卡里有 32000"];
-        return [nothing("还没有记过账", how, examples, ask), make("div", "buttons", button("导入账单", "main", bring)), noted];
+        return [nothing("还没有记过账", how, examples, ask), make("div", "buttons", button("导入账单", "main", bring)), saving(planned), noted];
       }
-      return [figures(all), all.month && thisMonth(all.month), sideBySide(all), noted];
+      return [figures(all), saving(planned), all.month && thisMonth(all.month), sideBySide(all), noted];
     },
   });
 
@@ -112,6 +113,15 @@ export function money(ask, open) {
       form.onsubmit = act(() => page.change(() => call("PATCH", at, { cents: typed() }), "本来就是这个数"));
       return [make("p", "note", `${sayDay(place.day)}说的`), form];
     });
+  }
+
+  /** What is counted in money, wherever it belongs. How much is left in a month stands right
+   * above: what all of them take together is to be seen beside it. */
+  function saving(planned) {
+    const { plans, together } = planned;
+    const own = plans.filter(({ topic, unit }) => topic === "money" || unit === "元");
+    if (!own.length) return plansPart(page, planned, [], howTo(ask, EXAMPLES.money));
+    return plansPart(page, planned, own, together && note(together));
   }
 
   // ---- This month ----

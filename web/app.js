@@ -12,6 +12,7 @@ import { book } from "./pages/book.js";
 import { memory } from "./pages/memory.js";
 import { money } from "./pages/money.js";
 import { people } from "./pages/people.js";
+import { plans } from "./pages/planned.js";
 import { end, later, reminders } from "./pages/reminders.js";
 import { topic } from "./pages/topic.js";
 import { belongsTo, call, wait, whenNobody, whose } from "./server.js";
@@ -30,6 +31,7 @@ const PAGES = {
   book: entries,
   people: people(ask),
   topic: topic(ask),
+  plans: plans(ask),
   memory: memory(ask),
 };
 const NOTICES = {

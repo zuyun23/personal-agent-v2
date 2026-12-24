@@ -13,6 +13,9 @@ RECENT, OPEN = 5, 3
 LOOK_BACK = timedelta(days=14)
 
 
+gauges = balances.gauges
+
+
 def brief(session: Session, asking: Asking) -> str:
     """Short, for it is read before every answer: the rest is a tool call away."""
     zone = ZoneInfo(asking.timezone)

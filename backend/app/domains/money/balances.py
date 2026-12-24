@@ -3,6 +3,7 @@ change it, for nobody knows what they were paid with; it stands with the day it 
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from app.core.text import one_line
 from app.domains.money.models import PLACE, Balance, Place
 from app.domains.money.totals import yuan
 from app.kernel.changes import Change, record
+from app.kernel.gauges import Gauge
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,16 @@ def held(session: Session, user_id: UUID) -> list[Held]:
 
 def ref(place: Place) -> str:
     return f"p{place.id}"
+
+
+def gauges(session: Session, user_id: UUID) -> list[Gauge]:
+    """For plans to follow."""
+    return [
+        Gauge(
+            ref(one.place), one.place.name, "元", Decimal(one.cents) / 100, one.day, one.place.owed
+        )
+        for one in held(session, user_id)
+    ]
 
 
 def by_ref(session: Session, user_id: UUID, text: str) -> Place:
@@ -71,6 +83,7 @@ def tell(
     name: str | None = None,
     owed: bool | None = None,
     cents: int | None = None,
+    added: int | None = None,
     day: date | None = None,
 ) -> tuple[Place, Change | None]:
     """How much there is at a place: a known one, or one that is new by its name. A known one may
@@ -99,6 +112,14 @@ def tell(
     latest = _latest(session, place)
     # Who has travelled west since may be a day behind what they said there.
     day = day or max(today, latest.day if latest else today)
+    if added is not None:
+        if latest is None or cents is not None:
+            raise NotDone("写现在一共多少，或者多了多少，写一个；原来没有记着的，写一共多少")
+        if day < latest.day:
+            raise NotDone(f"{latest.day} 又说过一次，不知道那时算没算上。问清楚现在一共多少")
+        cents = latest.cents + added
+        if cents < 0:
+            raise NotDone(f"“{place.name}”只记着{yuan(latest.cents)} 元，问清楚现在一共多少")
     before = {"day": None, "was": None, "name": None, "new": new}
     said = []
     if name and name != place.name:

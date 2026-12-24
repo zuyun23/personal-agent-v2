@@ -7,23 +7,36 @@ import { moneyArea } from "./money.js";
 import { allNotes, noteLine, readKnown, source } from "./noted.js";
 import { nothing, Page } from "./page.js";
 import { peopleArea } from "./people.js";
+import { EXAMPLES, howTo, plansPart, readPlans } from "./planned.js";
 import { topicArea } from "./topic.js";
+
+// More of them are on their own page.
+const FEW = 4;
 
 /** `ask` puts words into the message box. */
 export function about(ask) {
   const page = new Page("about", {
     title: "关于我",
     read: async () => {
-      const [known, money] = await Promise.all([readKnown(), call("GET", "/money/overview")]);
-      return { known, money };
+      const [known, money, plans] = await Promise.all([readKnown(), call("GET", "/money/overview"), readPlans()]);
+      return { known, money, plans };
     },
-    draw: ({ known, money }) => {
+    draw: ({ known, money, plans }) => {
       const all = allNotes(known);
       const topics = known.topics.filter(({ key }) => key !== "money");
-      const areas = [moneyArea(money), peopleArea(known), ...topics.map((topic) => topicArea(known, topic))];
-      return [...who(known, all), make("ul", "areas", ...areas.filter(Boolean))];
+      const areas = [moneyArea(money), peopleArea(known), ...topics.map((topic) => topicArea(known, topic, plans.plans))];
+      return [...who(known, all), planned(plans), make("ul", "areas", ...areas.filter(Boolean))];
     },
   });
+
+  /** The nearest first, as they come. */
+  function planned(all) {
+    const { plans, ended } = all;
+    const link = make("a", "more", plans.length ? `全部计划 ${plans.length} 个` : "结束的计划", icon("next"));
+    link.href = "#plans";
+    const more = (plans.length > 0 || ended.length > 0) && make("p", "", link);
+    return plansPart(page, all, plans.slice(0, FEW), !plans.length && howTo(ask, EXAMPLES.money, EXAMPLES.health), more);
+  }
 
   function who(known, all) {
     if (!all.length && !known.people.length) {
