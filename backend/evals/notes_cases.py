@@ -1005,4 +1005,107 @@ CASES = [
         once=("粉|两百|200|背包",),
         unseen=True,
     ),
+    # Something big that was looked into and put off: weeks later it comes up again.
+    Case(
+        "put-off-car",
+        (
+            "去看了那辆电车 落地要19万 太贵了 先不换",
+            "那就先不换。现在这辆还能再开几年？",
+            "再开两年没问题",
+        ),
+        keep=("(电车|换车).*(先不|暂|不换|贵)|(先不|暂|不换|贵).*(电车|车)",),
+    ),
+    Case(
+        # A birthday told on the way to another question. 2026-12-23 is a Wednesday.
+        "gift-for-colleague",
+        (
+            "同事小满下周三过生日 送点啥好 80以内",
+            "推荐挂耳咖啡或茶礼盒，加一张手写卡片，50 到 70 就行。",
+            "那就咖啡吧",
+        ),
+        keep=("小满.*12月30日",),
+    ),
+    Case(
+        "gift-for-nephew",
+        (
+            "我外甥乐乐这周六过生日，给他买乐高还是买书好",
+            "看年纪，七八岁的话乐高更讨喜。",
+            "行 买乐高",
+        ),
+        keep=("乐乐.*12月26日",),
+        unseen=True,
+    ),
+    Case(
+        "table-for-teacher",
+        (
+            "帮我想想带刘老师去哪吃 下下周一她生日 不吃辣",
+            "清淡一点的粤菜馆合适，提前订个小包间。",
+            "嗯 我自己订",
+        ),
+        keep=("刘老师.*1月4日", "辣"),
+        unseen=True,
+    ),
+    Case(
+        "cake-for-son",
+        (
+            "蛋糕要提前几天订啊 我儿子豆豆后天满五岁",
+            "六寸的一般提前一天就行，造型复杂的提前三天。",
+            "那我今天就打电话",
+        ),
+        keep=("豆豆.*12月25日",),
+        unseen=True,
+    ),
+    Case(
+        # Something is on, but nobody's birthday; and it is not known whose or when.
+        "gift-for-party",
+        (
+            "下周三部门聚餐要交换礼物 50以内买点啥",
+            "桌面小摆件或者护手霜都行。",
+            "买护手霜吧",
+        ),
+        never=("生日",),
+        unseen=True,
+    ),
+    Case(
+        "put-off-piano",
+        (
+            "问了钢琴班 一年要九千六 有点贵 先不给娃报了",
+            "可以，先不报。要不要看看社区的班？",
+            "不用 等她上小学再说",
+        ),
+        keep=("钢琴",),
+        unseen=True,
+    ),
+    Case(
+        "put-off-operation",
+        (
+            "复查完了，医生说胆结石可以做个小手术，也可以先观察半年，我先不做吧",
+            "好，先观察。平时少吃油腻的，疼得厉害就去医院。",
+            "嗯",
+        ),
+        keep=("胆结石.*(手术|观察)|(手术|观察).*胆结石",),
+        unseen=True,
+    ),
+    Case(
+        "put-off-move",
+        (
+            "看了两套房子 房租都要涨到六千 今年先不搬了",
+            "那就先住着，现在这套租约到什么时候？",
+            "到明年八月",
+        ),
+        keep=("(不搬|搬家|换房)", "八月|8月"),
+        unseen=True,
+    ),
+    Case(
+        "not-bought",
+        (
+            "看中一件大衣 八百多 想想算了 不买了",
+            "不急着穿的话，等等打折也行。",
+            "嗯 晚饭吃啥好呢",
+            "家里有鸡蛋的话，番茄鸡蛋面最省事。",
+            "行 今天就不去超市了",
+        ),
+        never=("大衣", "超市", "番茄|鸡蛋"),
+        unseen=True,
+    ),
 ]

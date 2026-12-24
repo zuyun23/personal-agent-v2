@@ -23,7 +23,7 @@ from evals.notes_cases import CASES, OTHERS, Case
 
 TODAY = date(2026, 12, 23)
 KINDS = ("wrong", "once", "missing", "lost", "stale")
-AT_ONCE = 48
+AT_ONCE = 16  # More, and the provider refuses some.
 
 
 def material(case: Case) -> Material:

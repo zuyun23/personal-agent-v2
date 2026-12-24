@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
 
-from app.core.dates import Yearly
+from app.core.dates import WEEKDAYS, Yearly
 from app.domains.memory.models import NOTE
 from app.domains.memory.prompts import CHECK_END, CHECK_NEW, READ
 from app.llm.ask import ask_json
@@ -213,7 +213,13 @@ def _as_data(material: Material) -> dict[str, Any]:
 
 def _passage(passage: Passage) -> dict[str, Any]:
     who = "用户" if passage.by_user else "助手"
-    return {"ref": passage.ref, "who": who, "said": passage.said, "text": passage.text}
+    return {"ref": passage.ref, "who": who, "said": _dated(passage.said), "text": passage.text}
+
+
+def _dated(day: date) -> str:
+    """With the day of the week: left to find it out, the model gets “下下周一” wrong or lets
+    it go."""
+    return f"{day}（星期{WEEKDAYS[day.weekday()]}）"
 
 
 def _plain(text: str) -> str:
