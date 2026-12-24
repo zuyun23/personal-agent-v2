@@ -8,7 +8,7 @@ import pytest
 
 from evals.life import people, talk
 from evals.life.breaks import missed
-from evals.life.check import CLAIM, Record, fails, judge, wrong_days
+from evals.life.check import CLAIM, Record, close, fails, judge, wrong_days
 from evals.life.doubts import Reader
 from evals.life.script import (
     Ask,
@@ -206,6 +206,10 @@ def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None
 )
 def test_what_is_said_to_be_done(text: str, claims: bool) -> None:
     assert bool(CLAIM.search(text)) == claims
+
+
+def test_a_number_may_stand_apart_from_its_unit() -> None:
+    assert close("预产期是 **2027 年 8 月 19 日**，OK 吗") == "预产期是2027年8月19日，OK 吗"
 
 
 def test_days_that_are_another_day_of_the_week() -> None:

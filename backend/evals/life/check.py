@@ -269,8 +269,9 @@ def judge(person: Person, record: Record) -> Found:
         if isinstance(one, Ask):
             found.checked += 1
             answer = next(t["answer"] for t in record.turns if t["of"] == one.id)
-            right = re.search(one.right, answer)
-            wrong = one.wrong and re.search(one.wrong, answer)
+            seen = f"{answer}\n{close(answer)}"
+            right = re.search(one.right, seen)
+            wrong = one.wrong and re.search(one.wrong, seen)
             if right and wrong:
                 found.read.append(f"{one.id}：问“{one.say}”，答“{answer[:160]}”")
             elif not right:
@@ -412,6 +413,11 @@ DAY = re.compile(
 NEAR = re.compile(
     r"(?P<near>今天|明天|后天)[^，。；、和或每到\n\d]{0,3}?(?:周|星期)(?P<week>[一二三四五六日天])"
 )
+
+
+def close(text: str) -> str:
+    """Without what stands between a number and its unit: “**8 月 19 日**” is 8月19日."""
+    return re.sub(r"(?<=[\d\u4e00-\u9fff]) +(?=[\d\u4e00-\u9fff])", "", text.replace("*", ""))
 
 
 def wrong_days(text: str, today: date) -> list[str]:
