@@ -46,7 +46,7 @@ class NewEntry(BaseModel):
     kind: Kind
     category: Category | Literal["无"] = Field(description="earned、moved_out、moved_in 写“无”")
     text: str = Field(min_length=1, max_length=TEXT, description="是什么钱，短，如“午饭”“打车回家”")
-    day: Day = Field(description="哪天花的或收到的")
+    day: Day = Field(description="哪天花的或收到的；退款写钱退回来的那天")
     confirm: str | None = Field(
         None, description="上次没有记、返回了 if_another，而这确实是另外一笔时，原样抄在这里"
     )
