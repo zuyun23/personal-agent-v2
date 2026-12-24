@@ -20,7 +20,7 @@ from app.domains.reminders import domain as reminders
 from app.domains.reminders.due import ORDER
 from app.domains.reminders.schedule import Schedule
 from app.domains.reminders.service import moment
-from app.domains.reminders.tools import EndReminders, SaveReminder, SaveTask
+from app.domains.reminders.tools import EndReminders, SaveReminder, SaveTask, ahead
 from app.kernel.domain import Domain, Link, Result, Tool
 from evals.desk import ZONE, Done, Try, measure, turn
 
@@ -125,7 +125,11 @@ def pretend(name: str, arguments: Any) -> Any:
             "id": arguments.id or f"r{next(NUMBERS)}",
             "is": f"{text}，{when}" if when else text,
             "next": due,
-        }
+        } | (
+            ahead(text, when.next(NOW, ZoneInfo(ZONE)).astimezone(ZoneInfo(ZONE)).date())
+            if when and isinstance(arguments, SaveReminder)
+            else {}
+        )
     if isinstance(arguments, EndReminders):
         if arguments.why == "done" and "r4" in arguments.ids:
             return {"error": "没有做成：吃药这一次还没到时间"}

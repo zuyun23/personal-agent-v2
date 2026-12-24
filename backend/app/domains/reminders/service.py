@@ -424,15 +424,18 @@ def _away(word: str) -> int:
 def _then(text: str, day: date, today: date) -> str:
     """A reminder speaks from the day it rings on. Read on another day, "fasting tomorrow
     morning" sent someone to the hospital a day early."""
-    found = dict.fromkeys(_THAT_DAY.findall(text)) if day != today else {}
-    if not found:
-        return text
+    words = days_meant(text, day) if day != today else []
     # Which day that is, too: asked to ring "on the day itself", it took the day of the ring.
-    meant = [(word, day + timedelta(days=_away(word))) for word in found]
-    words = [
-        f"“{word}”是{d.month}月{d.day}日星期{dates.WEEKDAYS[d.weekday()]}" for word, d in meant
+    return f"{text}（从响的那天算，{'，'.join(words)}）" if words else text
+
+
+def days_meant(text: str, day: date) -> list[str]:
+    """What the "tomorrow" in a reminder is when it rings on `day`."""
+    meant = {word: day + timedelta(days=_away(word)) for word in _THAT_DAY.findall(text)}
+    return [
+        f"“{word}”是{d.month}月{d.day}日星期{dates.WEEKDAYS[d.weekday()]}"
+        for word, d in meant.items()
     ]
-    return f"{text}（从响的那天算，{'，'.join(words)}）"
 
 
 def _speaks_from(reminder: Reminder, zone: ZoneInfo) -> date | None:

@@ -197,6 +197,8 @@ def _saved(session: Session, asking: Asking, reminder: Reminder, change: Change 
     told: dict[str, object] = {"id": service.ref(reminder), "is": service.describe(reminder)}
     if reminder.next_at:
         told["next"] = service.moment(reminder.next_at, zone, today)
+        rings = reminder.next_at.astimezone(zone).date()
+        told |= ahead(reminder.text, rings) if not reminder.instruction else {}
     else:
         told["next"] = "没有时间，不会提醒"
     if change is None:
@@ -208,6 +210,18 @@ def _saved(session: Session, asking: Asking, reminder: Reminder, change: Change 
         )
     when = service.moment(reminder.next_at, zone, today) if reminder.next_at else "没有时间"
     return Result(told, note=when)
+
+
+def ahead(text: str, rings: Day) -> dict[str, object]:
+    """For a reminder that speaks of another day than its own. When the day of a payment moved,
+    it was at times set to that day, and still said "tomorrow"."""
+    words = [w for w in service.days_meant(text, rings) if not w.startswith("“今")]
+    if not words:
+        return {}
+    return {
+        "check": f"响的时候，{'，'.join(words)}。对一下：对方说的那件事是在这一天吗？"
+        "不是，就是 date 写错了，先改好再回答"
+    }
 
 
 def save_reminder(session: Session, asking: Asking, wanted: SaveReminder) -> Result:

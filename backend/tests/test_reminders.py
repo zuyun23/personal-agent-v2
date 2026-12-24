@@ -205,6 +205,20 @@ def test_which_words_name_a_day(db, user, text, meant):
     assert f"{text}（从响的那天算，{meant}）" in brief if meant else "从响的那天算" not in brief
 
 
+def test_what_is_set_is_told_which_day_its_tomorrow_is(db, user):
+    """The day of a payment moved, and the reminder of the evening before was set to that day."""
+    asking = Asking(user, "Asia/Shanghai", START)
+    when = {"kind": "monthly", "date": "2027-01-08", "time": "20:00"}
+    with db.begin() as s:
+        for text, meant in (
+            ("看看卡里够不够明天扣车贷", "“明天”是1月9日星期六"),
+            ("今晚倒垃圾", None),
+            ("交水费", None),
+        ):
+            told = tools.save_reminder(s, asking, tools.SaveReminder(text=text, **when)).data
+            assert meant in told["check"] if meant else "check" not in told
+
+
 def test_what_the_list_adds_does_not_get_into_a_reminder(db, user):
     """It is copied now and then, and makes a text too long that is not."""
     asking = Asking(user, "Asia/Shanghai", START)
