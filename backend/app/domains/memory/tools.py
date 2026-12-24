@@ -2,6 +2,7 @@
 worth keeping is found afterwards, see keeper.py."""
 
 from datetime import date
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
@@ -125,9 +126,11 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
             when = yearly.on_or_after(today)
             next_ = f"{dates.written(when)}（{dates.away(when, today)}）"
             done.append(f"{person.name}的{day.what}（{yearly}）下一次是{next_}")
-    return Result(
-        {"done": done or ["已经记着，没有变化"]}, note=f"{sum(c is not None for c in made)} 处"
-    )
+    told: dict[str, Any] = {"done": done or ["已经记着，没有变化"]}
+    if wanted.days:
+        # It used to promise a word some days ahead, which nobody gives.
+        told["notice"] = "只在当天早上通知一次，不会提前"
+    return Result(told, note=f"{sum(c is not None for c in made)} 处")
 
 
 def tools() -> list[Tool]:
