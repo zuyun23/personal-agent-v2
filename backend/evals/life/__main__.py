@@ -3,6 +3,7 @@ Runs the whole app with the real model, each person in a process and a database 
 
     uv run python -m evals.life [cheng ...] [--until 2027-01-14] [--runs 1]
     uv run python -m evals.life --judge ../data/life/cheng-1.jsonl ...   judge old records again
+    uv run python -m evals.life --sum ../data/life/*-1.jsonl   add them up, by person and ability
     uv run python -m evals.life --read ../data/life/cheng-1.jsonl    the whole of it, to be read
     uv run python -m evals.life --break ../data/life/cheng-1.jsonl ...   are breaks noticed?
     uv run python -m evals.life --cover   which abilities the scripts test, and how hard
@@ -15,6 +16,7 @@ import asyncio
 import hashlib
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -40,6 +42,7 @@ def main() -> None:
     parser.add_argument("--first", type=int, default=1, help="number of the first run")
     parser.add_argument("--one", help="for its own use: person, number of the run")
     parser.add_argument("--judge", nargs="+", type=Path)
+    parser.add_argument("--sum", nargs="+", type=Path)
     parser.add_argument("--break", dest="broken", nargs="+", type=Path)
     parser.add_argument("--read", nargs="+", type=Path, help="the talks, for a reader")
     parser.add_argument("--cover", action="store_true", help="what is tested, and what is not")
@@ -51,6 +54,8 @@ def main() -> None:
             read(path)
     elif options.broken:
         broke(options.broken)
+    elif options.sum:
+        add_up(options.sum)
     elif options.judge:
         for path in options.judge:
             tell(path)
@@ -170,6 +175,31 @@ def _git(*what: str) -> str:
     return subprocess.run(
         ["git", *what], cwd=BACKEND, capture_output=True, text=True
     ).stdout.strip()
+
+
+def add_up(paths: list[Path]) -> None:
+    """How often each ability was put to the test, and how often it went wrong."""
+    people: dict[str, Counter[str]] = {}
+    tested: dict[str, list[int]] = {}
+    for path in paths:
+        person = _person(path)
+        found = judge(person, Record(path, person))
+        its = people.setdefault(person.id, Counter())
+        its.update(months=1, checked=found.checked, wrong=len(found.wrong), **found.worst())
+        # What went wrong with somebody unseen is not to be known, not even in what.
+        for tag, (times, wrong) in found.tested.items() if not person.unseen else ():
+            counted = tested.setdefault(tag.partition(".")[0], [0, 0])
+            counted[0] += times
+            counted[1] += wrong
+    everybody = sum(people.values(), Counter())
+    for name, its in [*people.items(), ("all", everybody)]:
+        print(
+            f"{name}: {its['months']} months, {its['checked']} checked, {its['wrong']} wrong ("
+            + " ".join(f"{grade}{its[grade]}" for grade in GRADES)
+            + ")"
+        )
+    for ability, (times, wrong) in sorted(tested.items(), key=lambda one: -one[1][0]):
+        print(f"  {ability}: {times} tried, {wrong} wrong")
 
 
 def tell(path: Path) -> None:
