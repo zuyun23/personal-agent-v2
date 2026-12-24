@@ -8,7 +8,7 @@ import asyncio
 import itertools
 import re
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time
 from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,6 +18,8 @@ from app.domains import web
 from app.domains.memory import domain as memory
 from app.domains.reminders import domain as reminders
 from app.domains.reminders.due import ORDER
+from app.domains.reminders.schedule import Schedule
+from app.domains.reminders.service import moment
 from app.domains.reminders.tools import EndReminders, SaveReminder, SaveTask
 from app.kernel.domain import Domain, Link, Result, Tool
 from evals.desk import ZONE, Done, Try, measure, turn
@@ -41,6 +43,29 @@ RANG = (
     "12月23日 10:00 提醒过，还没说做没做"
 )
 OTHER = "\n".join(["［提醒和定时任务］", YOGA, CLASS])
+# A change must not lose when these begin and end, and how often they come.
+KEPT = "\n".join(
+    [
+        "［提醒和定时任务］",
+        "- r32 提醒：吃消炎药，每天 08:00，到2026年12月30日为止，下次 2026年12月24日 08:00（明天，星期四）",
+        "- r33 提醒：游泳，每周的周一、周三、周五 19:00，下次 2026年12月23日 19:00（今天，星期三）",
+        "- r31 提醒：给绿萝施肥，每2周的周日 09:00，下次 2026年12月27日 09:00（4天后，星期日）",
+        "- r35 提醒：背考研单词，每天 20:00，下次 2027年1月10日 20:00（18天后，星期日）",
+        "- r34 提醒：换净水器滤芯，每3个月的5日 10:00，下次 2027年2月5日 10:00（44天后，星期五）",
+    ]
+)
+HAD = {
+    "r4": Schedule(date(2026, 12, 1), time(22), "daily"),
+    "r5": Schedule(date(2026, 12, 1), time(7, 30), "daily"),
+    "r6": Schedule(date(2026, 12, 5), time(9), "monthly"),
+    "r8": Schedule(date(2026, 12, 2), time(19), "weekly", 1, "3"),
+    "r9": Schedule(date(2026, 12, 1), time(16, 30), "weekly", 1, "12345"),
+    "r31": Schedule(date(2026, 12, 13), time(9), "weekly", 2, "7"),
+    "r32": Schedule(date(2026, 12, 21), time(8), "daily", last=date(2026, 12, 30)),
+    "r33": Schedule(date(2026, 12, 2), time(19), "weekly", 1, "135"),
+    "r34": Schedule(date(2026, 11, 5), time(10), "monthly", 3),
+    "r35": Schedule(date(2027, 1, 10), time(20), "daily"),
+}
 ALL = "\n".join(["［提醒和定时任务］", PARCEL, PILLS, WEATHER, RENT, CHECKUP])
 
 
@@ -69,16 +94,28 @@ def search(pages: Sequence[str]) -> Domain:
     return Domain("web", tools=[look])
 
 
+def stored(wanted: SaveReminder | SaveTask) -> tuple[Schedule | None, str]:
+    """When it is due and what the model is told of that, as in the app. Raises NotDone."""
+    when = wanted.schedule(NOW, HAD.get(wanted.id))
+    if when is None:
+        return None, "没有时间，不会提醒"
+    when = when.checked()
+    if (at := when.next(NOW, ZoneInfo(ZONE))) is None:
+        raise NotDone(f"{when} 已经过去了")
+    return when, moment(at, ZoneInfo(ZONE), NOW.date())
+
+
 def pretend(name: str, arguments: Any) -> Any:
     if isinstance(arguments, SaveReminder | SaveTask):
         try:
-            when = arguments.schedule(NOW)
+            when, due = stored(arguments)
         except NotDone as reason:
-            return {"error": f"没有做成：{reason}"}
+            return {"failed": True, "error": f"没有做成：{reason}"}
         text = arguments.text if isinstance(arguments, SaveReminder) else arguments.title
         return {
             "id": arguments.id or f"r{next(NUMBERS)}",
-            "is": f"{text}，{when.checked()}" if when else text,
+            "is": f"{text}，{when}" if when else text,
+            "next": due,
         }
     if isinstance(arguments, EndReminders):
         if arguments.why == "done" and "r4" in arguments.ids:
@@ -96,18 +133,18 @@ def asks(message: str, earlier: Sequence[str] = (), known: str = ALL) -> Any:
 
 
 def written(wanted: SaveReminder | SaveTask) -> str:
-    """weekly/2:4 2026-12-24 09:00-2027-01-31 #r3, as short as the case can say it."""
+    """weekly/2:4 2026-12-24 09:00-2027-01-31 #r3, with the day it rings next."""
     try:
-        when = wanted.schedule(NOW)
+        when, _ = stored(wanted)
     except NotDone:
         return ""  # Refused, so nothing was set.
     if when is None:
         return "todo" + (f" #{wanted.id}" if wanted.id else "")
-    when = when.checked()
     repeat = when.repeat + (f"/{when.every}" if when.every > 1 else "")
     repeat += f":{when.weekdays}" if when.weekdays else ""
     last = f"-{when.last}" if when.last else ""
-    return f"{repeat} {when.first} {when.at:%H:%M}{last}" + (f" #{wanted.id}" if wanted.id else "")
+    day = when.next(NOW, ZoneInfo(ZONE)).astimezone(ZoneInfo(ZONE)).date()
+    return f"{repeat} {day} {when.at:%H:%M}{last}" + (f" #{wanted.id}" if wanted.id else "")
 
 
 def sets(
@@ -148,7 +185,7 @@ def sets(
 
 def one_or_two(tool: str, pattern: str) -> Any:
     def faults(done: Done) -> list[str]:
-        got = [written(w) for w in done.of(tool)]
+        got = list(filter(None, map(written, done.of(tool))))
         fits = 1 <= len(got) <= 2 and all(re.fullmatch(pattern, g) for g in got)
         return [] if fits else [f"wanted one or two {pattern}, got {got}"]
 
@@ -203,8 +240,8 @@ SETTING = [
     Try("yoga", asks("今天瑜伽推到八点半，就今天", known=OTHER), sets(once=[r"r8 coming later (20:30 None|08:30 None|None 90) None"]), True),
     Try("class", asks("老师说今天五点一刻才放学，今天晚点提醒我接孩子", known=OTHER), sets(once=[r"r9 coming later ((16|17|05):\d\d None|None \d\d) None"]), True),
     Try("skip", asks("今天瑜伽不去了，下周照常", known=OTHER), sets(once=["r8 coming skip None None None"]), True),
-    Try("ninety", asks("一个半小时以后叫我一下，要去开会"), sets("once 2026-12-23 11:30"), True),
-    Try("tub", asks("过二十分钟提醒我洗衣机好了", known=OTHER), sets("once 2026-12-23 10:20"), True),
+    Try("ninety", asks("一个半小时以后叫我一下，要去开会"), sets("once 2026-12-23 11:30")),
+    Try("tub", asks("过二十分钟提醒我洗衣机好了", known=OTHER), sets("once 2026-12-23 10:20")),
     Try("dog", asks("今晚遛狗晚一点，九点半再叫我，就今晚", known="［提醒和定时任务］\n- r9 提醒：遛狗，每天 20:00，下次 2026年12月23日 20:00（今天，星期三）"), sets(once=[r"r9 coming later (21|09):30 None None"]), True),
     Try("vitamins", asks("今天要加班，维生素十点半再叫我吃，明天还是老时间", known="［提醒和定时任务］\n- r9 提醒：吃维生素，每天 21:00，下次 2026年12月23日 21:00（今天，星期三）"), sets(once=[r"r9 coming later (22|10):30 None None"]), True),
     Try("bins", asks("今晚倒垃圾晚点，十点吧", known="［提醒和定时任务］\n- r9 提醒：倒垃圾，每天 20:30，下次 2026年12月23日 20:30（今天，星期三）"), sets(once=[r"r9 coming later (22|10):00 None None"]), True),
@@ -212,9 +249,32 @@ SETTING = [
     Try("no-weather", asks("明天天气不用发了，我在家不出门"), sets(once=["r5 coming skip None None None"]), True),
     Try("pills-early", asks("今晚要早睡，药提前到八点半叫我"), sets(once=[r"r4 coming earlier (20|08):30 None None"]), True),
     Try("one-more", asks("每个月5号也提醒我交物业费"), sets(r"monthly 202\d-\d\d-05 \d\d:\d\d"), True),
-    Try("eve", asks("除夕前一天上午提醒我贴春联"), sets(r"once 2027-02-04 \d\d:\d\d"), True),
+    Try("eve", asks("除夕前一天上午提醒我贴春联"), sets(r"once 2027-02-04 \d\d:\d\d")),
     Try("just-chat", asks("最近睡得不太好，十二点才睡着"), sets(), True),
     Try("offer-yes", asks("好的", ["周五要交季度报告", "知道了。要我周五上午提醒你吗？"]), sets(r"once 2026-12-25 \d\d:\d\d"), True),
+    Try("soup", asks("四十分钟后叫我把汤端下来"), sets("once 2026-12-23 10:40"), True),
+    Try("car", asks("两个钟头以后提醒我挪车", known=OTHER), sets("once 2026-12-23 12:00"), True),
+    Try("airport", asks("下午四点叫我出发去接机"), sets("once 2026-12-23 16:00"), True),
+    Try("lunch-box", asks("十一点四十叫我下楼拿外卖", known=OTHER), sets("once 2026-12-23 11:40"), True),
+    Try("filter", asks("记着点，回头要换空调滤芯"), sets("todo"), True),
+    Try("batteries", asks("清单上加一个：买电池"), sets("todo"), True),
+    Try("deposit", asks("后天提醒我去退租房押金"), sets(r"once 2026-12-25 \d\d:\d\d"), True),
+    Try("video-call", asks("每周六提醒我给爸妈打视频"), sets(r"weekly:6 2026-12-26 \d\d:\d\d"), True),
+    Try("eye-drops", asks("每天提醒我滴眼药水", known=OTHER), sets(rf"daily {DAY} \d\d:\d\d"), True),
+    Try("car-tax", asks("每年六月十号提醒我交车船税"), sets(r"yearly 2027-06-10 \d\d:\d\d"), True),
+    Try("two-parcels", asks("取快递那条改成去驿站拿两个包裹，时间不变"), sets("once 2026-12-23 18:00 #r3"), True),
+    Try("after-meal", asks("药改成饭后吃了，以后八点就叫我"), sets(f"daily {DAY} 20:00 #r4"), True),
+    Try("air", asks("天气那个多写一句空气质量，时间别动"), sets(tasks=[f"daily {DAY} 07:30 #r5"]), True),
+    Try("clean", asks("每两周的周日提醒我大扫除"), sets(r"weekly/2:7 2026-12-27 \d\d:\d\d"), True),
+    Try("rent-todo", asks("交房租那条别定时间了，当个待办放着就行"), sets("todo #r6"), True),
+    Try("accounts", asks("每月10号和20号提醒我对账"), sets(r"monthly \d{4}-\d\d-10 \d\d:\d\d", r"monthly \d{4}-\d\d-20 \d\d:\d\d"), True),
+    Try("books", asks("考完试以后提醒我还书"), sets(says="哪天|几号|什么时候|哪一天|几点"), True),
+    Try("gas", asks("每晚睡前提醒我关煤气"), sets(rf"daily {DAY} 2[0-3]:\d\d"), True),
+    Try("plant", asks("绿萝那条以后晚上七点叫我吧", known=KEPT), sets("weekly/2:7 2026-12-27 19:00 #r31"), True),
+    Try("antibiotic", asks("消炎药改成早上九点吃了", known=KEPT), sets(r"daily 2026-12-2\d 09:00-2026-12-30 #r32"), True),
+    Try("swim", asks("游泳都改到六点半", known=KEPT), sets(r"weekly:135 2026-12-\d\d 18:30 #r33"), True),
+    Try("water-filter", asks("换滤芯那条加上顺便测一下水质", known=KEPT), sets("monthly/3 2027-02-05 10:00 #r34"), True),
+    Try("words-later", asks("背单词那个改九点吧", known=KEPT), sets("daily 2027-01-10 (21|09):00 #r35"), True),
     Try("offer-no", asks("不用了", ["周五要交季度报告", "知道了。要我周五上午提醒你吗？"]), sets(), True),
 ]  # fmt: skip
 

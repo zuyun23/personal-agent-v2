@@ -14,12 +14,10 @@ from app.domains.reminders.schedule import Repeat, Schedule, moved
 from app.kernel.changes import Change
 from app.kernel.domain import Asking, Result, Tool
 
-NINE = Clock(9)
-
 GUIDE = """\
 # 提醒和定时任务
 - 对方要你到时候提醒，就用 save_reminder 直接设，不用先确认；说好某个时间由你去查、去写的（每天早上的天气、每周的总结、价格降到多少告诉我），用 save_task。到点以后会发到对方手机上。
-- 对方让你记下要买的、要做的，又没有日子，就是待办：用 save_reminder，不写日期。
+- 对方让你记下要买的、要做的，又没有日子，就是待办：用 save_reminder，kind 写 todo。
 - 没说几点就按常理定一个，回复里说清楚定在几点。日子说得含糊（“过几天”“有空的时候”）又不是待办，先问是哪天。
 - 对方只是提到一件有日子的事，没有要你提醒，不要自己设，可以问一句要不要。
 - 改时间、推迟、换内容，用［提醒和定时任务］里原来那条的编号改，不要另设一条。原来那条说的是同一件事才改；换了一件事、一个城市、一个人，就新设一条，原来的留着。
@@ -30,27 +28,33 @@ GUIDE = """\
 
 
 class When(BaseModel):
+    """What is left out is asked for and never guessed: now and then a call forgets the time, and
+    then the answer says "10:20, I will remind you" of something that would never ring."""
+
+    kind: Repeat = Field(description="once 只有一次；daily、weekly、monthly、yearly 重复")
     date: Day | None = Field(
         None,
         description="哪天。重复的写第一次是哪天；每月、每年重复就按这天的几号、"
-        "几月几号；每月最后一天，就写一个 31 号",
+        "几月几号；每月最后一天，就写一个 31 号。改已有的每天、每周的，日子不变就不写",
     )
     time: str | None = Field(
         None,
-        description="几点，24 小时制，如 08:30。没说就不写，按 09:00。对方说的“九点”是早上还是晚上，"
-        "看这件事平时在什么时候、原来那条提醒是几点",
+        description="几点，24 小时制，如 08:30。对方没说就按常理定一个，没有更合适的写 09:00。"
+        "对方说的“九点”是早上还是晚上，看这件事平时在什么时候、原来那条提醒是几点",
     )
     in_minutes: int | None = Field(
         None, ge=1, le=2880, description="“半小时后”这种，写多少分钟以后，不写 date 和 time"
     )
-    repeat: Repeat = "once"
     every: int = Field(1, ge=1, le=30, description="每隔几天、几周、几个月、几年；每两周写 2")
     weekdays: list[int] = Field(
-        default_factory=list, max_length=7, description="每周重复时写，周一是 1，周日是 7"
+        default_factory=list, max_length=7, description="每周重复的要写，周一是 1，周日是 7"
     )
     until: Day | None = Field(None, description="重复到哪天为止，那天也算")
+    id: str | None = Field(
+        None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
+    )
 
-    @field_validator("id", mode="before", check_fields=False)
+    @field_validator("id", mode="before")
     @classmethod
     def _id(cls, value: str | None) -> str | None:
         # "null" and "" are how some calls say that there is none.
@@ -70,25 +74,50 @@ class When(BaseModel):
             raise ValueError("周一是 1，周日是 7")
         return sorted(set(value))
 
-    def schedule(self, at: datetime) -> Schedule | None:
-        """`at` is now, on the user's clock."""
+    def schedule(self, at: datetime, was: Schedule | None = None) -> Schedule | None:
+        """`at` is now, on the user's clock; `was` is what it had, when it is one to change."""
+        if self.kind in ("todo", "once") and (self.every > 1 or self.weekdays or self.until):
+            raise NotDone(f"{self.kind} 不重复，不写 every、weekdays、until；要重复就改 kind")
+        if self.kind == "todo":
+            if self.date or self.time or self.in_minutes:
+                raise NotDone("todo 没有时间；要到时候提醒就改 kind")
+            return None
         if self.in_minutes:
-            if self.date or self.time or self.repeat != "once":
-                raise NotDone("写了 in_minutes 就不要再写日期、时间和重复")
+            if self.date or self.time or self.kind != "once":
+                raise NotDone("写了 in_minutes，kind 就写 once，不要再写 date 和 time")
             then = at + timedelta(minutes=self.in_minutes)
             return Schedule(then.date(), then.time().replace(second=0, microsecond=0))
+        if was and self.kind != "once":
+            had = {"every": was.every > 1, "until": was.last}
+            if lost := [name for name in had if had[name] and name not in self.model_fields_set]:
+                raise NotDone(
+                    f"原来是{was}，没有写 {'、'.join(lost)}。不变就照原来的写，"
+                    "不要了就写 every 1、until null"
+                )
         first = self.date
-        if first is None and self.repeat in ("daily", "weekly"):
-            first = at.date()  # From now on.
-        if first is None:
-            if self.time or self.repeat != "once":
-                raise NotDone("要写是哪天，重复的写第一次是哪天")
-            return None
-        at = Clock.fromisoformat(self.time) if self.time else NINE
+        if first is None and self.kind in ("daily", "weekly"):
+            if was is None:
+                first = at.date() if self.every == 1 else None  # From now on.
+            elif (was.repeat, was.every) == (self.kind, self.every):
+                first = was.first  # Which of the two weeks is easily got wrong.
+        lacking = [
+            what
+            for what, given in (
+                ("date（哪天，重复的写第一次是哪天）", first),
+                ("time（几点）", self.time),
+                ("weekdays（星期几）", self.weekdays or self.kind != "weekly"),
+            )
+            if not given
+        ]
+        if lacking:
+            before = f"。原来是{was}，从 {was.first} 算起" if was else ""
+            raise NotDone(f"没有写 {'，也没有写 '.join(lacking)}{before}")
+        if self.kind == "weekly" and self.every > 1 and first.isoweekday() not in self.weekdays:
+            raise NotDone(f"date 要写第一次提醒的那天，{first} 不是 weekdays 里的星期几")
         return Schedule(
             first,
-            at.replace(second=0, microsecond=0, tzinfo=None),
-            self.repeat,
+            Clock.fromisoformat(self.time).replace(second=0, microsecond=0, tzinfo=None),
+            self.kind,
             self.every,
             "".join(map(str, self.weekdays)),
             self.until,
@@ -96,10 +125,11 @@ class When(BaseModel):
 
 
 class SaveReminder(When):
-    text: str = Field(max_length=TEXT, description="到时候要做什么，短句，如“带妈妈去复查”")
-    id: str | None = Field(
-        None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
+    kind: Literal["todo", "once", "daily", "weekly", "monthly", "yearly"] = Field(
+        description="once 到时候提醒一次；daily、weekly、monthly、yearly 重复提醒；"
+        "todo 是没有日子的待办，不会提醒"
     )
+    text: str = Field(max_length=TEXT, description="到时候要做什么，短句，如“带妈妈去复查”")
 
 
 class SaveTask(When):
@@ -108,9 +138,6 @@ class SaveTask(When):
         max_length=INSTRUCTION,
         description="到点时要做什么，写给到时候的自己看，要完整：查什么、哪个城市、写哪些内容、多长、"
         "什么情况下才告诉对方",
-    )
-    id: str | None = Field(
-        None, description="改已有的哪一条，写编号，如 r3。改的时候时间和内容都要写全"
     )
 
 
@@ -148,6 +175,8 @@ def _saved(session: Session, asking: Asking, reminder: Reminder, change: Change 
     told: dict[str, object] = {"id": service.ref(reminder), "is": service.describe(reminder)}
     if reminder.next_at:
         told["next"] = service.moment(reminder.next_at, zone, today)
+    else:
+        told["next"] = "没有时间，不会提醒"
     if change is None:
         told["note"] = "已经有一样的了，没有再设"
     when = service.moment(reminder.next_at, zone, today) if reminder.next_at else "没有时间"
@@ -163,7 +192,7 @@ def save_reminder(session: Session, asking: Asking, wanted: SaveReminder) -> Res
         asking.user_id,
         asking.turn_id,
         wanted.text,
-        wanted.schedule(_here(asking)),
+        wanted.schedule(_here(asking), old and old.schedule),
         old=old,
     )
     return _saved(session, asking, *saved)
@@ -173,15 +202,12 @@ def save_task(session: Session, asking: Asking, wanted: SaveTask) -> Result:
     old = service.by_ref(session, asking.user_id, wanted.id) if wanted.id else None
     if old is not None and not old.instruction:
         raise NotDone(f"{wanted.id} 是提醒，用 save_reminder 改")
-    when = wanted.schedule(_here(asking))
-    if when is None:
-        raise NotDone("定时任务要有时间")
     saved = service.save(
         session,
         asking.user_id,
         asking.turn_id,
         wanted.title,
-        when,
+        wanted.schedule(_here(asking), old and old.schedule),
         wanted.instruction.strip(),
         old,
     )
@@ -237,7 +263,7 @@ def tools() -> list[Tool]:
     return [
         Tool(
             "save_reminder",
-            "设一个提醒：到时间在手机上通知对方。不写日期就是没有时间的待办。也用来改已有的提醒。",
+            "设一个提醒：到时间在手机上通知对方。也用来记没有日子的待办，改已有的提醒。",
             SaveReminder,
             "设提醒",
             lambda w: w.text,

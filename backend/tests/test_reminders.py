@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
@@ -376,8 +377,9 @@ async def settled(device, check, seconds=8):
 
 
 async def test_set_in_the_chat_told_on_the_phone(serve):
+    once = {"kind": "once", "date": "2026-12-23", "time": "10:01"}
     model = FakeModel(
-        Says("", call("save_reminder", {"text": "关火", "date": "2026-12-23", "time": "10:01"})),
+        Says("", call("save_reminder", once | {"text": "关火"})),
         Says("好，10:01 提醒你。"),
     )
     async with serve(model, [domain()]) as device:
@@ -415,7 +417,7 @@ TASK = {
     "instruction": "查苏州今天的天气，写两句",
     "date": "2026-12-24",
     "time": "07:30",
-    "repeat": "daily",
+    "kind": "daily",
 }
 
 
@@ -516,9 +518,11 @@ def test_tasks_are_changed_with_their_own_tool(db, user):
     asking = Asking(user, "Asia/Shanghai", START)
     with db.begin() as session:
         task = tools.save_task(session, asking, tools.SaveTask(**TASK)).data
-        reminder = tools.save_reminder(session, asking, tools.SaveReminder(text="换灯泡")).data
+        bulb = tools.SaveReminder(text="换灯泡", kind="todo")
+        reminder = tools.save_reminder(session, asking, bulb).data
         with pytest.raises(NotDone, match="save_task"):
-            tools.save_reminder(session, asking, tools.SaveReminder(text="天气", id=task["id"]))
+            wanted = tools.SaveReminder(text="天气", kind="todo", id=task["id"])
+            tools.save_reminder(session, asking, wanted)
         with pytest.raises(NotDone, match="save_reminder"):
             tools.save_task(session, asking, tools.SaveTask(**TASK, id=reminder["id"]))
         later = tools.SaveTask(**{**TASK, "time": "08:00"}, id=task["id"])
@@ -539,22 +543,118 @@ def _last(session, user):
     return text
 
 
-def test_a_time_needs_a_day(db, user):
-    with pytest.raises(NotDone, match="哪天"):
-        tools.SaveReminder(text="喝水", time="09:00").schedule(START)
+@pytest.mark.parametrize(
+    ("wanted", "lacking"),
+    [
+        ({"kind": "once"}, "date.*time"),
+        ({"kind": "once", "time": "09:00"}, "date"),
+        ({"kind": "once", "date": "2026-12-25"}, "time"),
+        ({"kind": "daily"}, "time"),
+        ({"kind": "weekly", "weekdays": [5]}, "time"),
+        ({"kind": "weekly", "time": "09:00"}, "weekdays"),
+        ({"kind": "weekly", "time": "09:00", "date": "2026-12-25"}, "weekdays"),
+        # Which of the two weeks?
+        ({"kind": "weekly", "time": "09:00", "weekdays": [1], "every": 2}, "date"),
+        ({"kind": "daily", "time": "09:00", "every": 2}, "date"),
+        ({"kind": "monthly", "time": "09:00"}, "date"),
+        ({"kind": "todo", "time": "09:00"}, "todo"),
+        ({"kind": "todo", "in_minutes": 20}, "todo"),
+        ({"kind": "todo", "weekdays": [5]}, "todo"),
+        ({"kind": "once", "in_minutes": 20, "until": "2027-01-31"}, "once"),
+        ({"kind": "once", "date": "2026-12-25", "time": "09:00", "every": 3}, "once"),
+        ({"kind": "daily", "in_minutes": 20}, "in_minutes"),
+    ],
+)
+def test_what_is_left_out_is_not_guessed(wanted, lacking):
+    with pytest.raises(NotDone, match=lacking):
+        tools.SaveReminder(text="喝水", **wanted).schedule(START)
+
+
+def test_from_when_on():
+    def first(was=None, **wanted):
+        reminder = tools.SaveReminder(text="喝水", time="09:00", **wanted)
+        return reminder.schedule(START, was).first
+
+    later = date(2027, 1, 10)
+    assert first(kind="daily") == START.date()
+    # What is there already keeps its beginning, and with it which of the two weeks it is.
+    assert first(Schedule(later, time(8), "daily"), kind="daily") == later
+    fortnight = Schedule(later, time(8), "weekly", 2, "7")
+    assert first(fortnight, kind="weekly", every=2, weekdays=[3, 7]) == later
+    for was, wanted in (
+        (fortnight, {"kind": "weekly", "every": 3, "weekdays": [7]}),
+        (Schedule(later, time(8), "monthly"), {"kind": "daily"}),
+        # Said to be moved to the 1st, or to tomorrow, and left where it was.
+        (Schedule(later, time(8), "monthly"), {"kind": "monthly"}),
+        (Schedule(later, time(8)), {"kind": "once"}),
+        # Counted from a Sunday, the first Saturday would be left out.
+        (fortnight, {"kind": "weekly", "every": 2, "weekdays": [6]}),
+        (None, {"kind": "weekly", "every": 2, "weekdays": [1], "date": "2026-12-23"}),
+    ):
+        with pytest.raises(NotDone, match="date"):
+            first(was, **wanted)
+
+
+def test_what_makes_no_sense_as_a_time():
+    for wanted in (
+        {"date": "2026-12-25", "time": "09:00"},  # Which kind has to be said.
+        {"kind": "once", "time": "九点"},
+        {"kind": "weekly", "date": "2026-12-25", "weekdays": [0]},
+    ):
+        with pytest.raises(ValueError):
+            tools.SaveReminder(text="喝水", **wanted)
     with pytest.raises(ValueError):
-        tools.SaveReminder(text="喝水", time="九点")
-    with pytest.raises(ValueError):
-        tools.SaveReminder(text="喝水", date="2026-12-25", repeat="weekly", weekdays=[0])
+        tools.SaveTask(**TASK | {"kind": "todo"})
+
+
+def test_a_change_that_forgets_the_time_leaves_it_alone(db, user):
+    asking = Asking(user, "Asia/Shanghai", START)
+    with db.begin() as s:
+        id = pills(s, user)
+        with pytest.raises(NotDone, match="time"):
+            tools.save_reminder(s, asking, tools.SaveReminder(text="吃钙片", kind="daily", id=id))
+        [kept] = service.current(s, user)
+        assert kept.text == "吃药" and kept.next_at == at(23, 22)
+        # Taking the time away has to be said.
+        todo = tools.save_reminder(s, asking, tools.SaveReminder(text="吃药", kind="todo", id=id))
+        assert "不会提醒" in todo.data["next"] and service.current(s, user)[0].next_at is None
+
+
+@pytest.mark.parametrize(
+    ("more", "forgotten", "gone"),
+    [
+        ({"until": "2027-01-20"}, "until", {"until": None}),
+        ({"every": 3}, "every", {"every": 1}),
+        ({"every": 3, "until": "2027-01-20"}, "every、until", {"every": 1, "until": None}),
+    ],
+)
+def test_a_change_does_not_lose_what_it_leaves_out(db, user, more, forgotten, gone):
+    asking = Asking(user, "Asia/Shanghai", START)
+
+    def change(**wanted):
+        daily = {"text": "吃钙片", "kind": "daily", "date": "2026-12-23", "time": "21:00"}
+        return tools.save_reminder(s, asking, tools.SaveReminder(**daily, id=id, **wanted))
+
+    with db.begin() as s:
+        id = pills(s, user, **more)
+        was = service.current(s, user)[0].schedule
+        with pytest.raises(NotDone, match=f"没有写 {forgotten}"):
+            change()
+        assert service.current(s, user)[0].schedule == was
+        change(**more)
+        assert service.current(s, user)[0].schedule == replace(was, at=time(21))
+        change(**gone)
+        assert str(service.current(s, user)[0].schedule) == "每天 21:00"
 
 
 def test_in_a_while(db, user):
-    soon = tools.SaveReminder(text="关火", in_minutes=30).schedule(START)
+    soon = tools.SaveReminder(text="关火", kind="once", in_minutes=30).schedule(START)
     assert soon == Schedule(date(2026, 12, 23), time(10, 30))
-    late = tools.SaveReminder(text="关火", in_minutes=30).schedule(at(31, 23, 45))
+    late = tools.SaveReminder(text="关火", kind="once", in_minutes=30).schedule(at(31, 23, 45))
     assert late == Schedule(date(2027, 1, 1), time(0, 15))
     with pytest.raises(NotDone):
-        tools.SaveReminder(text="关火", in_minutes=30, date="2026-12-24").schedule(START)
+        wanted = {"kind": "once", "in_minutes": 30, "date": "2026-12-24"}
+        tools.SaveReminder(text="关火", **wanted).schedule(START)
 
 
 @pytest.mark.parametrize(
@@ -587,7 +687,7 @@ def last_receipt(s):
 
 def pills(s, user, **more):
     asking = Asking(user, "Asia/Shanghai", clock.now())
-    daily = {"text": "吃药", "date": "2026-12-23", "time": "22:00", "repeat": "daily"}
+    daily = {"text": "吃药", "date": "2026-12-23", "time": "22:00", "kind": "daily"}
     return tools.save_reminder(s, asking, tools.SaveReminder(**daily | more)).data["id"]
 
 
@@ -659,7 +759,7 @@ def test_one_receipt_takes_both_back(db, user):
 
 def test_the_31st_stays_the_31st(db, user):
     with clock.moved_to(at(23, 10)), db.begin() as s:
-        id = pills(s, user, date="2026-12-31", repeat="monthly", time="09:00")
+        id = pills(s, user, date="2026-12-31", kind="monthly", time="09:00")
         for _ in range(2):
             this_time(s, user, id, change="skip")
         kept = service.by_ref(s, user, id)
@@ -671,8 +771,8 @@ def test_the_31st_stays_the_31st(db, user):
 def test_not_now_but_later(db, user):
     """The button under a notification, for one that rings once and one that comes again."""
     with clock.moved_to(at(23, 10)), db.begin() as s:
-        daily, once = pills(s, user), pills(s, user, text="取快递", repeat="once")
-        todo = pills(s, user, text="买灯泡", repeat="once", date=None, time=None)
+        daily, once = pills(s, user), pills(s, user, text="取快递", kind="once")
+        todo = pills(s, user, text="买灯泡", kind="todo", date=None, time=None)
     with clock.moved_to(at(23, 22)):
         with db.begin() as s:
             assert due.fire(s, int(daily[1:])) and due.fire(s, int(once[1:]))
@@ -726,7 +826,13 @@ def test_the_buttons_of_an_old_notification(db, user):
 def test_every_second_week_goes_on_from_the_time_after(db, user):
     with clock.moved_to(at(23, 10)), db.begin() as s:
         asking = Asking(user, "Asia/Shanghai", clock.now())
-        wanted = {"text": "浇花", "date": "2026-12-24", "time": "9:00".zfill(5), "repeat": "weekly"}
+        wanted = {
+            "text": "浇花",
+            "date": "2026-12-24",
+            "time": "09:00",
+            "kind": "weekly",
+            "weekdays": [4],
+        }
         saved = tools.save_reminder(s, asking, tools.SaveReminder(**wanted, every=2))
         this_time(s, user, saved.data["id"], change="skip")
         assert service.current(s, user)[0].next_at == at(7, 9, month=1, year=2027)
