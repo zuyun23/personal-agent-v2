@@ -114,6 +114,30 @@ async def test_calls_that_make_no_sense_are_no_steps(serve):
         assert sum(m["role"] == "tool" for m in model.asked[1]) == 3
 
 
+@pytest.mark.parametrize(
+    ("first", "then", "whole"),
+    [
+        (
+            "好，那就不记。工资卡余额已经更新成 21,000 元了。",
+            "好了，工资卡余额已更新为 21,000 元；那笔差额就不记了。",
+            "好了，工资卡余额已更新为 21,000 元；那笔差额就不记了。",
+        ),
+        (
+            "我先查一下这个月的账。",
+            "这个月到现在支出 232 元，主要是加气。",
+            "我先查一下这个月的账。\n\n这个月到现在支出 232 元，主要是加气。",
+        ),
+        ("好。", "好。", "好。"),
+    ],
+)
+async def test_an_answer_given_twice_is_said_once(serve, first, then, whole):
+    shelf = Shelf()
+    model = FakeModel(Says(first, call("look", {"what": "账"})), Says(then))
+    async with serve(model, [shelf.tool()]) as device:
+        events = await device.ask("看看")
+        assert events[-1]["message"]["text"] == whole
+
+
 async def test_the_model_has_to_answer_in_the_end(serve):
     shelf = Shelf()
     script = [Says("", call("look", {"what": str(i)})) for i in range(7)]

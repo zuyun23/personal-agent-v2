@@ -97,7 +97,24 @@ def tool_message(call: ToolCall, result: Result) -> dict[str, Any]:
 
 def said(transcript: Messages) -> str:
     """What the answer already holds from the steps so far."""
-    return _join(*(m.get("content") or "" for m in transcript if m["role"] == "assistant"))
+    return _join(*_texts(transcript))
+
+
+def _texts(transcript: Messages) -> list[str]:
+    return [m.get("content") or "" for m in transcript if m["role"] == "assistant"]
+
+
+def _again(text: str, later: str) -> bool:
+    """Whether most of it, or most of the later one, is in both. Between "I will have a look"
+    and what was found it is a third at most."""
+    one, other = _pairs(text), _pairs(later)
+    alike = len(one & other) > min(len(one), len(other)) / 2
+    return alike or text.strip() == later.strip()
+
+
+def _pairs(text: str) -> set[str]:
+    plain = re.sub(r"[\W_]+", "", text)
+    return {plain[n : n + 2] for n in range(len(plain) - 1)}
 
 
 class _Engine:
@@ -156,7 +173,12 @@ class _Engine:
                 continue
             await self._keep.answered(answer, self._transcript)
             if not answer.calls:
-                return _join(before, answer.text, CUT_OFF if answer.finish == "length" else "")
+                # Some answers come twice, with the call and again with its result: the later one
+                # knows how it went.
+                earlier = [
+                    text for text in _texts(self._transcript) if not _again(text, answer.text)
+                ]
+                return _join(*earlier, answer.text, CUT_OFF if answer.finish == "length" else "")
             await self._finish_calls()
 
     def _only_claims(self, answer: Answer) -> bool:
