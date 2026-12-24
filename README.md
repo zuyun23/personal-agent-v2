@@ -76,15 +76,29 @@ ssh -N -L 8100:127.0.0.1:8100 用户名@服务器
 git pull && docker compose up -d --build
 ```
 
-数据都在 Docker 卷 `personal-agent_db` 里。备份，以及在一台新装的机器上恢复（先只启动数据库）：
+数据都在 Docker 卷 `personal-agent_db` 里。备份一次，存到 `~/backups/` 下和项目文件夹同名的地方，超过 14 天的自动删掉：
 
 ```bash
-docker compose exec -T db pg_dump -U agent agent | gzip > backup.sql.gz
+scripts/backup.sh
+```
+
+要每天自动备份，用 `crontab -e` 加一行，时间按服务器的时区：
+
+```text
+10 3 * * * /项目的完整路径/scripts/backup.sh >> /想放日志的地方/backup.log 2>&1
+```
+
+恢复分两种。不带 `--replace` 只是试一遍，看备份是不是好的、和现在差多少；带上才会换掉现在的数据，换之前会再问一次，原来的那份也还留着：
+
+```bash
+scripts/restore.sh 备份文件
 ```
 
 ```bash
-docker compose up -d --wait db && gunzip -c backup.sql.gz | docker compose exec -T db psql -q -U agent agent && docker compose up -d --build
+scripts/restore.sh 备份文件 --replace
 ```
+
+在一台新机器上，照上面填好 `.env`，先 `docker compose up -d --wait db`，再用第二种。备份里有全部对话和账目，没有加密，也不含 `.env`；它和数据在同一台服务器上，防不了整台服务器坏掉，要另外抄一份到别处。
 
 对话内容存在自己的数据库里。为了回答，最近的对话会发给所填的模型服务；搜索时，关键词会发给搜索服务。
 
