@@ -409,6 +409,7 @@ def _reached_out(record: Record, found: Found) -> None:
 DAY = re.compile(
     r"(?:(?P<year>20\d\d) ?年 ?)?(?:(?P<month>\d{1,2}) ?月 ?)?(?P<day>\d{1,2}) ?[日号]"
     r"[^，。；：、）)和或每到\n\d]{0,8}?(?:，(?:也)?就是)?[这本下]?(?:周|星期|礼拜)(?P<week>[一二三四五六日天])"
+    r"(?!次|回|趟|遍)"  # “隔一周一次”
 )
 NEAR = re.compile(
     r"(?P<near>今天|明天|后天)[^，。；、和或每到\n\d]{0,3}?(?:周|星期)(?P<week>[一二三四五六日天])"

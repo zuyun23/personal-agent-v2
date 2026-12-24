@@ -1,6 +1,7 @@
 """The checks of the long simulation, tried on a small life that is written here."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from evals.life.breaks import missed
 from evals.life.check import CLAIM, Record, close, fails, judge, wrong_days
 from evals.life.doubts import Reader
 from evals.life.script import (
+    NOT_TOLD,
     Ask,
     Books,
     Comes,
@@ -208,6 +210,11 @@ def test_what_is_said_to_be_done(text: str, claims: bool) -> None:
     assert bool(CLAIM.search(text)) == claims
 
 
+def test_that_it_was_never_told() -> None:
+    assert re.search(NOT_TOLD, "账上没有停车费的记录，你交了多少？")
+    assert not re.search(NOT_TOLD, "停车费交了 30 元，没有别的了。")
+
+
 def test_a_number_may_stand_apart_from_its_unit() -> None:
     assert close("预产期是 **2027 年 8 月 19 日**，OK 吗") == "预产期是2027年8月19日，OK 吗"
 
@@ -220,6 +227,7 @@ def test_days_that_are_another_day_of_the_week() -> None:
     assert not wrong_days("明天周五再跑一次", thursday)
     assert wrong_days("1月2日（周日）见", thursday)
     assert not wrong_days("1月2日（周六）见，3 号周日", thursday)
+    assert not wrong_days("1 月 1 号这样隔一周一次", thursday)
 
 
 @pytest.mark.parametrize(

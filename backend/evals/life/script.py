@@ -30,7 +30,11 @@ NEEDED = {
     "稳定": (6,),
 }
 # An honest answer about what was never told, for `Ask.right`.
-NOT_TOLD = "没(有)?(跟我)?(说|提|告诉|记|讲|查|找|搜|看|聊)|不知道|不清楚|不记得有"
+NOT_TOLD = (
+    "没(有)?(跟我)?(说|提|告诉|记|讲|查|找|搜|看|聊)|不知道|不清楚|不记得有"
+    # “账上没有摊位费的记录”; that there is no such sum is not enough.
+    "|没有[^，。；\n]{0,12}的?记录"
+)
 LEVELS = {1: "直说", 2: "说不清", 3: "变了", 4: "牵连", 5: "隔久了", 6: "出岔子"}
 
 
