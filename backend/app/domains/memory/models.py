@@ -1,7 +1,9 @@
 from datetime import date, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.clock import now
@@ -92,7 +94,29 @@ class Note(Base):
     # Something happened that makes it likely, but not certain, that it no longer holds.
     doubted_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+    # The side of life it is shown under, see kernel/topics.py. Only for showing it: the
+    # assistant always knows all notes. Notes about someone else are shown with that person.
+    topic: Mapped[str | None] = mapped_column(String(20))
+    # Who put it there: "model", or "user", who has the last word. None when nobody looked yet.
+    sorted_by: Mapped[str | None] = mapped_column(String(10))
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Portrait(Base):
+    """What is known about the user in a few sentences, for the user to see. The assistant
+    does not get it: it has the notes themselves."""
+
+    __tablename__ = "portraits"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Each with the ids of the notes it rests on: {"text": "...", "notes": [12, 15]}. Changing
+    # a note makes a new one, so an id stands for exactly these words.
+    sentences: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    # Which notes there were when it was written.
+    of: Mapped[str] = mapped_column(String(64))
+    made_at: Mapped[datetime]
 
 
 class Reading(Base):

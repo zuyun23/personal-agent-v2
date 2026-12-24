@@ -1,6 +1,12 @@
-from app.domains.memory import keeper, notes, people, tools
+from collections.abc import Sequence
+
+from app.domains.memory import keeper, notes, people, portrait, sorter, tools
 from app.domains.memory.api import router
-from app.kernel.domain import Domain
+from app.kernel.domain import Chore, Domain, Kit
+
+
+def chores(kit: Kit) -> Sequence[Chore]:
+    return [*keeper.chores(kit), *sorter.chores(kit), *portrait.chores(kit)]
 
 
 def domain() -> Domain:
@@ -11,7 +17,7 @@ def domain() -> Domain:
         guide=tools.GUIDE,
         brief=notes.brief,
         agenda=people.agenda,
-        chores=keeper.chores,
+        chores=chores,
         undo={
             "memory.note": notes.undo_add,
             "memory.note_ended": notes.undo_end,

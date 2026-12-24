@@ -13,6 +13,7 @@ from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
 from app.domains.memory.models import NOTE, QUOTE, Note, Person
+from app.kernel import topics
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
 
@@ -40,6 +41,25 @@ def current(session: Session, user_id: UUID, today: date) -> list[Note]:
         select(Note).where(Note.user_id == user_id, Note.ended_at.is_(None)).order_by(Note.id)
     )
     return [note for note in rows if note.until is None or today <= _last_shown(note)]
+
+
+def holding(session: Session, user_id: UUID, today: date) -> list[Note]:
+    """Those of them there is no question about."""
+    return [
+        note
+        for note in current(session, user_id, today)
+        if note.doubted_at is None and (note.until is None or today <= note.until)
+    ]
+
+
+def move(note: Note, topic: str | None) -> None:
+    """The user says where it is shown. That changes nothing about what is known, so it leaves
+    no receipt."""
+    if note.person_id is not None:
+        raise NotDone("关于别人的事，都在那个人名下")
+    if topic is not None and topic not in topics.KEYS:
+        raise NotDone("没有这个方面")
+    note.topic, note.sorted_by = topic, "user"
 
 
 def _last_shown(note: Note) -> date:
@@ -87,6 +107,11 @@ def add(
     session.add(note)
     session.flush()
     note.root = root(replaces) if replaces else note.id
+    if replaces is not None:
+        # Stays where it was shown. Whether it still belongs there is looked at again, unless
+        # the user put it there.
+        note.topic = replaces.topic
+        note.sorted_by = replaces.sorted_by if replaces.sorted_by == "user" else None
     whose = f"{person.name}：" if person and person.name not in text else ""
     if replaces is None:
         words, before = f"记下：{whose}{text}", {"id": note.id}
@@ -161,7 +186,11 @@ def undo_add(session: Session, change: Change) -> None:
     note = _noted(session, change, "id")
     note.ended_at = note.ended_at or now()
     if "replaced" in change.before:
-        _noted(session, change, "replaced").ended_at = None
+        old = _noted(session, change, "replaced")
+        old.ended_at = None
+        if note.sorted_by == "user":
+            # Moved since: that was about the thing, not about how it was worded.
+            old.topic, old.sorted_by = note.topic, note.sorted_by
 
 
 def undo_end(session: Session, change: Change) -> None:

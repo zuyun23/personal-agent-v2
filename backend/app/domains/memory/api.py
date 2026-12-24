@@ -1,5 +1,5 @@
-"""For the page on the phone: what is known, and striking out what is wrong. Anything else is
-said in the chat."""
+"""For the pages: what is known, striking out what is wrong, and moving it to where it belongs.
+Anything else is said in the chat."""
 
 from collections.abc import Callable
 from typing import Any
@@ -7,6 +7,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,10 +17,11 @@ from app.core.clock import now
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
-from app.domains.memory import notes, people
+from app.domains.memory import notes, people, portrait
 from app.domains.memory.models import Note, OtherName, Person, PersonDay
 from app.kernel import changes
 from app.kernel.changes import Change
+from app.kernel.topics import TOPICS
 
 router = APIRouter(prefix="/api/memory", tags=["memory"])
 
@@ -37,6 +39,7 @@ def known(me: Me, db: Db) -> dict[str, Any]:
             "until": note.until.isoformat() if note.until else None,
             "doubted": note.doubted_at is not None,
             "quote": note.quote,
+            "topic": note.topic,
         }
 
     with db.begin() as session:
@@ -74,7 +77,26 @@ def known(me: Me, db: Db) -> dict[str, Any]:
                 if person.relation or person.id in dated or person.id in about
             ],
             "notes": about.get(None, []),
+            "portrait": portrait.shown(session, me.user_id, today),
+            "topics": [{"key": topic.key, "name": topic.name} for topic in TOPICS],
         }
+
+
+class Moving(BaseModel):
+    topic: str | None
+
+
+@router.patch("/notes/{ref}")
+def move_note(ref: str, to: Moving, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    try:
+        with db.begin() as session:
+            lock_user(session, me.user_id)
+            note = notes.by_ref(session, me.user_id, ref)
+            notes.move(note, to.topic)
+    except NotDone as reason:
+        raise HTTPException(409, str(reason)) from None
+    hub.tell(me.user_id)
+    return {}
 
 
 def _write(me: Me, db: Database, hub: News, do: Callable[[Session], Change]) -> dict[str, Any]:

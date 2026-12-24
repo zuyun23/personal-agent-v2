@@ -22,7 +22,7 @@ LAYERS = [
     ("app.areas", "app.cli", "app.main"),
 ]
 # Inside kernel, in this order. (api is what the pages of all layers share.)
-KERNEL = [("changes", "notices"), ("domain",), ("loop", "api")]
+KERNEL = [("changes", "notices", "topics"), ("domain",), ("loop", "api")]
 
 
 def name_of(path: Path) -> str:

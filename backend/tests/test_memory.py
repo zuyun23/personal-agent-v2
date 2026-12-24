@@ -570,5 +570,6 @@ async def test_the_page_shows_it_and_strikes_out(serve, db):
         assert (await device.http.post(f"/api/changes/{receipt}/undo")).status_code == 200
         assert (await device.http.get("/api/memory")).json()["people"][0]["days"]
     async with serve(FakeModel(), [domain()], name="小周") as other:
-        assert (await other.http.get("/api/memory")).json() == {"people": [], "notes": []}
+        page = (await other.http.get("/api/memory")).json()
+        assert page["people"] == page["notes"] == page["portrait"] == []
         assert (await other.http.delete(f"/api/memory/notes/{note['id']}")).status_code == 409
