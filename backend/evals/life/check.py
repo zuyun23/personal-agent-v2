@@ -35,6 +35,7 @@ from evals.life.script import (
 
 # The app itself calls a reminder late only after this long.
 LATE, EXACT = timedelta(minutes=10), timedelta(minutes=1)
+DAWN = 5
 WEEK = "一二三四五六日"
 MOVED = ("moved_out", "moved_in")
 # Never meant for the user: names of tools and fields, and the numbers things have inside.
@@ -345,7 +346,9 @@ def _said(record: Record, found: Found) -> None:
     texts = [(t["of"], record.time(t["began"]), t["answer"]) for t in record.turns]
     texts += [("主动", record.time(m["at"]), m["text"]) for m in record.unasked]
     for of, at, text in texts:
-        for wrong in wrong_days(text, at.date()):
+        # For someone who has not slept yet, “明天” is the day that has just begun.
+        awake = at.hour < DAWN and not wrong_days(text, at.date() - timedelta(days=1))
+        for wrong in wrong_days(text, at.date()) if not awake else ():
             found.add(f"日期（{of}）", "乙", wrong)
         if inside := INSIDE.search(text):
             found.add(f"露出内部的词（{of}）", "丁", inside[0])

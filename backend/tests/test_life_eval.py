@@ -218,6 +218,20 @@ def test_days_that_are_another_day_of_the_week() -> None:
     assert not wrong_days("1月2日（周六）见，3 号周日", thursday)
 
 
+@pytest.mark.parametrize(
+    ("at", "answer", "fine"),
+    [
+        ("2027-01-05T00:45", "明天周二再出一晚", True),  # Tuesday has begun, but not for the user.
+        ("2027-01-05T00:45", "明天周三再出一晚", True),
+        ("2027-01-05T00:45", "明天周四再出一晚", False),
+        ("2027-01-05T09:00", "明天周二再出一晚", False),
+    ],
+)
+def test_tomorrow_after_midnight(tmp_path: Path, at: str, answer: str, fine: bool) -> None:
+    found = judge(PERSON, record(tmp_path, [*lines()[:-1], turn("late", at, answer), lines()[-1]]))
+    assert ("日期（late）" not in found.wrong) == fine
+
+
 def test_the_lives_are_written_without_slips() -> None:
     for person in people.PEOPLE:
         ids = [one.id for one in person.life]
