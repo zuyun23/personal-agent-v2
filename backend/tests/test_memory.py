@@ -3,7 +3,7 @@
 import ast
 import asyncio
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -107,6 +107,16 @@ def test_a_relation_that_changed(db, user):
         assert change.text == "改了：小王，同事 → 老板" and person.relation == "老板"
         changes.undo(session, user, change.id, UNDO)
         assert person.relation == "同事"
+
+
+def test_the_next_date_of_a_lunar_day_is_told_at_once(db, user):
+    asking = Asking(user, "Asia/Shanghai", datetime(2027, 3, 14, 1, 30, tzinfo=UTC))
+    [save] = [tool for tool in domain().tools if tool.name == "save_person"]
+    wife = {"name": "老伴", "days": [{"month": 2, "day": 16, "lunar": True}]}
+    with db.begin() as session:
+        lock_user(session, user)
+        done = save.work(session, asking, save.arguments(**wife)).data["done"]
+    assert done[-1] == "老伴的生日（农历二月十六）下一次是2027年3月23日（9天后，星期二）"
 
 
 def test_a_name_that_was_wrong_makes_no_second_person(db, user):

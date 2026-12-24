@@ -2,10 +2,12 @@
 worth keeping is found afterwards, see keeper.py."""
 
 from datetime import date
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core import dates
 from app.core.dates import Yearly
 from app.core.errors import NotDone
 from app.domains.memory import notes, people
@@ -43,7 +45,11 @@ class Day(BaseModel):
     month: int = Field(ge=1, le=12)
     day: int = Field(ge=1, le=31)
     year: int | None = Field(None, description="没说就不填")
-    lunar: bool = Field(False, description="农历（阴历）。照原话的月和日填，不要换算")
+    lunar: bool = Field(
+        False,
+        description="农历（阴历）。照原话的月和日填，不要换算，也不要上网查："
+        "记下后会告诉你公历是哪天，再用它设提醒",
+    )
 
 
 class SavePerson(BaseModel):
@@ -111,7 +117,17 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
     ]
     made += [people.drop_day(session, user_id, turn_id, person, w) for w in wanted.remove_days]
     done = [change.text for change in made if change is not None]
-    return Result({"done": done or ["已经记着，没有变化"]}, note=f"{len(done)} 处")
+    # Said at once, or the assistant looks it up on the web, once for every reminder about it.
+    today = asking.at.astimezone(ZoneInfo(asking.timezone)).date()
+    for day in wanted.days:
+        yearly = Yearly(day.month, day.day, day.lunar)
+        if day.lunar and yearly.exists:
+            when = yearly.on_or_after(today)
+            next_ = f"{dates.written(when)}（{dates.away(when, today)}）"
+            done.append(f"{person.name}的{day.what}（{yearly}）下一次是{next_}")
+    return Result(
+        {"done": done or ["已经记着，没有变化"]}, note=f"{sum(c is not None for c in made)} 处"
+    )
 
 
 def tools() -> list[Tool]:
