@@ -18,7 +18,7 @@ GUIDE = """\
 - 需要时自然地用上，不要复述，不要说“根据记忆”，也不要念出编号。标着“已经过了”的事，合适时可以问一句后来怎样；标着“可能已经变了”的，用到时先确认。
 - 对方换个词称呼同一个人（我妈、老妈；老婆、女朋友、对象），就是［记忆］里的那个人。直接当成同一个人，不要问是不是，也不要提换了称呼。
 - 只有你自己在回复里提过的日子、地点、金额和人，不算定了的事：要用到时先问，或者说明是你假设的。
-- 对方聊到的重要事情，系统会在聊完以后自动记下，不用你记，也不要说“我记住了”。只有对方明确要你记住、忘掉、改掉某件事，才用 update_notes；明确要你记住某个人是谁、叫什么、生日是哪天，才用 save_person。"""
+- 对方聊到的重要事情，系统会在聊完以后自动记下，不用你记，也不要说“我记住了”。只有对方明确要你记住、忘掉、改掉某件事，才用 update_notes；明确要你记住某个人是谁、叫什么、生日是哪天，或者说名字写错了，才用 save_person。"""
 
 
 class Fact(BaseModel):
@@ -49,6 +49,12 @@ class Day(BaseModel):
 class SavePerson(BaseModel):
     name: str = Field(max_length=NAME, description="名字；不知道名字时写称呼，如“妈妈”")
     relation: str | None = Field(None, max_length=NAME, description="和对方的关系，如“老婆”")
+    was: str | None = Field(
+        None,
+        max_length=NAME,
+        description="只有对方明说以前的名字错了才填，写［记忆］里那个错的名字。"
+        "只是名字相像的，是另一个人，不填",
+    )
     other_names: list[str] = Field(default_factory=list, max_length=5)
     days: list[Day] = Field(default_factory=list, max_length=5)
     remove_days: list[str] = Field(
@@ -83,7 +89,13 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
 def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
     user_id, turn_id = asking.user_id, asking.turn_id
     person, change = people.introduce(
-        session, user_id, turn_id, wanted.name, wanted.relation, tuple(wanted.other_names)
+        session,
+        user_id,
+        turn_id,
+        wanted.name,
+        wanted.relation,
+        tuple(wanted.other_names),
+        wanted.was,
     )
     made = [change]
     made += [
@@ -115,7 +127,7 @@ def tools() -> list[Tool]:
         ),
         Tool(
             "save_person",
-            "对方明确要你记住某个人是谁、叫什么，或者生日、纪念日是哪天时用。",
+            "对方明确要你记住某个人是谁、叫什么，或者生日、纪念日是哪天，或者更正名字时用。",
             SavePerson,
             "记人物",
             lambda w: w.name,

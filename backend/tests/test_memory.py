@@ -109,6 +109,23 @@ def test_a_relation_that_changed(db, user):
         assert person.relation == "同事"
 
 
+def test_a_name_that_was_wrong_makes_no_second_person(db, user):
+    with db.begin() as session:
+        person, _ = people.introduce(session, user, None, "陈静怡", "同学")
+        people.set_day(session, user, None, person, "生日", Yearly(6, 3))
+        same, change = people.introduce(session, user, None, "陈静仪", "同学", was="陈静怡")
+        assert same is person and person.name == "陈静仪"
+        assert change.text == "改了名字：陈静怡 → 陈静仪是同学"
+        assert people.find(session, user, "陈静怡") is None
+        changes.undo(session, user, change.id, UNDO)
+        assert person.name == "陈静怡" and person.relation == "同学"
+        # Nobody of that name, or the right one is there as well: nothing else is touched.
+        other, _ = people.introduce(session, user, None, "周岚", None, was="周兰")
+        assert other is not person
+        assert people.introduce(session, user, None, "周岚", None, was="陈静怡") == (other, None)
+        assert person.name == "陈静怡"
+
+
 def test_other_names_are_kept_as_they_can_be_undone(db, user):
     names = ("Amy", "amy", "长" * 60)
     with db.begin() as session:

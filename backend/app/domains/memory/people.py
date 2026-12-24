@@ -107,8 +107,10 @@ def introduce(
     name: str,
     relation: str | None = None,
     other_names: tuple[str, ...] = (),
+    was: str | None = None,
 ) -> tuple[Person, Change | None]:
-    """What the user said about who someone is. A wife kept as 老婆 gets her name this way."""
+    """What the user said about who someone is. A wife kept as 老婆 gets her name this way.
+    `was` is the name they were kept under by mistake: it is the same person, not another."""
     relation = tidy(relation)[:NAME] or None
     said = tidy(name)
     if not said or said in NOBODY or len(said) > NAME:
@@ -119,13 +121,16 @@ def introduce(
         kept = find(session, user_id, relation)
         if kept is not None and kept.name in SAME:
             person, renamed = kept, kept.name
+    wrong = _named(session, user_id, (tidy(was),)) if was and person is None else None
+    if wrong is not None:
+        person = wrong
     new = person is None
     if person is None:
         person = Person(user_id=user_id, name=said)
         session.add(person)
         session.flush()
     before = {"id": str(person.id), "name": person.name, "relation": person.relation, "new": new}
-    if renamed:
+    if renamed or wrong is not None:
         person.name = said
         session.flush()
     # 女朋友 for someone known as 老婆 is another word, not news; 老板 for a 同事 is.
@@ -141,13 +146,15 @@ def introduce(
     session.add_all(OtherName(user_id=user_id, person_id=person.id, name=o) for o in added)
     session.flush()
     before["added"] = added
-    if not (new or renamed or added or person.relation != before["relation"]):
+    if not (new or added or person.name != before["name"] or person.relation != before["relation"]):
         return person, None
-    was = before["relation"]
+    had = before["relation"]
     also = f"，也叫{'、'.join(added)}" if added and not renamed else ""
     text = f"{person.name}是{person.relation}{also}" if person.relation else f"{person.name}{also}"
-    if was and was != person.relation:
-        text = f"改了：{person.name}，{was} → {person.relation}{also}"
+    if wrong is not None:
+        text = f"改了名字：{before['name']} → {text}"
+    elif had and had != person.relation:
+        text = f"改了：{person.name}，{had} → {person.relation}{also}"
     else:
         text = f"记下：{text}"
     return person, record(
