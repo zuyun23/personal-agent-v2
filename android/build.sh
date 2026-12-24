@@ -12,8 +12,9 @@ before=$(for name in "${given[@]}"; do [ -z "${!name:-}" ] || printf '%s=%q\n' "
 # shellcheck disable=SC1091
 [ ! -f own.env ] || { set -a; . ./own.env; set +a; }
 eval "$before"
-docker build -q -t personal-agent-android -f Dockerfile.build . >/dev/null
-docker run --rm --network "${NETWORK:-bridge}" -v "$PWD":/src -v "$PWD/../scripts":/scripts:ro \
+docker build -q -t personal-agent-android - < Dockerfile.build >/dev/null
+# --init: when this is stopped, what runs inside stops too.
+docker run --rm --init --network "${NETWORK:-bridge}" -v "$PWD":/src -v "$PWD/../scripts":/scripts:ro \
     -v "${GRADLE_VOLUME:-personal-agent-gradle}":/cache/gradle \
     -v "${KEY_VOLUME:-personal-agent-key}":/root/.android \
     -e APP_ID -e APP_STORE -e APP_LAUNCHER -e APP_CODE -e APP_NAME -e AGENT_SERVER \
