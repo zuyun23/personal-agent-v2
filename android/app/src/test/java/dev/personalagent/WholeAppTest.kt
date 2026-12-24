@@ -292,6 +292,44 @@ class WholeAppTest : RealServer() {
         wait("it is sent now", 20) { said == listOf("还没发出去的话", "好的。") }
     }
 
+    /** Another app stood under this name on the phone, and this one came as its next version. */
+    @Test
+    fun theAppBeforeThisOneIsTakenOver() {
+        // What it knew: the server, which the user has compared, and the key that is let in there.
+        home.pairing.begin()
+        wait("a key") { home.pairing.state.value.command != null }
+        val command = home.pairing.state.value.command!!
+        assertEquals("nothing is known yet", Pairing.Step.KEY, home.pairing.state.value.step)
+        SshServer.up()
+        val tunnel = Tunnel(home.store.knownHosts)
+        tunnel.trust(tunnel.probe("127.0.0.1", SshServer.PORT))
+        home.stop()
+        app.getSharedPreferences(BuildConfig.STORE, 0).edit().clear().putString("host", "127.0.0.1").putInt("port", SshServer.PORT)
+            .putString("device", "c2VhbGVk").putBoolean("payments", true).putString("shown", "1,2").putLong("update_told", 29_965_865).commit()
+        val left = listOf(File(app.filesDir, "payments.json"), File(app.filesDir, "update/29965865.apk"), File(app.filesDir.parentFile, "app_webview/Cookies"))
+        left.forEach {
+            it.parentFile!!.mkdirs()
+            it.writeText("old")
+        }
+        home = begun()
+        left.forEach { assertFalse(it.path, it.exists()) }
+        assertTrue(home.store.knowsServer && home.store.toldVersion == 0 && !home.store.payments)
+
+        // Only the code is asked for. The server does not let the key in yet, and that is said.
+        val pairing = home.pairing
+        pairing.begin()
+        wait("the last step") { pairing.state.value.step == Pairing.Step.CODE && pairing.state.value.command == command }
+        val new = backend("new")
+        pairing.code(new.getString("code"))
+        pairing.pair()
+        wait("why it does not work", 35) { pairing.state.value.problem?.contains("第 1 步") == true }
+        SshServer.allow(command, road.port)
+        pairing.pair()
+        wait("being paired") { home.account != null }
+        assertEquals(new.getString("name"), home.store.name)
+        wait("being connected") { home.link.on }
+    }
+
     @Test
     fun nothingOfOnePersonIsLeftForTheNext() {
         pair()

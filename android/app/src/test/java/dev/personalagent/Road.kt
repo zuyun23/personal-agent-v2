@@ -109,6 +109,12 @@ object SshServer {
         return said
     }
 
+    /** There, and the phone is not known to it yet. */
+    fun up() {
+        start()
+        restart()
+    }
+
     private fun start() {
         File("/run/sshd").mkdirs()
         run("ssh-keygen", "-A")

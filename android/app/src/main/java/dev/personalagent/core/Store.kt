@@ -65,6 +65,8 @@ class Store(
         if (prefs.getInt("settled", 0) >= 1) return false
         val keep = host to port
         folder.listFiles().orEmpty().filter { it != knownHosts }.forEach { it.deleteRecursively() }
+        // Pages of the web it showed, with who was signed in there.
+        File(folder.parentFile, "app_webview").deleteRecursively()
         forget()
         prefs.edit().clear().putString("host", keep.first).putInt("port", keep.second).putInt("settled", 1).commit()
         return true

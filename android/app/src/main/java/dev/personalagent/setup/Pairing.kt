@@ -53,9 +53,11 @@ class Pairing(
         scope.launch(Dispatchers.IO) {
             now.update { it.copy(host = store.host, port = store.port.toString(), known = store.knowsServer, begun = true) }
             try {
+                // Paired before, with this key and this server: only the code is a new one.
+                val again = keys.exists() && store.knowsServer
                 keys.make()
                 val key = SshWire.publicKeyLine(keys.public(), "phone")
-                now.update { it.copy(command = "sudo scripts/allow-phone.sh '$key'", problem = null) }
+                now.update { it.copy(command = "sudo scripts/allow-phone.sh '$key'", problem = null, step = if (again) Step.CODE else it.step) }
             } catch (_: Exception) {
                 now.update { it.copy(problem = Link.Why.KEY_LOST.words) }
             }
