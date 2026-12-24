@@ -396,7 +396,11 @@ def brief(session: Session, asking: Asking) -> str:
             parts.append(f"下次 {moment(reminder.next_at, zone, today)}")
         if reminder.told_at and not reminder.instruction:
             told = reminder.told_at.astimezone(zone)
-            parts.append(f"{told.month}月{told.day}日 {told:%H:%M} 提醒过，还没说做没做")
+            words = f"{told.month}月{told.day}日 {told:%H:%M} 提醒过"
+            # Of what comes every day it is always so, and said here it made the assistant ask
+            # about the pills after every coffee that was booked.
+            goes_on = reminder.next_at is not None
+            parts.append(f"上次 {words}" if goes_on else f"{words}，还没说做没做")
         if reminder.instruction:
             parts.append(f"要求：{reminder.instruction}")
         lines.append("- " + "，".join(parts))

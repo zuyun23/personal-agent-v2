@@ -293,6 +293,17 @@ def test_told_once_and_kept_in_view_until_done(db, user):
         assert service.current(session, user) == []
 
 
+def test_what_comes_again_is_not_said_to_be_undone(db, user):
+    """Said of the pills every day, it made the assistant ask about them all day long."""
+    with clock.moved_to(at(23, 10)), db.begin() as session:
+        pills(session, user)
+    with clock.moved_to(at(23, 22)):
+        fire_due(db)
+        with db.begin() as session:
+            brief = service.brief(session, Asking(user, "Asia/Shanghai", clock.now()))
+            assert "，上次 12月23日 22:00 提醒过" in brief and "做没做" not in brief
+
+
 def test_done_this_time_only(db, user):
     with db.begin() as session:
         reminder = save(session, user, "吃药", Schedule(date(2026, 12, 23), time(20), "daily"))[0]
