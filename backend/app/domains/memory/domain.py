@@ -19,7 +19,7 @@ def domain() -> Domain:
         guide=tools.GUIDE,
         brief=notes.brief,
         agenda=people.agenda,
-        tells_by_hand=False,
+        unsaid=("memory.",),  # What they took away they do not want to hear of again.
         chores=chores,
         undo={
             "memory.note": notes.undo_add,

@@ -52,6 +52,7 @@ def domain() -> Domain:
         tools=tools.tools(),
         guide=tools.GUIDE,
         brief=brief,
+        unsaid=("money.imported",),
         undo={
             "money.saved": book.undo_saved,
             "money.changed": book.undo_changed,

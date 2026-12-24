@@ -23,7 +23,7 @@ from app.kernel.changes import Change
 from app.llm.model import Model
 
 # How far back, and how many of them, the assistant is told what the user did by hand.
-BY_HAND_DAYS, BY_HAND = timedelta(days=14), 10
+BY_HAND_DAYS, BY_HAND = timedelta(days=14), 20
 
 
 @dataclass(frozen=True)
@@ -139,9 +139,9 @@ class Domain:
     # By the kind of the receipt, which starts with the name of the domain: "memory.note".
     undo: Mapping[str, Callable[[Session, Change], None]] = field(default_factory=dict)
     router: APIRouter | None = None
-    # Whether the assistant is told what the user changed on its pages. Not where they take
-    # away what they do not want to hear of again.
-    tells_by_hand: bool = True
+    # The assistant is told what the user changed on the pages, but not of these: receipts by
+    # how their kind begins. For what corrects nothing, or what is not to be brought up again.
+    unsaid: Sequence[str] = ()
 
 
 def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: str = "") -> str:
@@ -152,9 +152,9 @@ def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: st
 def by_hand(domains: Sequence[Domain], session: Session, asking: Asking) -> str:
     """What the user changed on the pages lately. In the chat it still says how it was before:
     without this, the assistant takes that for the truth and puts it back."""
-    names = [d.name for d in domains if d.tells_by_hand]
+    unsaid = [kind for domain in domains for kind in domain.unsaid]
     after = asking.at - BY_HAND_DAYS
-    found = changes.by_hand(session, asking.user_id, names, after, BY_HAND)
+    found = changes.by_hand(session, asking.user_id, unsaid, after, BY_HAND)
     zone = ZoneInfo(asking.timezone)
     lines = [f"- {c.created_at.astimezone(zone):%-m月%-d日 %H:%M} {c.text}" for c in found]
     return "\n".join(["［对方自己在页面上改的］", *lines]) if lines else ""

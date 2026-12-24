@@ -110,20 +110,25 @@ def since(session: Session, user_id: UUID, after: int, skip: str) -> list[Change
 
 
 def by_hand(
-    session: Session, user_id: UUID, domains: Sequence[str], after: datetime, limit: int
+    session: Session, user_id: UUID, unsaid: Sequence[str], after: datetime, limit: int
 ) -> list[Change]:
     """What the user did on the pages, not by asking for it: the last ones, oldest first. Not
     what was changed again since, by whatever way."""
-    later = aliased(Change)
-    again = (
-        select(later.id)
-        .where(later.user_id == Change.user_id, later.subject == Change.subject)
-        .where(later.id > Change.id, later.undone_at.is_(None))
+    first, later = aliased(Change), aliased(Change)
+    # What was taken back was about the same as the change it took back.
+    undone = select(first.subject).where(
+        first.user_id == Change.user_id, Change.subject == func.concat("undo:", first.id)
+    )
+    again = select(later.id).where(
+        later.user_id == Change.user_id,
+        later.id > Change.id,
+        later.undone_at.is_(None),
+        later.subject.in_([Change.subject, func.coalesce(undone.scalar_subquery(), "")]),
     )
     found = session.scalars(
         select(Change)
         .where(Change.user_id == user_id, Change.turn_id.is_(None), Change.undone_at.is_(None))
-        .where(func.split_part(Change.kind, ".", 1).in_(domains), Change.created_at > after)
+        .where(Change.created_at > after, *(Change.kind.not_like(f"{kind}%") for kind in unsaid))
         .where(~again.exists())
         .order_by(Change.id.desc())
         .limit(limit)
