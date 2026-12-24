@@ -25,7 +25,7 @@ from app.core.db import lock_user
 from app.core.errors import NotDone
 from app.domains.memory import notes, people
 from app.domains.memory.models import Person, Reading
-from app.domains.memory.reader import Kept, Material, NewPerson, Outcome, Passage, read
+from app.domains.memory.reader import Ending, Kept, Material, NewPerson, Outcome, Passage, read
 from app.kernel import changes
 from app.kernel.domain import Asking, Chore, Kit
 from app.llm.model import ModelError
@@ -207,6 +207,13 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
             with _refusals():
                 turn_id, _ = unread.source(over.ref)
                 people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
+
+    def later(ending: Ending) -> bool:
+        """Said after the note was made. Once "do not keep asking me about it" was noted at the
+        user's word, and the same words then ended the note."""
+        note = known.get(ending.note)
+        return note is None or unread.source(ending.ref)[1] > note.said_at
+
     ended = {e.note for e in outcome.end if e.state == "ended"}
     for new in outcome.add:
         if refused(new.text):
@@ -226,7 +233,7 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 until=new.until,
                 replaces=old,
             )
-    for ending in outcome.end:
+    for ending in filter(later, outcome.end):
         note = known.pop(ending.note, None)
         if note is not None:
             how = notes.end if ending.state == "ended" else notes.doubt

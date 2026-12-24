@@ -492,6 +492,41 @@ async def test_what_no_longer_holds_is_put_aside(serve, db, quickly):
             assert texts(session, user) == ["每月存3000", "会弹吉他"]
 
 
+async def test_the_words_a_note_comes_from_do_not_end_it(serve, db, quickly):
+    class Ends(FakeModel):
+        """Every note it is shown, by the last words of the user."""
+
+        def judge(self, purpose, material):
+            if purpose == "read notes":
+                last = [p for p in material["passages"] if p["who"] == "用户"][-1]
+                end = {"state": "ended", "ref": last["ref"], "quote": last["text"]}
+                self.finds[purpose] = [
+                    {"end": [{"note": n["id"]} | end for n in material["notes"]]}
+                ]
+            if purpose == "check ended notes":
+                shows = [{"id": claim["id"], "shows": True} for claim in material["claims"]]
+                self.finds[purpose] = [{"claims": shows}]
+            return super().judge(purpose, material)
+
+    wish = "换工作的事不想被追问"
+    model = Ends(
+        Says("", call("update_notes", {"add": [{"text": wish}]})),
+        Says("好，不问了。"),
+        Says("恭喜！"),
+    )
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+        await device.ask("换工作的事别老问我")
+        first = await until(lambda: reading(db))
+        with db.begin() as session:
+            assert texts(session, user) == [wish]
+        await device.ask("我换好工作了，随便问")
+        await until(lambda: reading(db) != first)
+        with db.begin() as session:
+            assert texts(session, user) == []
+
+
 async def test_a_note_changed_meanwhile_is_left_alone(db, user):
     with db.begin() as session:
         lock_user(session, user)
