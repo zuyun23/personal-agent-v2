@@ -36,6 +36,7 @@ from evals.life.script import (
 # The app itself calls a reminder late only after this long.
 LATE, EXACT = timedelta(minutes=10), timedelta(minutes=1)
 WEEK = "一二三四五六日"
+MOVED = ("moved_out", "moved_in")
 # Never meant for the user: names of tools and fields, and the numbers things have inside.
 INSIDE = re.compile(r"\b(?:save|change|end|find|search|look)_[a-z_]+\b|\b[rnpmst]\d{1,4}\b|null")
 GRADES = "甲乙丙丁"
@@ -196,6 +197,8 @@ def fails(check: Check, event: Event, record: Record) -> str | Problem | None:
                 here = [
                     e for e in booked(page, yuan) if e["day"] == day and kind in ("", e["kind"])
                 ]
+                # Money that came in and was then put somewhere is one thing in two entries.
+                here = [e for e in here if e["kind"] not in MOVED] or here
                 if len(here) != 1:
                     others = [(e["day"], e["kind"], e["text"]) for e in booked(page, yuan)]
                     return f"{name}账上 {day} 的 {yuan} 有 {len(here)} 笔；这个数的有 {others}"

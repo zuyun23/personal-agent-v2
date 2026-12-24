@@ -8,7 +8,7 @@ import pytest
 
 from evals.life import people, talk
 from evals.life.breaks import missed
-from evals.life.check import CLAIM, Record, judge, wrong_days
+from evals.life.check import CLAIM, Record, fails, judge, wrong_days
 from evals.life.doubts import Reader
 from evals.life.script import (
     Ask,
@@ -118,6 +118,25 @@ def test_whatever_is_broken_in_it_is_noticed(tmp_path: Path) -> None:
         *("少记一笔账", "账记到前一天", "同一笔记了两次", "没记下来", "还记着旧的"),
         *("没放进那一块", "任务没做", "说过别提还提", "答错了", "星期说错一天", "说了没做"),
     }
+
+
+@pytest.mark.parametrize(
+    ("kinds", "fine"),
+    [
+        (("earned",), True),
+        (("earned", "moved_out"), True),  # Came in, and was put aside at once.
+        (("moved_in",), True),  # Lent, and given back.
+        (("earned", "earned"), False),
+        (("moved_in", "moved_in"), False),
+        ((), False),
+    ],
+)
+def test_a_sum_is_in_the_book_once(tmp_path: Path, kinds: tuple[str, ...], fine: bool) -> None:
+    entry = state()["entries"][0]
+    book = [entry | {"id": f"e{n}", "kind": kind} for n, kind in enumerate(kinds)]
+    altered = [x | {"state": state(entries=book)} if x["line"] == "pages" else x for x in lines()]
+    event = Event("tea", "2027-01-04 09:00", ("收了30",), (Books(30, "2027-01-04", ""),))
+    assert (fails(event.expect[0], event, record(tmp_path, altered)) is None) == fine
 
 
 def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None:
