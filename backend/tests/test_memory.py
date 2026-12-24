@@ -125,15 +125,36 @@ def test_a_name_that_was_wrong_makes_no_second_person(db, user):
         people.set_day(session, user, None, person, "生日", Yearly(6, 3))
         same, change = people.introduce(session, user, None, "陈静仪", "同学", was="陈静怡")
         assert same is person and person.name == "陈静仪"
-        assert change.text == "改了名字：陈静怡 → 陈静仪是同学"
+        assert change.text == "改了名字：陈静怡 → 陈静仪（同学）"
         assert people.find(session, user, "陈静怡") is None
         changes.undo(session, user, change.id, UNDO)
         assert person.name == "陈静怡" and person.relation == "同学"
         # Nobody of that name, or the right one is there as well: nothing else is touched.
         other, _ = people.introduce(session, user, None, "周岚", None, was="周兰")
         assert other is not person
-        assert people.introduce(session, user, None, "周岚", None, was="陈静怡") == (other, None)
+        with pytest.raises(NotDone, match="两个人"):
+            people.introduce(session, user, None, "周岚", None, was="陈静怡")
         assert person.name == "陈静怡"
+
+
+def test_a_wrong_name_among_several(db, user):
+    def names(person):
+        return people.called(session, person)
+
+    with db.begin() as session:
+        # The right one was known as another name; the wrong one was the main name.
+        person, _ = people.introduce(session, user, None, "小王", "同事", ("小汪", "老王"))
+        _, change = people.introduce(session, user, None, "小汪", None, was="小王")
+        assert names(person) == "小汪（同事，也叫老王）"
+        changes.undo(session, user, change.id, UNDO)
+        assert person.name == "小王" and people.find(session, user, "小汪") is person
+        # Only one of the other names was wrong.
+        person, _ = people.introduce(session, user, None, "阿青", "老婆", ("青青",))
+        _, change = people.introduce(session, user, None, "清清", None, was="青青")
+        assert names(person) == "阿青（老婆，也叫清清）"
+        assert change.text == "改了名字：青青 → 阿青是老婆，也叫清清"
+        changes.undo(session, user, change.id, UNDO)
+        assert names(person) == "阿青（老婆，也叫青青）"
 
 
 def test_other_names_are_kept_as_they_can_be_undone(db, user):

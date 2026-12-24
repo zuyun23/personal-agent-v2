@@ -88,6 +88,19 @@ def _named(session: Session, user_id: UUID, names: tuple[str, ...]) -> Person | 
     )
 
 
+def _drop_other(session: Session, person: Person, name: str) -> bool:
+    """Whether it was one of the other names; it is none any more."""
+    row = session.scalar(
+        select(OtherName).where(
+            OtherName.person_id == person.id, func.lower(OtherName.name) == name.lower()
+        )
+    )
+    if row is not None:
+        session.delete(row)
+        session.flush()
+    return row is not None
+
+
 def someone(session: Session, user_id: UUID, name: str | None) -> Person | None:
     """The person with this name, kept from now on if new. None when it names nobody."""
     person = find(session, user_id, name or "")
@@ -116,28 +129,36 @@ def introduce(
     if not said or said in NOBODY or len(said) > NAME:
         raise NotDone(f"“{name}”不是一个具体的人")
     person = find(session, user_id, said)
-    renamed = None
+    renamed, removed = None, []
+    wrong = _named(session, user_id, (tidy(was),)) if was and tidy(was) != said else None
+    if wrong is not None:
+        if person not in (None, wrong):
+            raise NotDone(
+                f"{person.name}和{wrong.name}记成了两个人，合不到一起。先说清楚现在两个都记着"
+            )
+        person = wrong
+        # The wrong name may be the main one or one of the others, and so may the right one.
+        removed = [name for name in (tidy(was), said) if _drop_other(session, person, name)]
     if person is None and relation:
         kept = find(session, user_id, relation)
         if kept is not None and kept.name in SAME:
             person, renamed = kept, kept.name
-    wrong = _named(session, user_id, (tidy(was),)) if was and person is None else None
-    if wrong is not None:
-        person = wrong
     new = person is None
     if person is None:
         person = Person(user_id=user_id, name=said)
         session.add(person)
         session.flush()
     before = {"id": str(person.id), "name": person.name, "relation": person.relation, "new": new}
-    if renamed or wrong is not None:
+    main = wrong is not None and tidy(was).lower() == person.name.lower()
+    if renamed or main:
         person.name = said
         session.flush()
     # 女朋友 for someone known as 老婆 is another word, not news; 老板 for a 同事 is.
     # And that 妈妈 is the 母亲 says nothing.
     if relation and relation not in (*_words(person.relation), *_words(person.name)):
         person.relation = relation
-    others = {(short := tidy(name)[:NAME]).lower(): short for name in (*other_names, renamed)}
+    also_called = (*other_names, renamed, None if main or wrong is None else said)
+    others = {(short := tidy(name)[:NAME]).lower(): short for name in also_called}
     added = [
         other
         for other in others.values()
@@ -145,14 +166,15 @@ def introduce(
     ]
     session.add_all(OtherName(user_id=user_id, person_id=person.id, name=o) for o in added)
     session.flush()
-    before["added"] = added
+    before |= {"added": added, "removed": removed}
     if not (new or added or person.name != before["name"] or person.relation != before["relation"]):
         return person, None
     had = before["relation"]
     also = f"，也叫{'、'.join(added)}" if added and not renamed else ""
     text = f"{person.name}是{person.relation}{also}" if person.relation else f"{person.name}{also}"
     if wrong is not None:
-        text = f"改了名字：{before['name']} → {text}"
+        text = f"改了名字：{tidy(was)} → {said if main else text}"
+        text += f"（{person.relation}）" if main and person.relation else ""
     elif had and had != person.relation:
         text = f"改了：{person.name}，{had} → {person.relation}{also}"
     else:
@@ -178,6 +200,9 @@ def undo_person(session: Session, change: Change) -> None:
     )
     person.name, person.relation = before["name"], before["relation"]
     session.flush()
+    for name in before.get("removed", ()):
+        if _named(session, person.user_id, (name,)) is None:
+            session.add(OtherName(user_id=person.user_id, person_id=person.id, name=name))
     # Someone nothing else is known about goes; otherwise only what this added is taken back.
     kept = select(Note.id).where(Note.person_id == person.id).exists()
     dated = select(PersonDay.id).where(PersonDay.person_id == person.id).exists()
