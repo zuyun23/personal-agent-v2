@@ -79,14 +79,18 @@ const find = ({ topics }, which) => topics.find(({ key }) => key === which);
 const some = (list, draw) => (list.length ? draw(list) : null);
 
 const FEW = 3;
+/** What to say for it to be there. */
+const EMPTY = { health: "说到睡眠、运动、过敏这些，会自己放到这里" };
 
-/** Nothing where nothing is, unless the user made it. */
+/** Also when nothing is there yet: what there can be is to be seen. */
 export function topicArea({ sides, known, plans, reminders }, side) {
   const { key, name, looking } = side;
   const notes = notesIn(known, sides, key);
   const planned = plansIn(plans, sides, key);
   const due = reminders.filter(({ id }) => sides.places[id] === key);
-  if (!isOwn(side) && !notes.length && !planned.length && !due.length) return null;
+  if (!isOwn(side) && !notes.length && !planned.length && !due.length) {
+    return area(toneOf(side), sign(side), name, `#topic/${key}`, make("p", "", "还没有记下什么"), make("p", "note", EMPTY[key] ?? "聊天时说到有关的事，会自己放到这里"));
+  }
   const [next] = soonest(due.filter((one) => one.next));
   const fact = (words, more) => make("li", "", make("span", "", words), ...(more ? [make("span", "note", more)] : []));
   // What is next, what is known, and where that leaves room, what is planned.

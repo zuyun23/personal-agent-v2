@@ -43,7 +43,9 @@ export function people(ask) {
 }
 
 export function peopleArea({ people }) {
-  if (!people.length) return null;
+  if (!people.length) {
+    return area("people", icon("people"), "身边的人", "#people", make("p", "", "还没有记下谁"), make("p", "note", "说到家人朋友、谁的生日，会记到这里，到了那天提醒你"));
+  }
   const sorted = inOrder(people);
   const [first] = sorted;
   const [day] = first.days;

@@ -105,7 +105,12 @@ async def test_nothing_there_yet(serve, open_page, domains):
         await topic.get_by_role("button", name="说一件有关的事").click()
         await expect(page.locator("#text")).to_have_value("备婚：")
         await go(page, "关于我")
-        await expect(page.locator("#about .area").first).to_contain_text("备婚还没有东西")
+        cards = page.locator("#about .area")
+        await expect(cards.first).to_contain_text("备婚还没有东西")
+        # Those everyone has are there from the beginning.
+        await expect(cards.locator("h2")).to_have_text(["备婚", "财务", "身边的人", "健康"])
+        await expect(cards.nth(2)).to_contain_text("还没有记下谁")
+        await expect(cards.nth(3)).to_contain_text("还没有记下什么")
         await make(page, "备婚")
         await expect(sheet(page)).to_contain_text("已经有“备婚”了")
         await expect(sheet(page).get_by_label("叫什么")).to_have_value("备婚")
