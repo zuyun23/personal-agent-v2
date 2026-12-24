@@ -131,8 +131,9 @@ def _of(check: Check, one: Event, record: Record) -> Iterator[tuple[str, str, Li
             came = {m["id"] for m in record.said(start, start + LATE, ("task",))}
             if came:
                 yield "任务没做", "甲", _chat(lines, lambda m: None if m["id"] in came else m)
-        case Silent(text, start, _):
-            at_ = (record.moment(start) + timedelta(hours=1)).isoformat()
+        case Silent(text, start, end):
+            half = (record.moment(end) - record.moment(start)) / 2
+            at_ = (record.moment(start) + min(half, timedelta(hours=1))).isoformat()
             extra = {"id": "0", "role": "assistant", "origin": "outreach", "at": at_}
             wrong = copy.deepcopy(lines)
             for x in wrong:
@@ -192,7 +193,13 @@ def _states(lines: Lines) -> Iterator[dict[str, Any]]:
 
 def _word(pattern: str) -> str:
     """Something that the pattern finds."""
-    return re.sub(r"[()?^$.*\\]", "", pattern.split("|")[0]) or "什么"
+    plain = re.sub(r"\(\?<?[=!][^()]*\)|\.?\{[^}]*\}", "", pattern)  # What is around it, and gaps.
+    plain = re.sub(r"\[([^\]])[^\]]*\]", r"\1", plain)
+    plain = re.sub(r"\(([^()|]*)[^()]*\)", r"\1", plain)
+    word = re.sub(r"[()?^$.*\\]", "", plain.split("|")[0]) or "什么"
+    if not re.search(pattern, word):
+        raise ValueError(f"{word} is not found by {pattern}")
+    return word
 
 
 def _ring(lines: Lines, title: str, at: str) -> Lines:
