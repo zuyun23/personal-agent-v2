@@ -304,7 +304,7 @@ def test_done_this_time_only(db, user):
             reminder = session.get(Reminder, reminder.id)
             assert reminder.told_at and reminder.next_at == at(24, 20)
             done = service.end(session, user, None, reminder, done=True)
-            assert done.text == "这次做完了：吃药" and reminder.told_at is None
+            assert done.text == "这次做完了：吃药（以后照常）" and reminder.told_at is None
             assert reminder.next_at == at(24, 20) and reminder.ended_at is None
 
 
@@ -700,7 +700,9 @@ def test_only_this_time(db, user):
         single, kept = service.current(s, user)
         assert (kept.schedule.repeat, single.schedule.repeat) == ("daily", "once")
         assert kept.next_at == at(24, 22) and single.next_at == at(23, 23)
-        assert this_time(s, user, id, change="skip").note == "这次不提醒"
+        skipped = this_time(s, user, id, change="skip", day="2026-12-24")
+        assert skipped.note == "12月24日不提醒"
+        assert skipped.data["not_told"] == ["2026年12月24日 22:00（明天，星期四）"]
         assert kept.next_at == at(25, 22)
         early = this_time(s, user, id, change="earlier", minutes=30)
         assert early.data["this_time"].startswith("2026年12月25日 21:30")
@@ -710,7 +712,7 @@ def test_only_this_time(db, user):
             with pytest.raises(NotDone):
                 this_time(s, user, id, **wrong)
         with pytest.raises(NotDone, match="不重复"):
-            this_time(s, user, service.ref(single), change="skip")
+            this_time(s, user, service.ref(single), change="skip", day="2026-12-23")
 
 
 def test_this_time_after_it_rang(db, user):
@@ -751,20 +753,82 @@ def test_one_receipt_takes_both_back(db, user):
         with db.begin() as s:
             changes.undo(s, user, change.id, UNDO)
             assert [r.next_at for r in service.current(s, user)] == [at(23, 22)]
-            this_time(s, user, id, change="skip")
+            this_time(s, user, id, change="skip", day="2026-12-23")
             change = last_receipt(s)
     with clock.moved_to(at(23, 23)), db.begin() as s, pytest.raises(NotDone, match="过去"):
         changes.undo(s, user, change.id, UNDO)
 
 
+def test_not_next_week_but_today_all_the_same(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+        kept = service.by_ref(s, user, id)
+        with pytest.raises(NotDone, match="写 day.*2026年12月23日 22:00"):
+            this_time(s, user, id, change="skip")
+        done = this_time(s, user, id, change="skip", day="2026-12-28", until="2027-01-03")
+        assert len(done.data["not_told"]) == 7 and "12月23日 22:00" in done.data["usual"]
+        assert kept.next_at == at(23, 22)
+        change = last_receipt(s)
+        assert change.text == "吃药：12月28日到1月3日不用了，以后照旧"
+        assert "（12月28日到1月3日不用）" in service.describe(kept)
+        # At another hour it does not ring then either.
+        pills(s, user, id=id, time="21:00")
+        assert kept.schedule.off and kept.next_at == at(23, 21)
+        with pytest.raises(NotDone, match="后来又改过"):
+            changes.undo(s, user, change.id, UNDO)
+        with pytest.raises(NotDone, match="本来就没有"):
+            this_time(s, user, id, change="skip", day="2026-12-30")
+    with clock.moved_to(at(27, 21)):
+        fire_due(db)
+        with db.begin() as s:
+            assert service.by_ref(s, user, id).next_at == at(4, 21, month=1, year=2027)
+    with clock.moved_to(at(28, 9)), db.begin() as s:
+        done = this_time(s, user, id, change="as_usual")
+        assert "12月28日 21:00" in done.data["next"]
+        change = last_receipt(s)
+        changes.undo(s, user, change.id, UNDO)
+        kept = service.by_ref(s, user, id)
+        assert kept.off and kept.next_at == at(4, 21, month=1, year=2027)
+    with clock.moved_to(at(4, 21, month=1, year=2027)):
+        fire_due(db)
+        with db.begin() as s:
+            kept = service.by_ref(s, user, id)
+            assert kept.off == [] and kept.next_at == at(5, 21, month=1, year=2027)
+
+
+def test_the_days_off_are_taken_back(db, user):
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+        this_time(s, user, id, change="skip", day="2026-12-23", until="2026-12-25")
+        kept, change = service.by_ref(s, user, id), last_receipt(s)
+        assert kept.next_at == at(26, 22)
+    with clock.moved_to(at(24, 10)), db.begin() as s:
+        changes.undo(s, user, change.id, UNDO)
+        kept = service.by_ref(s, user, id)
+        assert kept.off == [] and kept.next_at == at(24, 22)
+
+
+def test_done_is_told_from_not_wanted_any_more(db, user):
+    """“不用吃了” ended only this one time, and the answer said that it was cancelled."""
+    asking = Asking(user, "Asia/Shanghai", clock.now())
+    with clock.moved_to(at(23, 10)), db.begin() as s:
+        id = pills(s, user)
+    with clock.moved_to(at(23, 22)):
+        fire_due(db)
+        with db.begin() as s:
+            done = tools.end_reminders(s, asking, tools.EndReminders(ids=[id], why="done"))
+            assert "还会照样提醒" in done.data["still"] and id in done.data["still"]
+            gone = tools.end_reminders(s, asking, tools.EndReminders(ids=[id], why="cancelled"))
+            assert "still" not in gone.data and not service.current(s, user)
+
+
 def test_the_31st_stays_the_31st(db, user):
     with clock.moved_to(at(23, 10)), db.begin() as s:
         id = pills(s, user, date="2026-12-31", kind="monthly", time="09:00")
-        for _ in range(2):
-            this_time(s, user, id, change="skip")
+        this_time(s, user, id, change="skip", day="2026-12-31", until="2027-01-31")
         kept = service.by_ref(s, user, id)
         assert kept.next_at == at(28, 9, month=2, year=2027)
-        this_time(s, user, id, change="skip")
+        this_time(s, user, id, change="skip", day="2027-02-28")
         assert kept.next_at == at(31, 9, month=3, year=2027)
 
 
@@ -834,5 +898,5 @@ def test_every_second_week_goes_on_from_the_time_after(db, user):
             "weekdays": [4],
         }
         saved = tools.save_reminder(s, asking, tools.SaveReminder(**wanted, every=2))
-        this_time(s, user, saved.data["id"], change="skip")
+        this_time(s, user, saved.data["id"], change="skip", day="2026-12-24")
         assert service.current(s, user)[0].next_at == at(7, 9, month=1, year=2027)

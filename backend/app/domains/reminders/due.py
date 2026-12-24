@@ -70,6 +70,8 @@ def fire(session: Session, reminder_id: int) -> UUID | None:
             break
         meant = missed
     reminder.next_at = when.next(at, zone)
+    today = at.astimezone(zone).date().isoformat()
+    reminder.off = [two for two in reminder.off if two[1] >= today]
     local = meant.astimezone(zone)
     key = f"reminder:{reminder.id}:{local:%Y-%m-%dT%H:%M}"
     late = f"原定{local.month}月{local.day}日 {local:%H:%M}" if at - meant > LATE else ""

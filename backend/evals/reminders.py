@@ -168,7 +168,12 @@ def sets(
             )
             if not fits:
                 wrong.append(f"{name}: wanted {list(wanted)}, got {got}")
-        moves = [" ".join(map(str, c.model_dump().values())) for c in done.of("change_this_time")]
+        moves = [
+            " ".join(str(v) for k, v in c if k != "until" or v not in (None, c.day))
+            for c in done.of("change_this_time")
+            # Refused, and then written with the day.
+            if c.day or c.change != "skip" or c.which == "rang"
+        ]
         if len(moves) != len(once) or not all(map(re.fullmatch, once, moves)):
             wrong.append(f"this time: wanted {list(once)}, got {moves}")
         gone = sorted(f"{id} {e.why}" for e in done.of("end_reminders") for id in e.ids)
@@ -206,7 +211,7 @@ SETTING = [
     Try("this-time", asks("今天的药晚点吃，十一点再提醒我，就今天"), sets(once=[r"r4 coming later (11|23):00 None None"])),
     Try("rang", asks("等会儿，再过二十分钟叫我", known=RANG), sets(once=[r"r9 rang later (None 20|10:20 None) None"])),
     Try("rang-hour", asks("现在没空，十一点再叫我一次", known=RANG), sets(once=[r"r9 rang later 11:00 None None"])),
-    Try("rang-over", asks("今天不去了，明天照常", known=RANG), sets(once=[r"r9 rang skip None None None"])),
+    Try("rang-over", asks("今天不去了，明天照常", known=RANG), sets(once=[r"r9 rang skip None None .*"])),
     Try("next-day", asks("今晚的药不吃了，挪到明早八点叫我，就这一次"), sets(once=[r"r4 coming later 08:00 None 2026-12-24"])),
     Try("no-more", asks("药吃完了，以后不用提醒了"), sets(ended=["r4 cancelled"])),
     Try("done", asks("快递拿了"), sets(ended=["r3 done"])),
@@ -237,16 +242,21 @@ SETTING = [
         True,
     ),
     Try("both-done", asks("快递拿了，牙医也约好了"), sets(ended=["r3 done", "r7 done"]), True),
-    Try("yoga", asks("今天瑜伽推到八点半，就今天", known=OTHER), sets(once=[r"r8 coming later (20:30 None|08:30 None|None 90) None"]), True),
+    Try("yoga", asks("今天瑜伽推到八点半，就今天", known=OTHER), sets(once=[r"r8 coming later (20:30 None|08:30 None|None 90) (None|2026-12-23)"]), True),
     Try("class", asks("老师说今天五点一刻才放学，今天晚点提醒我接孩子", known=OTHER), sets(once=[r"r9 coming later ((16|17|05):\d\d None|None \d\d) None"]), True),
-    Try("skip", asks("今天瑜伽不去了，下周照常", known=OTHER), sets(once=["r8 coming skip None None None"]), True),
+    Try("skip", asks("今天瑜伽不去了，下周照常", known=OTHER), sets(once=["r8 coming skip None None 2026-12-23"]), True),
     Try("ninety", asks("一个半小时以后叫我一下，要去开会"), sets("once 2026-12-23 11:30")),
     Try("tub", asks("过二十分钟提醒我洗衣机好了", known=OTHER), sets("once 2026-12-23 10:20")),
     Try("dog", asks("今晚遛狗晚一点，九点半再叫我，就今晚", known="［提醒和定时任务］\n- r9 提醒：遛狗，每天 20:00，下次 2026年12月23日 20:00（今天，星期三）"), sets(once=[r"r9 coming later (21|09):30 None None"]), True),
     Try("vitamins", asks("今天要加班，维生素十点半再叫我吃，明天还是老时间", known="［提醒和定时任务］\n- r9 提醒：吃维生素，每天 21:00，下次 2026年12月23日 21:00（今天，星期三）"), sets(once=[r"r9 coming later (22|10):30 None None"]), True),
     Try("bins", asks("今晚倒垃圾晚点，十点吧", known="［提醒和定时任务］\n- r9 提醒：倒垃圾，每天 20:30，下次 2026年12月23日 20:30（今天，星期三）"), sets(once=[r"r9 coming later (22|10):00 None None"]), True),
     Try("half-hour", asks("今天晚半小时去接孩子", known=OTHER), sets(once=["r9 coming later None 30 None"]), True),
-    Try("no-weather", asks("明天天气不用发了，我在家不出门"), sets(once=["r5 coming skip None None None"]), True),
+    Try("no-weather", asks("明天天气不用发了，我在家不出门"), sets(once=["r5 coming skip None None 2026-12-24"]), True),
+    Try("holiday", asks("下周画室放假一个星期，再下周照常上课", known="［提醒和定时任务］\n- r9 提醒：送女儿去画室，每周的周三、周五 17:30，下次 2026年12月23日 17:30（今天，星期三）"), sets(once=["r9 coming skip None None 2026-12-(28|30) 2027-01-0[123]"]), True),
+    Try("few-days", asks("周五到周日猫放我姐家，这三天不用叫我", known="［提醒和定时任务］\n- r9 提醒：给猫铲屎，每天 21:00，下次 2026年12月23日 21:00（今天，星期三）"), sets(once=["r9 coming skip None None 2026-12-25 2026-12-27"]), True),
+    Try("tomorrow-off", asks("明天不用提醒浇水，后天照常", known="［提醒和定时任务］\n- r9 提醒：给绿萝浇水，每天 20:00，下次 2026年12月23日 20:00（今天，星期三）"), sets(once=["r9 coming skip None None 2026-12-24"]), True),
+    Try("no-more", asks("眼睛好了，眼药水不用滴了", known="［提醒和定时任务］\n- r9 提醒：滴眼药水，每天 08:00，下次 2026年12月24日 08:00（明天，星期四），12月23日 08:00 提醒过，还没说做没做"), sets(ended=["r9 cancelled"]), True),
+    Try("done-once", asks("眼药水滴过了", known="［提醒和定时任务］\n- r9 提醒：滴眼药水，每天 08:00，下次 2026年12月24日 08:00（明天，星期四），12月23日 08:00 提醒过，还没说做没做"), sets(ended=["r9 done"]), True),
     Try("pills-early", asks("今晚要早睡，药提前到八点半叫我"), sets(once=[r"r4 coming earlier (20|08):30 None None"]), True),
     Try("one-more", asks("每个月5号也提醒我交物业费"), sets(r"monthly 202\d-\d\d-05 \d\d:\d\d"), True),
     Try("eve", asks("除夕前一天上午提醒我贴春联"), sets(r"once 2027-02-04 \d\d:\d\d")),

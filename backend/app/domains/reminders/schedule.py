@@ -2,7 +2,7 @@
 
 import calendar
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -24,12 +24,12 @@ class Schedule:
     every: int = 1  # Every second week is 2.
     weekdays: str = ""  # "135" is Monday, Wednesday and Friday. Weekly only.
     last: date | None = None
+    # Days on which it is not wanted, both included: a week of holidays.
+    off: tuple[tuple[date, date], ...] = ()
 
     def checked(self) -> "Schedule":
         if self.repeat == "weekly" and not self.weekdays:
-            return Schedule(
-                self.first, self.at, "weekly", self.every, str(self.first.isoweekday()), self.last
-            )
+            return replace(self, weekdays=str(self.first.isoweekday()))
         if self.repeat == "yearly" and self.every > 10:
             raise NotDone("最长每 10 年一次")
         if self.repeat != "weekly" and self.weekdays:
@@ -40,6 +40,8 @@ class Schedule:
 
     def on(self, day: date) -> bool:
         if day < self.first or (self.last is not None and day > self.last):
+            return False
+        if any(start <= day <= end for start, end in self.off):
             return False
         first, every = self.first, self.every
         if self.repeat == "once":
@@ -86,7 +88,15 @@ class Schedule:
             words = f"{each}{'的' if self.every > 1 else ''}{self.first.month}月{self.first.day}日"
         else:
             words = each
-        return f"{words} {at}" + (f"，到{_words(self.last)}为止" if self.last else "")
+        until = f"，到{_words(self.last)}为止" if self.last else ""
+        off = f"（{'、'.join(span(*two) for two in self.off)}不用）" if self.off else ""
+        return f"{words} {at}{until}{off}"
+
+
+def span(first: date, last: date) -> str:
+    """3月29日到4月4日."""
+    words = [f"{day.month}月{day.day}日" for day in dict.fromkeys((first, last))]
+    return "到".join(words)
 
 
 def _monday(day: date) -> date:

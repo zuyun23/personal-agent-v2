@@ -2,6 +2,7 @@ from datetime import date, datetime, time
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, String, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.clock import now
@@ -33,6 +34,8 @@ class Reminder(Base):
     every: Mapped[int] = mapped_column(default=1)
     weekdays: Mapped[str] = mapped_column(String(7), default="")
     last: Mapped[date | None]
+    # [["2027-03-29", "2027-04-04"]]: see Schedule.off. Gone once it is over.
+    off: Mapped[list[list[str]]] = mapped_column(JSONB, default=list)
     # The next time by the schedule. Kept here so that what is due can be looked up.
     next_at: Mapped[datetime | None]
     # The last time the user was told, while they have not said that it is done.
@@ -44,10 +47,12 @@ class Reminder(Base):
     def schedule(self) -> Schedule | None:
         if self.first is None:
             return None
-        return Schedule(self.first, self.at, self.repeat, self.every, self.weekdays, self.last)
+        off = tuple((date.fromisoformat(a), date.fromisoformat(b)) for a, b in self.off or ())
+        return Schedule(self.first, self.at, self.repeat, self.every, self.weekdays, self.last, off)
 
     @schedule.setter
     def schedule(self, new: Schedule | None) -> None:
         self.first, self.at = (new.first, new.at) if new else (None, None)
         self.repeat, self.every = (new.repeat, new.every) if new else ("once", 1)
         self.weekdays, self.last = (new.weekdays, new.last) if new else ("", None)
+        self.off = [[a.isoformat(), b.isoformat()] for a, b in new.off] if new else []
