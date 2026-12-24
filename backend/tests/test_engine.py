@@ -62,6 +62,10 @@ async def test_a_restart_in_the_check_is_not_heard(stopped_after):
         ("记得带伞，外面下雨了", False),
         ("你上周说过想换个包", False),
         ("改天再约也行，别太累了", False),
+        ("这个我帮你定成计划了：过年前把 90 篇改完", True),
+        ("计划已经帮你建好，从 30 篇算起", True),
+        ("要不要我帮你列成清单？", False),
+        ("你原来的计划是周三去", False),
     ],
 )
 def test_what_sounds_like_done(words, claims):
