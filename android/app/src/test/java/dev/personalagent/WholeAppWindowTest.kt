@@ -89,7 +89,7 @@ class WholeAppWindowTest : RealServer() {
                 json(
                     "calls" to JSONArray(
                         listOf(
-                            json("name" to "save_reminder", "with" to json("text" to "取快递", "in_minutes" to 90)),
+                            json("name" to "save_reminder", "with" to json("text" to "取快递", "kind" to "once", "in_minutes" to 90)),
                             json("name" to "save_person", "with" to json("name" to "周敏", "relation" to "姐姐")),
                         ),
                     ),

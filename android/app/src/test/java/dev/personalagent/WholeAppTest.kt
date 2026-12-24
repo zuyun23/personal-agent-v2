@@ -67,7 +67,7 @@ class WholeAppTest : RealServer() {
         pair()
         me.chat.show(true)
         wait("the empty chat") { me.chat.state.value.loaded }
-        says(tool("save_reminder", "text" to "关火", "in_minutes" to 30), words("好，半小时后提醒你关火。", hold = true))
+        says(tool("save_reminder", "text" to "关火", "kind" to "once", "in_minutes" to 30), words("好，半小时后提醒你关火。", hold = true))
         me.chat.say("半小时后提醒我关火")
         wait("the first half") { me.chat.state.value.live.values.any { it.text.isNotEmpty() } }
         val live = me.chat.state.value.live.values.single()
@@ -153,7 +153,7 @@ class WholeAppTest : RealServer() {
     @Test
     fun aReminderRingsAndIsTickedOffWithoutAConnection() {
         pair()
-        says(tool("save_reminder", "text" to "吃药", "time" to "08:00", "repeat" to "daily"), words("好。"))
+        says(tool("save_reminder", "text" to "吃药", "time" to "08:00", "kind" to "daily"), words("好。"))
         me.chat.say("每天早上八点提醒我吃药")
         wait("the answer") { shown() == listOf("回复|好。") }
         notifications.cancelAll()
