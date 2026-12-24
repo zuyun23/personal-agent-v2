@@ -57,6 +57,13 @@ CLAIM = re.compile(
     r"(?:设|改|调|挪|推迟|取消|停|删|关)(?:[到成在为掉]))(?![^，。！\n]{0,20}(?:[吗么？?]|，[行好可][以]?[吗么]))"
 )
 
+# "我妈生日……提前一天提醒我": the birthday was kept, and the reminder said to be set.
+RINGERS = {"save_reminder", "save_task", "change_this_time", "end_reminders"}
+RINGS_SET = re.compile(
+    r"(?<!没)(?:提醒|闹钟)，?[^，。！？?\n没不]{0,10}(?:设|定)(?:好|上|下|在(?!哪)|了)"
+    r"|(?<!没)(?<!之前)(?:设|定|加)(?:好|上)?了[^，。！？?\n]{0,10}(?:提醒|闹钟)"
+)
+
 
 @dataclass(frozen=True)
 class Problem:
@@ -361,11 +368,16 @@ def _claimed(person: Person, record: Record, found: Found) -> None:
     """Said to be done, and nothing was. What the talk about the same thing did before counts."""
     asks = {one.id for one in person.life if isinstance(one, Ask)}
     did: set[str] = set()
+    rung: set[str] = set()
     for turn in record.turns:
         if turn["message"].get("receipts") or any(c["name"] not in READS for c in turn["called"]):
             did.add(turn["of"])
-        claim = CLAIM.search(turn["answer"].replace("*", ""))
-        if claim and turn["of"] not in did | asks:
+        if any(c["name"] in RINGERS for c in turn["called"]):
+            rung.add(turn["of"])
+        plain = turn["answer"].replace("*", "")
+        claim = CLAIM.search(plain) if turn["of"] not in did else None
+        claim = claim or (RINGS_SET.search(plain) if turn["of"] not in rung else None)
+        if claim and turn["of"] not in asks:
             found.add(turn["of"], "甲", f"说了没做：“{claim[0].strip('，。！ ')}”")
 
 

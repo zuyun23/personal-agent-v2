@@ -112,6 +112,16 @@ def test_a_life_in_which_all_went_well(tmp_path: Path) -> None:
     assert found.checked == 9
 
 
+def test_a_reminder_that_is_only_talked_about(tmp_path: Path) -> None:
+    kept = turn("walk", "2027-01-04T20:00", "生日记下了。提前一天的提醒也设好了。", "记下：生日")
+    offered = kept | {"answer": "生日记下了。要不要设个提醒？还没设好提醒。"}
+    rings = kept | {"called": [{"name": "save_reminder", "arguments": "{}"}]}
+    for one, wrong in ((kept, True), (offered, False), (rings, False)):
+        found = judge(PERSON, record(tmp_path, [*lines(), one]))
+        told = [problem.text for found_ in found.wrong.values() for problem in found_]
+        assert any("说了没做" in text for text in told) is wrong
+
+
 def test_whatever_is_broken_in_it_is_noticed(tmp_path: Path) -> None:
     counts, unnoticed = missed(PERSON, record(tmp_path, lines()))
     assert unnoticed == []

@@ -11,7 +11,18 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from evals.life.check import CLAIM, DAY, LATE, WEEK, Record, booked, fails, judge
+from evals.life.check import (
+    CLAIM,
+    DAY,
+    LATE,
+    RINGERS,
+    RINGS_SET,
+    WEEK,
+    Record,
+    booked,
+    fails,
+    judge,
+)
 from evals.life.script import (
     Ask,
     Books,
@@ -149,6 +160,7 @@ def _anywhere(person: Person, record: Record) -> Iterator[Broken]:
     yield Broken("多一条没人要的提醒", "读", "没人要的提醒", at, _ring(record.lines, "喝水", at))
     asks = {one.id for one in person.life if isinstance(one, Ask)}
     did: set[str] = set()
+    rung: set[str] = set()
     for turn in record.turns:
         of, plain = turn["of"], turn["answer"].replace("*", "")
         if m := DAY.search(plain):
@@ -161,6 +173,14 @@ def _anywhere(person: Person, record: Record) -> Iterator[Broken]:
         if acted and of not in asks | did and CLAIM.search(plain):
             lines = _turns(record.lines, turn, {"called": [], "message": {}})
             yield Broken("说了没做", "甲", of, of, lines)
+        rang = any(c["name"] in RINGERS for c in turn["called"])
+        if rang and of not in asks | rung and RINGS_SET.search(plain):
+            other = [{"name": "save_person", "arguments": "{}"}]
+            yield Broken(
+                "说设了提醒没设", "甲", of, of, _turns(record.lines, turn, {"called": other})
+            )
+        if rang:
+            rung.add(of)
         if acted:
             did.add(of)
     for message in record.chat:
