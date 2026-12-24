@@ -267,8 +267,9 @@ def things_of(state: dict[str, Any]) -> list[tuple[str, str]]:
 def judge(person: Person, record: Record) -> Found:
     found = Found()
     lived = [one for one in person.life if one.id in record.pages]
+    _claimed(person, record, found)  # First: what follows from it is not counted again.
     for one in lived:
-        problems = [
+        problems = found.wrong.pop(one.id, []) + [
             Problem("甲", f"没能做 {a['act']}：{a['problem']}")
             for a in record.acts
             if a["of"] == one.id and a["problem"]
@@ -304,7 +305,6 @@ def judge(person: Person, record: Record) -> Found:
             found.wrong[one.id] = problems
     _nobody_asked(person, lived, record, found)
     _said(record, found)
-    _claimed(person, record, found)
     _lost_at_once(record, found)
     _reached_out(record, found)
     found.troubles = [f"{t['at'][:16]} {t['what']}" for t in record.troubles]
