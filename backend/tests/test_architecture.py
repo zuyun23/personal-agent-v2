@@ -1,6 +1,7 @@
 """The borders in docs/architecture.zh-CN.md, checked on every import there is."""
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -132,3 +133,50 @@ def test_tables_point_only_to_users_and_their_own():
         assert table.name == "users" or targets, f"{table.name} belongs to no user"
         for key in table.foreign_keys:
             assert key.ondelete in ("CASCADE", "SET NULL"), f"{table.name}.{key.parent.name}"
+
+
+# --- the web page ---
+
+WEB = ROOT.parent / "web"
+# From the bottom up, as above. What stands in one line does not know of each other.
+WEB_LAYERS = [
+    {"dom.js", "days.js", "server.js"},
+    {"receipts.js", "sheet.js"},
+    {"chat", "pages", "door.js", "account.js", "notices.js", "news.js"},
+    {"app.js"},
+]
+# Inside a folder, in this order.
+WEB_INSIDE = [
+    {"markdown.js", "pictures.js", "outbox.js", "page.js"},
+    {"steps.js", "compose.js", "reminders.js", "money.js", "memory.js"},
+    {"live.js", "row.js"},
+    {"chat.js"},
+]
+
+
+def scripts() -> dict[str, set[str]]:
+    """Each file of the page with the files it imports."""
+    found = {}
+    for path in WEB.rglob("*.js"):
+        lines = re.findall(r"^import (?:.* from )?\"(.+)\";$", path.read_text(), re.M)
+        assert len(lines) == len(re.findall(r"\bimport\b\s*[\w{*\"(]", path.read_text())), path
+        found[str(path.relative_to(WEB))] = {
+            str((path.parent / line).resolve().relative_to(WEB)) for line in lines
+        }
+    return found
+
+
+def at(layers: list[set[str]], name: str) -> int:
+    [number] = [n for n, names in enumerate(layers) if name in names]
+    return number
+
+
+def test_the_page_imports_down():
+    for script, others in scripts().items():
+        folder, _, name = script.rpartition("/")
+        for other in others:
+            if folder and other.startswith(f"{folder}/"):
+                fine = at(WEB_INSIDE, other.split("/")[1]) < at(WEB_INSIDE, name)
+            else:
+                fine = at(WEB_LAYERS, other.split("/")[0]) < at(WEB_LAYERS, script.split("/")[0])
+            assert fine, f"{script} must not import {other}"

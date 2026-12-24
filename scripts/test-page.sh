@@ -10,4 +10,4 @@ exec docker run --rm --network host --ipc host --user "$(id -u):$(id -g)" \
     -v "$PWD:/repo:ro" -v "$(command -v uv):/usr/local/bin/uv:ro" \
     -v "$(uv cache dir):/uv-cache" -v "${PAGE_VENV:-/tmp/personal-agent-page-venv}:/venv" \
     -w /repo/backend "mcr.microsoft.com/playwright/python:v${version}-noble" \
-    uv run --frozen --group browser pytest -q -p no:cacheprovider tests/test_page.py "$@"
+    uv run --frozen --group browser pytest -q -p no:cacheprovider tests/page "$@"

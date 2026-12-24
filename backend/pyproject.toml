@@ -22,7 +22,7 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff>=0.9,<1",
 ]
-# For tests/test_page.py, which is skipped without it.
+# For tests/page, which is skipped without it.
 browser = ["playwright>=1.50,<2"]
 
 [tool.uv]

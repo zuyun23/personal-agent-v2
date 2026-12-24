@@ -1,0 +1,186 @@
+/** One month of the book. New payments are told in the chat, or come from the phone. */
+
+import { clock, sayDay, today } from "../days.js";
+import { button, make } from "../dom.js";
+import { call } from "../server.js";
+import { line, nothing, Page, part } from "./page.js";
+
+// What each is called, whether the money went out, and whether it goes with a category.
+const KINDS = {
+  spent: { words: "支出", out: true, sorted: true },
+  refund: { words: "退款", sorted: true },
+  earned: { words: "收入" },
+  moved_out: { words: "转出", out: true },
+  moved_in: { words: "转入" },
+  received: { words: "收到" },
+};
+
+export function money() {
+  let month = null; // Another one than the present one, which changes by itself.
+  const thisMonth = () => today().slice(0, 7);
+  const shown = () => month ?? thisMonth();
+
+  const page = new Page("money", {
+    read: () => call("GET", `/money?month=${shown()}`),
+    draw: (book) => [
+      months(book.month),
+      ...(book.entries.length
+        ? [totals(book), ...bars(book.categories), ...days(book)]
+        : nothing("这个月还没有记账", "在对话里说“午饭 25”就行。微信和支付宝的付款可以自动记，在手机 app 的设置里打开。")),
+    ],
+  });
+
+  function months(here) {
+    // From the one asked for last, which may not be on screen yet.
+    const to = (step) => () => {
+      const [year, number] = shown().split("-").map(Number);
+      const there = new Date(Date.UTC(year, number - 1 + step)).toISOString().slice(0, 7);
+      month = there >= thisMonth() ? null : there;
+      page.other();
+    };
+    const back = button("‹", "quiet", to(-1));
+    back.setAttribute("aria-label", "上个月");
+    const on = button("›", "quiet", to(1));
+    on.setAttribute("aria-label", "下个月");
+    on.disabled = here >= thisMonth();
+    const [year, number] = here.split("-").map(Number);
+    const name = `${here.slice(0, 4) === today().slice(0, 4) ? "" : `${year}年`}${number}月`;
+    return make("div", "months", back, make("strong", "", name), on);
+  }
+
+  const days = (book) =>
+    [...Map.groupBy(book.entries, ({ day }) => day)].map(([day, entries]) =>
+      part(sayDay(day), entries.map((entry) => entryLine(entry, book))),
+    );
+
+  function entryLine(entry, book) {
+    const kind = KINDS[entry.kind];
+    const about = [entry.kind === "spent" ? "" : kind.words, kind.sorted && entry.category].filter(Boolean).join("，");
+    const more = entry.maybe ? "可能和另一笔是同一笔，点开看看" : about;
+    const amount = make("span", kind.out ? "end" : "end in", (kind.out ? "" : "+") + yuan(entry.cents));
+    return line(() => opened(entry, book), nameOf(entry), more, amount, { faint: Boolean(entry.maybe) });
+  }
+
+  const change = (entry, new_) => () => page.change(() => call("PATCH", `/money/entries/${entry.id}`, new_));
+
+  function opened(entry, book) {
+    if (entry.maybe) twice(entry, book.entries.find(({ id }) => id === entry.maybe));
+    else edited(entry, book.all_categories);
+  }
+
+  /** It looks like another one that is in the book already. */
+  function twice(entry, other) {
+    page.open(`${nameOf(entry)} ${yuan(entry.cents)} 元`, (act) => {
+      // The other may be in another month.
+      const as = other && `可能就是${sayDay(other.day)}的“${nameOf(other)}” ${yuan(other.cents)} 元。`;
+      const merge = () => page.change(() => call("POST", "/money/merge", { ids: [entry.id, other.id] }));
+      return [
+        make("p", "", `${as ?? "可能和另一笔是同一笔。"}现在没有算进合计。`),
+        make(
+          "div",
+          "buttons",
+          ...(other ? [button("是同一笔，合起来", "main", act(merge))] : []),
+          button("不是，是另外一笔", other ? "quiet" : "main", act(change(entry, { separate: true }))),
+        ),
+      ];
+    });
+  }
+
+  function edited(entry, categories) {
+    const from = [sayDay(entry.day) + (entry.at ? ` ${clock(entry.at)}` : ""), entry.payee].filter(Boolean).join("，");
+    page.open(from, (act) => {
+      const text = field("是什么", { value: entry.text ?? "", maxLength: 60, placeholder: entry.payee ?? "" });
+      const amount = field("多少元", {
+        value: yuan(entry.cents).replaceAll(",", ""),
+        inputMode: "decimal",
+        maxLength: 12,
+        // What was really paid stands in the notice of the payment.
+        disabled: Boolean(entry.at),
+      });
+      const kinds = Object.entries(KINDS).filter(([key]) => key !== "received" || entry.kind === "received");
+      const kind = choice("算作", "kind", kinds.map(([key, { words }]) => [key, words]), entry.kind);
+      const category = choice("分类", "category", categories.map((name) => [name, name]), entry.category);
+      const save = make("button", "main", "保存");
+
+      // Only what was changed here is sent: the assistant may have changed the rest meanwhile.
+      const changes = () => {
+        const now = new FormData(form);
+        const sorted = KINDS[now.get("kind")].sorted;
+        const all = {
+          text: text.input.value.trim() || entry.text,
+          cents: cents(amount.input.value),
+          kind: now.get("kind"),
+          category: sorted ? now.get("category") : entry.category,
+        };
+        return Object.fromEntries(Object.entries(all).filter(([key, value]) => value !== entry[key]));
+      };
+      const check = () => {
+        const good = cents(amount.input.value) !== null;
+        amount.input.setAttribute("aria-invalid", !good);
+        category.hidden = !KINDS[new FormData(form).get("kind")].sorted;
+        save.disabled = !good || !Object.keys(changes()).length;
+      };
+      const form = make("form", "", make("div", "fields", text, amount), kind, category, make("div", "buttons", save));
+      form.addEventListener("input", check);
+      form.onsubmit = act(() => change(entry, changes())());
+      check();
+      const remove = () => page.change(() => call("DELETE", `/money/entries/${entry.id}`));
+      return [form, button("删掉这一笔", "quiet bad", act(remove))];
+    });
+  }
+
+  return page;
+}
+
+const nameOf = ({ text, payee }) => text ?? payee ?? "没说明的一笔";
+
+function totals({ spent, earned, received, waiting }) {
+  const open = [
+    received && `收到 ${yuan(received)} 元，没说是什么钱`,
+    waiting && `有 ${yuan(waiting)} 元可能记重了，没有算进去`,
+  ];
+  return make(
+    "div",
+    "totals",
+    make("p", "sum", `${yuan(spent)} 元`),
+    make("p", "note", `花掉的${earned ? ` · 收入 ${yuan(earned)} 元` : ""}`),
+    ...open.filter(Boolean).map((one) => make("p", "note", one)),
+  );
+}
+
+function bars(categories) {
+  if (categories.length < 2) return [];
+  const most = Math.max(1, ...categories.map(({ cents }) => cents));
+  const lines = categories.filter(({ cents }) => cents > 0).map(({ name, cents }) => {
+    const bar = make("span", "bar");
+    bar.style.width = `${(100 * cents) / most}%`;
+    return make("li", "", make("span", "note", name), make("span", "track", bar), make("span", "end", yuan(cents)));
+  });
+  return [make("ul", "bars", ...lines)];
+}
+
+function field(words, properties) {
+  const input = Object.assign(make("input"), properties);
+  return Object.assign(make("label", "", words, input), { input });
+}
+
+function choice(title, name, options, chosen) {
+  const all = options.map(([value, words]) => {
+    const input = Object.assign(make("input"), { type: "radio", name, value, checked: value === chosen });
+    return make("label", "", input, make("span", "", words));
+  });
+  return make("fieldset", "", make("legend", "", title), ...all);
+}
+
+/** 1,234.50; whole amounts without the cents. */
+function yuan(cents) {
+  const whole = Math.trunc(cents / 100).toLocaleString("en-US");
+  return cents % 100 ? `${whole}.${String(cents % 100).padStart(2, "0")}` : whole;
+}
+
+/** What was typed as an amount, in cents; null when it is none. */
+function cents(typed) {
+  const found = typed.trim().replaceAll(/[,，]/g, "").match(/^(\d{1,9})(?:\.(\d{1,2}))?$/);
+  const all = found && Number(found[1]) * 100 + Number((found[2] ?? "").padEnd(2, "0"));
+  return all || null;
+}
