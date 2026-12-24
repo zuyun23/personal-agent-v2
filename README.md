@@ -11,11 +11,15 @@
 ```bash
 cp .env.example .env    # 填数据库密码、模型的地址和 key；搜索的 key 可以不填
 docker compose up -d --build
-docker compose exec app python -m app.cli add 小林     # 建账号
-docker compose exec app python -m app.cli pair 小林    # 生成配对码
 ```
 
-打开 <http://127.0.0.1:8100>，填配对码。
+打开 <http://127.0.0.1:8100>，注册一个账号。可以有多个账号，数据完全分开；想在一个浏览器里同时开两个，一个用 `127.0.0.1` 打开，一个用 `localhost` 打开。
+
+忘了密码，在服务器上重设。`python -m app.cli -h` 列出其他命令。
+
+```bash
+docker compose exec app python -m app.cli password 用户名
+```
 
 它只监听本机。装在远程服务器上时，在自己的电脑上开一条 SSH 隧道再打开上面的地址：
 
@@ -23,7 +27,7 @@ docker compose exec app python -m app.cli pair 小林    # 生成配对码
 ssh -N -L 8100:127.0.0.1:8100 用户名@服务器
 ```
 
-不要直接把端口开到公网。用 HTTPS 反向代理时，在 `.env` 里设 `AGENT_ALLOWED_HOSTS=["你的域名","127.0.0.1"]` 和 `AGENT_COOKIE_SECURE=true`。
+不要直接把端口开到公网。用 HTTPS 反向代理时，在 `.env` 里设 `AGENT_ALLOWED_HOSTS=["你的域名","127.0.0.1"]` 和 `AGENT_COOKIE_SECURE=true`。这样设以后就不再开放注册，账号用命令建：`docker compose exec app python -m app.cli add 用户名`。
 
 对话内容存在自己的数据库里。为了回答，最近的对话会发给所填的模型服务；搜索时，关键词会发给搜索服务。
 
@@ -39,7 +43,7 @@ android/build.sh assembleRelease    # 在 Docker 里编译，不用装 Android �
 
 1. app 显示一行命令，在服务器的项目目录里运行。它让这台手机的钥匙只能连到助手的端口，不能登录，也到不了别处（[脚本](scripts/allow-phone.sh)）。
 2. 填服务器地址，核对指纹。
-3. 填配对码。
+3. 在网页上点“账号”、“添加手机”，把显示的配对码填进 app。
 
 以后用 `android/release.sh` 发布新版本，手机会自己发现、下载，再问你要不要装。签名的钥匙在 Docker 卷 `personal-agent-key` 里，要备份：丢了它，手机上的 app 就不能再更新，只能卸载重装。
 
@@ -66,7 +70,7 @@ uv run ruff check . && uv run ruff format --check .
 | `backend/app/chat/` | 对话和图片：`turn.py` 是主线，`runner.py` 管排队和重启，`events.py` 把过程推给设备 |
 | `backend/app/domains/` | 各个领域：记忆和人物、提醒、记账、主动找你、联网搜索 |
 | `backend/app/llm/` | 调用模型 |
-| `backend/app/accounts/` | 账号、配对码、设备 |
+| `backend/app/accounts/` | 账号、密码、配对码、设备 |
 | `backend/evals/` | 用真模型做的测量，要花钱，不在自动测试里 |
 | `backend/app/phone/` | 手机 app 自己要的：新版本、崩溃记录 |
 | `web/` | 网页对话页 |

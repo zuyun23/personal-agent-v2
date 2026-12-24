@@ -57,7 +57,7 @@ class Stage:
         return {"name": name, **await self.code(name)}
 
     async def code(self, name: str = Body(embed=True)) -> dict:
-        return {"code": await self.run(lambda s: service.new_code(s, name))}
+        return {"code": await self.run(lambda s: service.new_code(s, service.find(s, name).id))}
 
     async def says(self, answers: list[dict]) -> dict:
         for one in answers:

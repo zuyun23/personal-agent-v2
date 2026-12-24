@@ -26,15 +26,23 @@ class Refused extends Error {
   }
 }
 
+// Whose page this is, once it is known. The tabs of a browser share one sign-in, and another
+// account may have been signed in to in one of the others.
+let account = null;
+
 async function call(method, path, body) {
-  const response = await fetch(`/api${path}`, {
-    method,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body && JSON.stringify(body),
-  });
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  if (account) headers["X-Account"] = account.id;
+  const response = await fetch(`/api${path}`, { method, headers, body: body && JSON.stringify(body) });
   const answer = response.status === 204 ? null : await response.json().catch(() => ({}));
   if (response.ok) return answer;
-  if (response.status === 401) askToPair();
+  if (response.status === 401) {
+    // Begin anew, as whoever is signed in now or as nobody. What waits in the outbox is kept;
+    // half a sentence is not, it must not end up in front of someone else.
+    if (account) location.reload();
+    else askWho();
+  }
   throw new Refused(response.status, answer?.detail);
 }
 
@@ -519,22 +527,13 @@ function clear() {
   $("messages").replaceChildren();
 }
 
-function askToPair() {
-  news.close();
-  clear();
-  $("notices").replaceChildren();
-  $("chat").hidden = true;
-  $("pair").hidden = false;
-  $("code").focus();
-}
-
 async function begin(tries = 0) {
   try {
-    const me = await call("GET", "/me");
-    outbox.key = `unsent ${me.name}`;
-    notices.key = `notices ${me.name}`;
+    account ??= await call("GET", "/me");
+    $("lost").hidden = $("door").hidden = true;
+    outbox.key = `unsent ${account.id}`;
+    notices.key = `notices ${account.id}`;
     notices.show();
-    $("pair").hidden = true;
     $("chat").hidden = false;
     await refresh();
     news.open();
@@ -544,22 +543,70 @@ async function begin(tries = 0) {
     sendAll();
   } catch (error) {
     if (error.status === 401) return;
-    $("chat").hidden = false;
+    // Until it is known who this is, nothing can be written down for later.
+    $("lost").hidden = account !== null;
     setTimeout(() => begin(tries + 1), wait(tries));
   }
 }
 
-$("pair-form").addEventListener("submit", async (event) => {
+// ---- Signing in and up ----
+
+let signingUp = false;
+
+function askWho() {
+  $("lost").hidden = true;
+  if (!$("door").hidden) return;
+  $("door").hidden = false;
+  $("name").focus();
+}
+
+$("switch").onclick = () => {
+  signingUp = !signingUp;
+  $("enter-go").textContent = signingUp ? "注册" : "登录";
+  $("other-way").textContent = signingUp ? "已经有账号？" : "还没有账号？";
+  $("switch").textContent = signingUp ? "登录" : "注册";
+  $("enter-hint").textContent = signingUp ? "密码至少 8 位。这里不留邮箱，忘了密码要到服务器上重设。" : "";
+  $("password").autocomplete = signingUp ? "new-password" : "current-password";
+  $("password").minLength = signingUp ? 8 : 0;
+  $("enter-problem").textContent = "";
+  $("name").focus();
+};
+
+$("enter").addEventListener("submit", async (event) => {
   event.preventDefault();
-  $("pair-problem").textContent = "";
-  try {
-    await call("POST", "/pair", { code: $("code").value, device_name: browserName() });
-    $("code").value = "";
-    begin();
-  } catch (error) {
-    $("pair-problem").textContent = error instanceof Refused ? error.message : "连不上服务器";
-  }
+  await saying($("enter-problem"), $("enter-go"), async () => {
+    const who = { name: $("name").value, password: $("password").value, device_name: browserName() };
+    if (signingUp) who.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await call("POST", signingUp ? "/sign-up" : "/sign-in", who);
+    // A browser fills in again what was in a form, but not a password.
+    hide($("enter"));
+    location.reload();
+  });
 });
+
+/** Do it once however often it is clicked, and say it when it did not work. */
+async function saying(problem, button, work) {
+  problem.textContent = "";
+  button.disabled = true;
+  try {
+    await work();
+  } catch (error) {
+    problem.textContent = error instanceof Refused ? error.message : "连不上服务器，没有成功";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function reveal(button, shown) {
+  button.previousElementSibling.type = shown ? "text" : "password";
+  button.textContent = shown ? "隐藏" : "显示";
+  button.setAttribute("aria-pressed", shown);
+}
+const secrets = (form) => form.querySelectorAll(".secret button");
+const hide = (form) => secrets(form).forEach((button) => reveal(button, false));
+for (const button of secrets(document)) {
+  button.onclick = () => reveal(button, button.previousElementSibling.type === "password");
+}
 
 function browserName() {
   const agent = navigator.userAgent;
@@ -567,13 +614,84 @@ function browserName() {
   return `网页（${name?.[1] ?? "浏览器"}）`;
 }
 
-$("sign-out").onclick = async () => {
-  await call("POST", "/sign-out").catch(() => {});
-  askToPair();
+// ---- The account ----
+
+const dialog = $("account");
+const problem = $("account-problem");
+
+$("open-account").onclick = () => {
+  $("who").textContent = account.name;
+  $("change").elements.username.value = account.name;
+  dialog.showModal();
+  saying(problem, $("open-account"), listDevices);
 };
+$("close-account").onclick = () => dialog.close();
+dialog.addEventListener("close", () => {
+  problem.textContent = "";
+  $("code").hidden = true;
+  $("change").hidden = true;
+  $("change").reset();
+  hide($("change"));
+  $("open-change").hidden = false;
+});
+
+$("add-phone").onclick = () =>
+  saying(problem, $("add-phone"), async () => {
+    const { code, minutes } = await call("POST", "/pairing-code");
+    $("code").replaceChildren(make("strong", "", code), `${minutes} 分钟内有效，只能用一次。再点一次会换一个。`);
+    $("code").hidden = false;
+  });
+
+async function listDevices() {
+  const devices = await call("GET", "/devices");
+  $("devices").replaceChildren(
+    ...devices.map(({ id, name, is_phone, last_seen_at, here }) => {
+      const seen = new Date(last_seen_at).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+      const line = make("li", "", make("span", "", is_phone ? `手机：${name}` : name));
+      line.append(make("span", "note", here ? "正在用的这个" : `最近使用 ${seen}`));
+      if (here) return line;
+      const remove = make("button", "quiet", "移除");
+      let sure = false;
+      remove.onclick = ({ detail }) => {
+        if (detail > 1) return; // The second half of a double click agrees to nothing.
+        if (sure) {
+          saying(problem, remove, async () => {
+            await call("DELETE", `/devices/${id}`);
+            await listDevices();
+          });
+        }
+        sure = true;
+        remove.textContent = "确定移除";
+      };
+      line.append(remove);
+      return line;
+    }),
+  );
+}
+
+$("open-change").onclick = () => {
+  $("open-change").hidden = true;
+  $("change").hidden = false;
+  $("current").focus();
+};
+$("change").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saying(problem, event.submitter, async () => {
+    await call("POST", "/password", { current: $("current").value, new: $("new").value });
+    dialog.close();
+  });
+});
+
+$("sign-out").onclick = () =>
+  saying(problem, $("sign-out"), async () => {
+    await call("POST", "/sign-out");
+    location.reload();
+  });
 // Something may have been said on another device meanwhile.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !$("chat").hidden) refresh().catch(() => {});
+  // Or someone has signed in, in another tab.
+  if (!document.hidden && !$("door").hidden) begin();
   news.open();
 });
 window.addEventListener("online", () => sendAll());

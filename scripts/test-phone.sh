@@ -15,7 +15,7 @@ fi
 log=$(mktemp)
 (cd backend && exec uv run python -m tests.phone_server "$port") > "$log" 2>&1 &
 server=$!
-trap 'kill $server 2>/dev/null; wait $server 2>/dev/null; rm -f "$log"' EXIT
+trap 'kill $server 2>/dev/null || true; wait $server 2>/dev/null || true; rm -f "$log"' EXIT
 tries=60
 until curl -sf -o /dev/null "http://127.0.0.1:$port/api/health"; do
   kill -0 $server 2>/dev/null && [ $((tries--)) -gt 0 ] || { cat "$log"; exit 1; }

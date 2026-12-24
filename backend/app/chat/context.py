@@ -28,7 +28,7 @@ def messages(
     marked = [_marked(line, zone) for line in lines]
     # The part that is the same every time comes first: the provider keeps it ready. What is
     # known goes next to the question, where it changes nothing before it and is heeded best.
-    system = {"role": "system", "content": system_prompt(work.user_name, abilities, guides)}
+    system = {"role": "system", "content": system_prompt(abilities, guides)}
     if work.already_done:
         done = "\n".join(f"- {text}" for text in work.already_done)
         known += f"\n\n这条消息已经做好了这些：\n{done}\n"

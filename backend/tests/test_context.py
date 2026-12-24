@@ -15,7 +15,6 @@ def test_the_model_knows_when_each_message_was_sent():
     work = Work(
         turn_id=uuid4(),
         user_id=uuid4(),
-        user_name="小林",
         timezone="Asia/Shanghai",
         question=Line("user", "那明天呢", NOW),
         earlier=[line("user", "今天冷吗", minutes=9), line("assistant", "挺冷的。", minutes=8)],
@@ -29,7 +28,7 @@ def test_the_model_knows_when_each_message_was_sent():
     system, *rest = context.messages(work, ["搜网页"])
     beside = rest.pop(-2)
     assert beside["role"] == "system" and beside["content"].startswith("［日历］")
-    assert "小林" in system["content"] and "搜网页" in system["content"]
+    assert "搜网页" in system["content"]
     assert [m["content"] for m in rest] == [
         "［2026年12月23日 星期三 20:56］\n今天冷吗",
         "挺冷的。",

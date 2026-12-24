@@ -131,8 +131,7 @@ private fun Server(state: Pairing.State, actions: PairActions) {
 @Composable
 private fun Code(state: Pairing.State, actions: PairActions) {
     Title("输入配对码")
-    Text("在服务器的项目目录里运行这一行，换上你的名字。配对码几分钟内有效，只能用一次。")
-    Command(CODE_COMMAND)
+    Text("在电脑上打开助手的网页并登录，点右上角的“账号”，再点“添加手机”，把显示的码填在这里。")
     Field(
         state.code, state.begun, { it.trim().take(20) }, actions.code, Modifier.fillMaxWidth(), "配对码",
         KeyboardOptions(KeyboardCapitalization.Characters, false, KeyboardType.Ascii),
@@ -140,5 +139,3 @@ private fun Code(state: Pairing.State, actions: PairActions) {
     Wide(if (state.busy) "正在配对…" else "配对", !state.busy && state.code.isNotEmpty(), actions.pair)
     Quiet("上一步", palette.soft) { actions.step(Pairing.Step.SERVER) }
 }
-
-private const val CODE_COMMAND = "docker compose exec app python -m app.cli pair 名字"

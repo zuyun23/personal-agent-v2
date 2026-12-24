@@ -10,20 +10,27 @@
     <script type="module" src="app.js"></script>
   </head>
   <body>
-    <main id="pair" hidden>
-      <form id="pair-form">
-        <h1>配对这台设备</h1>
-        <p>在服务器上生成一个配对码，填在这里。配对码 10 分钟内有效，只能用一次。</p>
-        <label for="code">配对码</label>
-        <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH" maxlength="20" required />
-        <p id="pair-problem" class="problem" role="alert"></p>
-        <button class="main">配对</button>
+    <p id="lost" role="status" hidden>连不上服务器，正在重试…</p>
+    <main id="door" hidden>
+      <form id="enter">
+        <h1>个人助手</h1>
+        <label for="name">用户名</label>
+        <input id="name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required />
+        <label for="password">密码</label>
+        <span class="secret">
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="128" required />
+          <button type="button" class="quiet" aria-pressed="false">显示</button>
+        </span>
+        <p id="enter-problem" class="problem" role="alert"></p>
+        <button id="enter-go" class="main">登录</button>
+        <p><span id="other-way">还没有账号？</span><button id="switch" type="button" class="quiet">注册</button></p>
+        <p id="enter-hint"></p>
       </form>
     </main>
     <main id="chat" hidden>
       <header>
         <strong>个人助手</strong>
-        <button id="sign-out" class="quiet">退出这台设备</button>
+        <button id="open-account" class="quiet" aria-haspopup="dialog">账号</button>
       </header>
       <ul id="notices" role="status" aria-label="提醒"></ul>
       <div id="scroll">
@@ -31,9 +38,46 @@
       </div>
       <button id="to-end" class="round" hidden aria-label="回到最新">↓</button>
       <form id="say">
-        <textarea id="text" rows="1" maxlength="8000" placeholder="说点什么" aria-label="消息"></textarea>
+        <textarea id="text" rows="1" autocomplete="off" maxlength="8000" placeholder="说点什么" aria-label="消息"></textarea>
         <button id="send" class="main" disabled>发送</button>
       </form>
     </main>
+    <dialog id="account" aria-labelledby="who">
+      <header>
+        <strong id="who"></strong>
+        <button id="close-account" class="quiet">关闭</button>
+      </header>
+      <section>
+        <h2>手机</h2>
+        <p>先在手机的 app 里做完前两步，再来这里拿配对码，填进第三步。</p>
+        <button id="add-phone" class="main">添加手机</button>
+        <p id="code" class="code" role="status" hidden></p>
+      </section>
+      <section>
+        <h2>登录着的设备</h2>
+        <ul id="devices"></ul>
+      </section>
+      <section>
+        <h2>密码</h2>
+        <button id="open-change" class="quiet">改密码</button>
+        <form id="change" hidden>
+          <input name="username" autocomplete="username" hidden />
+          <label for="current">现在的密码</label>
+          <span class="secret">
+            <input id="current" type="password" autocomplete="current-password" maxlength="128" required />
+            <button type="button" class="quiet" aria-pressed="false">显示</button>
+          </span>
+          <label for="new">新密码（至少 8 位）</label>
+          <span class="secret">
+            <input id="new" type="password" autocomplete="new-password" minlength="8" maxlength="128" required />
+            <button type="button" class="quiet" aria-pressed="false">显示</button>
+          </span>
+          <p>改完以后，别的浏览器要重新登录，手机不受影响。</p>
+          <button class="main">改密码</button>
+        </form>
+      </section>
+      <p id="account-problem" class="problem" role="alert"></p>
+      <button id="sign-out" class="quiet">退出登录</button>
+    </dialog>
   </body>
 </html>

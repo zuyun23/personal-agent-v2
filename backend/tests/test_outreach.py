@@ -41,7 +41,7 @@ def at(day, hour, minute=0, zone=ZONE):
 def user(db):
     with db.begin() as session:
         user = accounts.add_user(session, "小林")
-        accounts.pair(session, accounts.new_code(session, "小林"), "手机", is_phone=True)
+        accounts.pair(session, accounts.new_code(session, user.id), "手机")
         return user.id
 
 
@@ -127,12 +127,11 @@ def test_rarely_when_nobody_answers_and_then_not_at_all(db, user):
 
 def test_only_who_can_be_reached(db, user):
     with db.begin() as session:
-        accounts.add_user(session, "小周")
-        accounts.pair(session, accounts.new_code(session, "小周"), "网页")
+        accounts.sign_up(session, "小周", "", "stored", "网页")
     with db.begin() as session:
         assert [u.name for u in accounts.with_phone(session)] == ["小林"]
         device = session.scalar(select(accounts.Device).where(accounts.Device.is_phone))
-        accounts.sign_out(session, device.id)
+        accounts.sign_out(session, user, device.id)
         assert not accounts.with_phone(session) and not accounts.has_phone(session, user)
     says(db, user, at(20, 8))
     assert write(db, user, at(23, 12)) is False

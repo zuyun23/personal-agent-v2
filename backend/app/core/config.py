@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = ["localhost", "127.0.0.1"]
     # Turn on when the page is served over HTTPS.
     cookie_secure: bool = False
+    # Whether anyone who can open the page may make an account. By default only while that takes
+    # access to this machine: one with a name of its own is within reach of strangers.
+    sign_up: bool | None = None
+
+    @property
+    def sign_up_open(self) -> bool:
+        if self.sign_up is not None:
+            return self.sign_up
+        return not self.cookie_secure and set(self.allowed_hosts) <= {"localhost", "127.0.0.1"}
 
 
 @lru_cache

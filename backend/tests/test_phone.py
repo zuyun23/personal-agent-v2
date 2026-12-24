@@ -17,8 +17,8 @@ from tests.conftest import FakeModel
 def phone(db, settings, tmp_path):
     settings = settings.model_copy(update={"phone_releases": tmp_path})
     with db.begin() as session:
-        service.add_user(session, "小林")
-        _, token = service.pair(session, service.new_code(session, "小林"), "手机", True)
+        user = service.add_user(session, "小林")
+        _, token = service.pair(session, service.new_code(session, user.id), "手机")
     with TestClient(create_app(settings, FakeModel(), ()), base_url="http://localhost") as client:
         client.headers["Authorization"] = f"Bearer {token}"
         yield client

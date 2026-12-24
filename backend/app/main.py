@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
@@ -14,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import areas
-from app.accounts.api import WrongCodes
+from app.accounts.api import Limits
 from app.accounts.api import router as accounts
 from app.chat.api import router as chat
 from app.chat.runner import Runner
@@ -100,11 +102,18 @@ def create_app(
 
     app = FastAPI(title="Personal Agent", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.settings = settings
-    app.state.wrong_codes = WrongCodes()
+    app.state.limits = Limits()
     app.state.undo = {kind: how for domain in domains for kind, how in domain.undo.items()}
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(TooOld)
     app.add_middleware(Headers)
+
+    @app.exception_handler(RequestValidationError)
+    def not_understood(request: Request, error: RequestValidationError) -> JSONResponse:
+        """Without what was sent, which the answer would repeat otherwise: it may be a password."""
+        wrong = [(one["loc"], one["type"]) for one in error.errors()]
+        logging.getLogger(__name__).info("%s: %s", request.url.path, wrong)
+        return JSONResponse({"detail": "发来的内容不对"}, 422)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

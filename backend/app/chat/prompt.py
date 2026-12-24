@@ -4,7 +4,7 @@ it can do."""
 from collections.abc import Sequence
 
 PROMPT = """\
-你是{name}的个人助手。你们在同一个连续的对话里长期相处，你的作用是真正帮上忙：把事情想清楚，给出能用的答案。
+你是对方的个人助手。你们在同一个连续的对话里长期相处，你的作用是真正帮上忙：把事情想清楚，给出能用的答案。
 
 # 怎么说话
 - 像一个懂行、可靠的朋友：直接、具体、站在对方这边。不说客套话，不复述对方的问题，不在结尾问“还有什么可以帮你”。
@@ -40,8 +40,8 @@ PROMPT = """\
 NOTHING = "- 现在只能对话，还不能上网，也不能设提醒、记账。"
 
 
-def system_prompt(name: str, abilities: Sequence[str], guides: Sequence[str] = ()) -> str:
+def system_prompt(abilities: Sequence[str], guides: Sequence[str] = ()) -> str:
     listed = (
         f"- 可以用工具：{'、'.join(abilities)}。需要时直接用，不用先问。" if abilities else NOTHING
     )
-    return "\n".join([PROMPT.format(name=name, abilities=listed), *guides])
+    return "\n".join([PROMPT.format(abilities=listed), *guides])

@@ -66,6 +66,11 @@ def settings(database_url) -> Settings:
     return Settings(_env_file=None, database_url=database_url)
 
 
+@pytest.fixture(autouse=True)
+def quick_passwords(monkeypatch):
+    monkeypatch.setattr("app.accounts.passwords.COST", 2**4)
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
@@ -224,9 +229,8 @@ def serve(db, settings, pause):
     @asynccontextmanager
     async def running(model, tools=(), name="小林", port=0) -> AsyncIterator[Device]:
         with db.begin() as session:
-            if not session.scalar(text("SELECT 1 FROM users WHERE name = :n"), {"n": name}):
-                service.add_user(session, name)
-            code = service.new_code(session, name)
+            user = service.find(session, name) or service.add_user(session, name)
+            _, token = service.pair(session, service.new_code(session, user.id), "手机")
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port))
@@ -247,8 +251,7 @@ def serve(db, settings, pause):
             await asyncio.sleep(0.01)
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as http:
-                response = await http.post("/api/pair", json={"code": code, "want_token": True})
-                http.headers["Authorization"] = f"Bearer {response.json()['token']}"
+                http.headers["Authorization"] = f"Bearer {token}"
                 yield Device(http)
         finally:
             server.should_exit = True

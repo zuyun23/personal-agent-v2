@@ -43,12 +43,37 @@ a { color: var(--accent); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .unsent { color: var(--soft); font-size: 0.9rem; margin: 0.35rem 0 0; }
 .problem .quiet { color: var(--accent); margin-left: 0.25rem; text-decoration: underline; text-underline-offset: 3px; }
 
-#pair { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
-#pair-form { width: min(24rem, 100%); display: grid; gap: 0.75rem; }
-#pair-form p { margin: 0; color: var(--soft); }
-#pair-form .problem { color: var(--problem); min-height: 1.6em; }
-#pair-form label { font-size: 0.9rem; }
-#code { padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--field); font-size: 1.25rem; letter-spacing: 0.12em; text-transform: uppercase; }
+#lost { margin: 40dvh 1rem 0; text-align: center; color: var(--soft); }
+#door { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
+#enter, #change { display: grid; gap: 0.6rem; }
+#enter { width: min(22rem, 100%); }
+#enter h1 { margin-bottom: 0.5rem; }
+#enter p, #account p { margin: 0; color: var(--soft); font-size: 0.9rem; }
+#enter .problem, #account .problem { color: var(--problem); }
+.problem:empty, #enter-hint:empty { display: none; }
+#enter .quiet { color: var(--accent); }
+label { font-size: 0.9rem; }
+input { width: 100%; padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+.secret { position: relative; display: block; }
+.secret input { padding-right: 3.8rem; }
+.secret .quiet { position: absolute; right: 0.25rem; top: 50%; translate: 0 -50%; }
+
+#account { width: min(26rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: 0 1.25rem 1.25rem; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); overflow-y: auto; }
+#account::backdrop { background: rgb(0 0 0 / 0.4); }
+#account header { position: sticky; top: 0; margin: 0 -1.25rem; padding: 0.6rem 1.25rem; background: var(--paper); }
+#who { overflow-wrap: anywhere; }
+#account section { display: grid; justify-items: start; gap: 0.6rem; padding: 1rem 0; border-bottom: 1px solid var(--line); }
+#account h2 { margin: 0; font-size: 1rem; }
+#account section > .quiet, #account > .quiet { padding-left: 0; color: var(--accent); }
+#account > .quiet { margin-top: 0.75rem; }
+#account > .problem { margin-top: 0.75rem; }
+#change { width: 100%; }
+#change .main { justify-self: start; }
+.code strong { display: block; color: var(--ink); font-size: 1.6rem; letter-spacing: 0.1em; font-variant-numeric: tabular-nums; user-select: all; }
+#devices { list-style: none; margin: 0; padding: 0; width: 100%; }
+#devices li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; overflow-wrap: anywhere; }
+#devices .note { margin: 0; color: var(--soft); font-size: 0.85rem; }
+#devices .quiet { margin-left: auto; color: var(--accent); }
 
 #chat { height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; position: relative; }
 header .quiet { margin-right: -0.5rem; }

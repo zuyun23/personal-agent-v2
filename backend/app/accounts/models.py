@@ -1,24 +1,32 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import ForeignKey, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.clock import now
 from app.core.db import Base
+
+NAME = 40
 
 
 class User(Base):
     __tablename__ = "users"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    name: Mapped[str] = mapped_column(String(40), unique=True)
+    # For signing in, not what to call them: that is theirs to say in the chat.
+    name: Mapped[str] = mapped_column(String(NAME))
+    # Without one, no browser gets in until a password is set on the server.
+    password_hash: Mapped[str | None] = mapped_column(String(200))
     timezone: Mapped[str] = mapped_column(String(40), default="Asia/Shanghai")
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
+Index("uq_users_name", func.lower(User.name), unique=True)
+
+
 class PairingCode(Base):
-    """A short code made on the server that lets one device in, once."""
+    """A short code that lets one phone in, once."""
 
     __tablename__ = "pairing_codes"
 

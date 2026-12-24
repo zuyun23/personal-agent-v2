@@ -51,7 +51,6 @@ class Work:
 
     turn_id: UUID
     user_id: UUID
-    user_name: str
     timezone: str
     question: Line
     earlier: list[Line]
@@ -185,7 +184,6 @@ def take_next(session: Session, user_id: UUID, answers: bool, history: int) -> W
     return Work(
         turn_id=turn.id,
         user_id=user_id,
-        user_name=user.name,
         timezone=user.timezone,
         question=question,
         earlier=[

@@ -81,7 +81,6 @@ async def turn(
     work = Work(
         turn_id=uuid4(),
         user_id=uuid4(),
-        user_name="小林",
         timezone=ZONE,
         question=Line("task" if task else "user", message, at, pictures=pictures),
         earlier=lines,
