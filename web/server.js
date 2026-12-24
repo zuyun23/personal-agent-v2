@@ -18,19 +18,19 @@ export const belongsTo = (who) => (account = who);
 /** What to do when nobody is signed in. */
 export const whenNobody = (act) => (nobody = act);
 
-const SECONDS = { any: 30, picture: 120 };
+const SECONDS = { any: 30, file: 120 };
 
-/** `body` is a picture, or anything else to be sent as JSON. */
-export async function call(method, path, body) {
-  const picture = body instanceof Blob;
-  const headers = {};
-  if (body) headers["Content-Type"] = picture ? body.type : "application/json";
+/** `body` is a file, or anything else to be sent as JSON; `about` says more in headers. */
+export async function call(method, path, body, about = {}) {
+  const file = body instanceof Blob;
+  const headers = { ...about };
+  if (body) headers["Content-Type"] = file ? body.type || "application/octet-stream" : "application/json";
   if (account) headers["X-Account"] = account.id;
   const response = await fetch(`/api${path}`, {
     method,
     headers,
-    body: picture ? body : body && JSON.stringify(body),
-    signal: AbortSignal.timeout(1000 * (picture ? SECONDS.picture : SECONDS.any)),
+    body: file ? body : body && JSON.stringify(body),
+    signal: AbortSignal.timeout(1000 * (file ? SECONDS.file : SECONDS.any)),
   });
   const answer = response.status === 204 ? null : await response.json().catch(() => ({}));
   if (response.ok) return answer;

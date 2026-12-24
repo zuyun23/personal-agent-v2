@@ -11,7 +11,7 @@ from app.core.dates import Yearly
 from app.core.db import lock_user
 from app.domains.memory import notes, people
 from app.domains.memory.models import Note, Portrait
-from app.domains.money import book
+from app.domains.money import book, notices
 from app.domains.reminders import due, service
 from app.domains.reminders.schedule import Schedule
 
@@ -61,8 +61,8 @@ def say(session, text, amount, category="餐饮", kind="spent", day=TODAY):
 def pay(session, amount, payee, hour, minute=0, out=True):
     at = datetime(2026, 12, 23, hour, minute, tzinfo=ZONE)
     key = f"{payee}-{hour}-{minute}".encode().hex()[:60]
-    told = book.Told(key, "wechat", round(amount * 100), out, at, payee, "已支付")
-    return book.notice(session, someone(session), told)[0]
+    told = notices.Told(key, "wechat", round(amount * 100), out, at, payee, "已支付")
+    return notices.notice(session, someone(session), told)[0]
 
 
 def money(db):

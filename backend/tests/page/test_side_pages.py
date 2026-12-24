@@ -15,7 +15,7 @@ from app.domains.money import domain as money
 from app.domains.reminders import domain as reminders
 from tests.conftest import FakeModel, Says, call
 from tests.page import life
-from tests.page.screen import expect, say
+from tests.page.screen import expect, go, say
 
 pytestmark = pytest.mark.anyio
 NARROW = {"width": 390, "height": 780}
@@ -30,12 +30,6 @@ def one_o_clock():
 @pytest.fixture
 def domains():
     return [memory.domain(), money.domain(), reminders.domain()]
-
-
-async def go(page, name, further=None):
-    await page.get_by_role("navigation").get_by_role("link", name=name).click()
-    if further:
-        await page.locator("#about").get_by_role("link", name=further).click()
 
 
 def forget(page):
@@ -289,7 +283,7 @@ async def test_told_in_the_chat_and_there_beside_it(serve, open_page, domains):
         await expect(page.locator("#money")).to_contain_text("这个月还没有记账")
         await say(page, "咖啡 18")
         await expect(page.locator("#money .big")).to_have_text("18元")
-        await expect(page.locator(".answer")).to_have_text("记好了。")
+        await expect(page.locator(".assistant .answer")).to_have_text("记好了。")
 
 
 # --- what is remembered ---

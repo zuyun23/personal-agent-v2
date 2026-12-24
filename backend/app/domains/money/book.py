@@ -1,13 +1,14 @@
-"""The book: one entry for each payment, whether the user told of it, a notice did, or both.
+"""The book: one entry for each payment, whether the user told of it, a notice or a bill did, or
+all of them.
 
 The same payment is often heard of twice, seldom in the same words and often with a rounded
 amount. When the amounts are equal and the time fits, it is one payment. When they are only
 near, nobody can know: the later one is asked about or shown beside the total, never quietly
 added and never quietly dropped."""
 
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timedelta
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from typing import Any
 from uuid import UUID
@@ -20,16 +21,20 @@ from app.accounts.models import User
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.core.text import one_line
-from app.domains.money.models import IN, OUT, PAYEE, TEXT, Entry, PaymentNotice
-from app.domains.money.words import CATEGORIES, likely
+from app.domains.money.lines import found_again, told_of
+from app.domains.money.models import (
+    OUT,
+    SPENDING,
+    TEXT,
+    Entry,
+    PaymentNotice,
+)
+from app.domains.money.same import day_of, fits, live, near, same_way, waiting
+from app.domains.money.words import CATEGORIES, told_by
 from app.kernel.changes import Change, record
 
-# Said a moment before the notice says it happened; an hour before is another payment.
-SAID_BEFORE = timedelta(minutes=5)
-# Said after midnight of what was paid before it.
-SAID_AFTER = timedelta(hours=6)
-NEAR = 0.1
-SPENDING = ("spent", "refund")
+GONE = "这一笔已经不在账上了：并到了别的一笔里，或者导入的账单撤销了"
+BILL_GONE = "这一笔来自导入的账单，那次导入已经撤销了"
 KINDS = {
     "spent": "支出",
     "refund": "退款",
@@ -73,53 +78,6 @@ def dated(entry: Entry) -> str:
     return f"{entry.day.month}月{entry.day.day}日"
 
 
-# --- which are the same payment ---
-
-
-def fits(entry_day: date, said: datetime, paid: datetime, zone: ZoneInfo) -> bool:
-    """Whether what was said at a moment, about a day, can be the payment made at another. The
-    one rule for both, whichever came first."""
-    if paid.astimezone(zone).date() == entry_day and said >= paid - SAID_BEFORE:
-        return True
-    today = said.astimezone(zone).date()
-    return entry_day == today and timedelta(0) <= said - paid <= SAID_AFTER
-
-
-def near(said: int, paid: int) -> bool:
-    """People round: 30 for 28.50. Whoever says 28.50 means it."""
-    return said % 100 == 0 and said != paid and abs(said - paid) <= NEAR * max(said, paid)
-
-
-def same_way(kind: str) -> tuple[str, ...]:
-    return OUT if kind in OUT else IN
-
-
-def waiting(session: Session, entries: Iterable[Entry]) -> dict[int, Entry]:
-    """Those that do not count yet, because each may be the same as another one, with that one.
-    Looked up afresh each time: when the other one is gone, or has found its own notice, there
-    is nothing left to wait for."""
-    asked = [entry for entry in entries if entry.maybe and entry.ended_at is None]
-    if not asked:
-        return {}
-    ids = {entry.maybe for entry in asked}
-    found = session.scalars(select(Entry).where(Entry.id.in_(ids), Entry.ended_at.is_(None)))
-    others = {other.id: other for other in found if not other.paid}
-    return {
-        entry.id: other
-        for entry in asked
-        if (other := others.get(entry.maybe))
-        and (other.cents == entry.cents or near(other.cents, entry.cents))
-        and entry.kind in same_way(other.kind)
-        and abs(other.day - entry.day) <= timedelta(days=1)
-    }
-
-
-def _live(user_id: UUID, kind: str):
-    return select(Entry).where(
-        Entry.user_id == user_id, Entry.ended_at.is_(None), Entry.kind.in_(same_way(kind))
-    )
-
-
 # --- what the user says ---
 
 
@@ -150,8 +108,9 @@ def save(session: Session, user_id: UUID, turn_id: UUID | None, said: Said) -> S
         raise NotDone("没有写是什么钱")
     if said.day > at.astimezone(zone).date():
         raise NotDone(f"{said.day} 还没到，花了再记")
-    query = _live(user_id, said.kind).where(
-        Entry.day.between(said.day - timedelta(days=1), said.day)
+    query = live(user_id, said.kind).where(
+        # In China it may be the day after.
+        Entry.day.between(said.day - timedelta(days=1), said.day + timedelta(days=1))
     )
     found = [
         entry
@@ -179,7 +138,7 @@ def save(session: Session, user_id: UUID, turn_id: UUID | None, said: Said) -> S
         day=said.day,
         cents=said.cents,
         kind=said.kind,
-        category=_category(said.kind, said.category),
+        category=category_for(said.kind, said.category),
         text=text,
     )
     session.add(entry)
@@ -207,14 +166,14 @@ def _adds_up(cents: int, paid: Sequence[Entry]) -> tuple[Entry, ...]:
 def _explain(
     session: Session, turn_id: UUID | None, entry: Entry, said: Said, text: str, zone: ZoneInfo
 ) -> Saved:
-    before, was = _state(entry), describe(entry)
+    before, was = state(entry), describe(entry)
     entry.text, entry.kind = text, said.kind
-    entry.category = _category(said.kind, said.category or entry.category)
+    entry.category = category_for(said.kind, said.category or entry.category)
     words = f"{entry.at.astimezone(zone):%H:%M} {was}，是{text}（{_details(entry)}）"
     return Saved(entry, (), _receipt(session, turn_id, entry, "changed", words, before))
 
 
-def _category(kind: str, category: str | None) -> str | None:
+def category_for(kind: str, category: str | None) -> str | None:
     return category if kind in SPENDING and category in CATEGORIES else None
 
 
@@ -236,16 +195,17 @@ def change(
     separate: bool = False,
 ) -> Change | None:
     """None when it is like that already. `separate`: it is not the one it may be the same as."""
-    before, was = _state(entry), f"{describe(entry)}（{_details(entry)}）"
+    before, was = state(entry), f"{describe(entry)}（{_details(entry)}）"
     if cents is not None and cents != entry.cents:
         if entry.paid:
             raise NotDone(
-                f"付款通知里就是 {yuan(entry.cents)} 元，不能改。别人分摊还回来的，另记一笔退款；"
+                f"付款记录里就是 {yuan(entry.cents)} 元，不能改。别人分摊还回来的，另记一笔退款；"
                 "说的是另外一笔就单独记"
             )
         entry.cents = cents
     entry.kind = kind or entry.kind
-    entry.category = _category(entry.kind, category or entry.category)
+    entry.category = category_for(entry.kind, category or entry.category)
+    entry.chosen = entry.chosen or category is not None
     entry.text = one_line(text, TEXT) or entry.text
     if day is not None:
         if day > now().astimezone(zone_of(session, user_id)).date():
@@ -253,7 +213,7 @@ def change(
         entry.day = day
     if separate:
         entry.maybe = None
-    if _state(entry) == before:
+    if state(entry) == before:
         return None
     words = f"改了：{was} → {describe(entry)}（{_details(entry)}）"
     if entry.kind != before["kind"]:
@@ -264,7 +224,7 @@ def change(
 
 
 def remove(session: Session, turn_id: UUID | None, entry: Entry) -> Change:
-    before = _state(entry)
+    before = state(entry)
     entry.ended_at = now()
     words = f"删了：{describe(entry)}（{_details(entry)}）"
     return _receipt(session, turn_id, entry, "removed", words, before)
@@ -275,12 +235,12 @@ def alike(session: Session, entry: Entry) -> list[Entry]:
     if entry.paid:
         return []
     zone = zone_of(session, entry.user_id)
-    query = _live(entry.user_id, entry.kind).where(
+    query = live(entry.user_id, entry.kind).where(
         Entry.id != entry.id,
         Entry.cents == entry.cents,
         Entry.text.is_(None),
         Entry.at.is_not(None),
-        Entry.day.between(entry.day - timedelta(days=1), entry.day),
+        Entry.day.between(entry.day - timedelta(days=1), entry.day + timedelta(days=1)),
     )
     found = session.scalars(query.order_by(Entry.id))
     return [other for other in found if fits(entry.day, entry.created_at, other.at, zone)]
@@ -299,11 +259,12 @@ def merge(
     ids = [entry.id for entry in entries]
     paid = [entry for entry in entries if entry.paid]
     if not paid and len({entry.cents for entry in entries}) > 1:
-        raise NotDone("金额不一样，又都没有付款通知，不知道哪个对。先改对金额，或者删掉多的")
+        raise NotDone("金额不一样，又都没有付款记录，不知道哪个对。先改对金额，或者删掉多的")
     notices = session.scalars(select(PaymentNotice).where(PaymentNotice.entry_id.in_(ids))).all()
     before = {
-        "rows": {str(entry.id): _state(entry) for entry in entries},
+        "rows": {str(entry.id): state(entry) for entry in entries},
         "notices": {str(notice.id): notice.entry_id for notice in notices},
+        "lines": {str(entry.id): entry.lines for entry in entries if entry.lines},
     }
     kept = next((entry for entry in entries if entry.text), entries[0])
     others = [entry for entry in entries if entry is not kept]
@@ -312,6 +273,8 @@ def merge(
         kept.cents = sum(entry.cents for entry in paid)
         kept.at, kept.payee, kept.day = paid[0].at, paid[0].payee, paid[0].day
     kept.maybe = None
+    known = {key: line for entry in entries for key, line in (entry.lines or {}).items()}
+    kept.lines = known or None
     kept.category = kept.category or next((e.category for e in others if e.category), None)
     for entry in others:
         entry.ended_at = now()
@@ -321,23 +284,53 @@ def merge(
     return kept, _receipt(session, turn_id, kept, "merged", words, before)
 
 
+def sort_payee(session: Session, entry: Entry, category: str) -> Change:
+    """The same category for all that was paid to a shop, now and from now on. What the user
+    explained one by one stays as it is."""
+    if not entry.payee or entry.kind not in SPENDING:
+        raise NotDone("不知道这一笔付给谁，只能一笔一笔改")
+    found = session.scalars(
+        select(Entry)
+        .where(Entry.user_id == entry.user_id, Entry.ended_at.is_(None))
+        .where(Entry.payee == entry.payee, Entry.kind.in_(SPENDING))
+        .where(or_(Entry.text.is_(None), Entry.id == entry.id))
+    ).all()
+    old = {str(one.id): [one.category, one.chosen] for one in found}
+    for one in found:
+        one.category, one.chosen = category, True
+    words = f"付给{entry.payee}的 {len(found)} 笔都算{category}，以后的也是"
+    data = {"category": category, "old": old}
+    subject = f"payee:{entry.payee}"
+    return record(session, entry.user_id, None, "money.sorted", subject, words, data, news=False)
+
+
+def undo_sorted(session: Session, change: Change) -> None:
+    old = change.before["old"]
+    found = session.scalars(select(Entry).where(Entry.id.in_([int(id) for id in old])))
+    for entry in found:
+        # Not those that were changed once more since.
+        if entry.category == change.before["category"]:
+            entry.category, entry.chosen = old[str(entry.id)]
+
+
 # --- receipts and taking back ---
 
 
-def _state(entry: Entry) -> dict[str, Any]:
+def state(entry: Entry) -> dict[str, Any]:
     return {
         "day": entry.day.isoformat(),
         "cents": entry.cents,
         "kind": entry.kind,
         "category": entry.category,
+        "chosen": entry.chosen,
         "text": entry.text,
-        "at": entry.at and entry.at.isoformat(),
+        "at": entry.at and entry.at.astimezone(UTC).isoformat(),
         "payee": entry.payee,
         "maybe": entry.maybe,
     }
 
 
-def _put_back(entry: Entry, state: dict[str, Any]) -> None:
+def put_back(entry: Entry, state: dict[str, Any]) -> None:
     for key, value in state.items():
         if key == "day":
             value = date.fromisoformat(value)
@@ -367,262 +360,92 @@ def _changed_entry(session: Session, change: Change) -> Entry:
     return entry
 
 
+def _notices(session: Session, entry: Entry) -> list[PaymentNotice]:
+    own = select(PaymentNotice).where(PaymentNotice.entry_id == entry.id)
+    return list(session.scalars(own.order_by(PaymentNotice.id)))
+
+
 def undo_saved(session: Session, change: Change) -> None:
     """Out of the book, unless a notice says that it was paid: then only what was said goes."""
     entry = _changed_entry(session, change)
     if entry.ended_at is not None:
-        raise NotDone("这一笔已经并到别的一笔里了，先撤销合并")
-    found = select(PaymentNotice).where(PaymentNotice.entry_id == entry.id)
-    notice = session.scalars(found.order_by(PaymentNotice.id)).first()
-    if notice is None:
+        raise NotDone(GONE)
+    if not (notices := _notices(session, entry)):
         entry.ended_at = now()
         return
+    notice = notices[0]
     entry.text, entry.maybe = None, None
-    entry.kind, entry.category = _told_by(session, notice)
-    entry.day = notice.at.astimezone(zone_of(session, entry.user_id)).date()
+    entry.kind, entry.category = told_by(session, notice)
+    entry.day = day_of(notice, zone_of(session, entry.user_id))
 
 
 def undo_changed(session: Session, change: Change) -> None:
     entry, old = _changed_entry(session, change), change.before["old"]
     if entry.ended_at is not None:
-        raise NotDone("这一笔已经并到别的一笔里了，先撤销合并")
+        raise NotDone(GONE)
     if entry.cents != old["cents"] and entry.paid:
-        raise NotDone(f"后来对上了付款通知，就是 {yuan(entry.cents)} 元")
+        raise NotDone(f"后来对上了付款记录，就是 {yuan(entry.cents)} 元")
     if entry.paid and not old["at"]:
         # The notice came since then, and knows better when it was.
-        old = {**old, **{key: _state(entry)[key] for key in ("at", "payee", "day")}}
-    _put_back(entry, old)
+        old = {**old, **{key: state(entry)[key] for key in ("at", "payee", "day")}}
+    if not entry.paid and old["at"]:
+        old = _without_bill(old)
+    put_back(entry, old)
+
+
+def _without_bill(old: dict[str, Any]) -> dict[str, Any]:
+    """What is left of an entry when the bill that told of it is no longer there: what the user
+    said, if they said anything."""
+    if not old["text"]:
+        raise NotDone(BILL_GONE)
+    return {**old, "at": None, "payee": None}
 
 
 def undo_removed(session: Session, change: Change) -> None:
     entry = _changed_entry(session, change)
     if others := alike(session, entry):
-        raise NotDone(f"后来来了付款通知，已经记了一笔：{describe(others[0])}")
-    _put_back(entry, change.before["old"])
+        raise NotDone(f"后来来了付款记录，已经记了一笔：{describe(others[0])}")
+    if entry.lines and told_of(session, entry.user_id, entry.lines):
+        raise NotDone("那份账单后来又导入了，这笔已经重新记上了")
+    old = change.before["old"]
+    if old["at"] and not _notices(session, entry):
+        old = _without_bill(old)
+    put_back(entry, old)
+
+
+def _line_of(notice: PaymentNotice) -> str:
+    return notice.line_key or notice.key
 
 
 def undo_merged(session: Session, change: Change) -> None:
     kept, old = _changed_entry(session, change), change.before["old"]
     if kept.ended_at is not None:
         raise NotDone("这一笔后来又并到别的一笔里了，先撤销那一次")
-    own = select(PaymentNotice).where(PaymentNotice.entry_id == kept.id)
-    notices = {str(notice.id): notice for notice in session.scalars(own)}
+    notices = {str(notice.id): notice for notice in _notices(session, kept)}
+    if not old["notices"].keys() <= notices.keys():
+        raise NotDone(BILL_GONE)
+    # Lines that one of them was before, in a bill that has come back since.
+    homes = {key: id for id, lines in old.get("lines", {}).items() for key in lines}
     for id, late in notices.items():
-        if id not in old["notices"]:
+        if home := homes.get(_line_of(late)):
+            late.entry_id = int(home)
+        elif id not in old["notices"]:
             # It told once more of one of these payments, and goes where that one goes.
-            twins = (notices[n] for n in old["notices"] if n in notices)
-            twin = next((n for n in twins if (n.app, n.cents) == (late.app, late.cents)), None)
-            if twin is None:
-                raise NotDone("合并以后又来了付款通知，不能撤销了")
+            twins = [notices[n] for n in old["notices"]]
+            twins = [n for n in twins if (n.app, n.cents) == (late.app, late.cents)]
+            if not twins:
+                raise NotDone("合并以后又来了付款记录，不能撤销了")
+            twin = min(twins, key=lambda n: (_line_of(n) != _line_of(late), abs(n.at - late.at)))
             late.entry_id = old["notices"][str(twin.id)]
     for id, state in old["rows"].items():
         if (entry := session.get(Entry, int(id))) is None:
             raise NotDone("其中一笔已经不在了")
-        _put_back(entry, state)
+        put_back(entry, state)
+        entry.lines = old.get("lines", {}).get(id)
+        for late in notices.values():
+            if homes.get(_line_of(late)) == id:
+                found_again(entry, _line_of(late))
+                if not entry.paid:
+                    entry.at, entry.payee = late.at, late.payee or entry.payee
     for id, entry_id in old["notices"].items():
         notices[id].entry_id = entry_id
-
-
-# --- what a notice says ---
-
-# Between the user's own accounts, or paying back what counted when it was spent.
-MOVED = ("还款", "花呗", "借呗", "白条", "提现", "余额宝", "零钱通", "理财", "零钱充值", "余额充值")
-TWICE = timedelta(seconds=90)
-
-
-@dataclass(frozen=True)
-class Told:
-    """A notice as the phone sends it."""
-
-    key: str
-    app: str
-    cents: int
-    out: bool
-    at: datetime
-    payee: str | None
-    words: str
-
-
-def notice(session: Session, user_id: UUID, told: Told) -> tuple[Entry | None, bool]:
-    """The entry of this payment, and whether the notice was new. There is no receipt: the
-    notice itself is kept, and what the user pays is no news for the other domains."""
-    known = session.scalar(
-        select(PaymentNotice).where(PaymentNotice.user_id == user_id, PaymentNotice.key == told.key)
-    )
-    if known is not None:
-        # Also when the user removed the entry since: it does not come back.
-        entry = session.get(Entry, known.entry_id) if known.entry_id else None
-        return (entry if entry and entry.ended_at is None else None), False
-    # The name is written by strangers, and the model reads it.
-    told = replace(told, payee=one_line(told.payee, PAYEE) or None)
-    row = PaymentNotice(user_id=user_id, **asdict(told))
-    entry = _twin(session, row) or _said_already(session, row)
-    if entry is None:
-        zone = zone_of(session, user_id)
-        kind, category = _told_by(session, row)
-        entry = Entry(
-            user_id=user_id,
-            day=told.at.astimezone(zone).date(),
-            cents=told.cents,
-            kind=kind,
-            category=category,
-            at=told.at,
-            payee=told.payee,
-        )
-        entry.maybe = _perhaps(session, entry, zone)
-        session.add(entry)
-        session.flush()
-    row.entry_id = entry.id
-    session.add(row)
-    session.flush()
-    return entry, True
-
-
-def _twin(session: Session, row: PaymentNotice) -> Entry | None:
-    """One payment is sometimes told of twice, in other words: 已支付 and 付款成功. The same
-    words twice are two payments."""
-    found = session.scalars(
-        select(PaymentNotice)
-        .where(
-            PaymentNotice.user_id == row.user_id,
-            PaymentNotice.app == row.app,
-            PaymentNotice.cents == row.cents,
-            PaymentNotice.out == row.out,
-            PaymentNotice.at.between(row.at - TWICE, row.at + TWICE),
-            PaymentNotice.entry_id.is_not(None),
-        )
-        .order_by(PaymentNotice.id)
-    ).all()
-    by_entry: dict[int, list[PaymentNotice]] = {}
-    for other in found:
-        by_entry.setdefault(other.entry_id, []).append(other)
-    for id, others in by_entry.items():
-        words = {other.words for other in others}
-        payees = {other.payee for other in others if other.payee}
-        if row.words not in words and (not row.payee or not payees or row.payee in payees):
-            return session.get(Entry, id)
-    return None
-
-
-def _said_already(session: Session, row: PaymentNotice) -> Entry | None:
-    zone = zone_of(session, row.user_id)
-    day = row.at.astimezone(zone).date()
-    found = session.scalars(
-        _live(row.user_id, "spent" if row.out else "received")
-        .where(Entry.cents == row.cents, Entry.at.is_(None))
-        .where(Entry.day.between(day, day + timedelta(days=1)))
-    )
-    for entry in sorted(found, key=lambda entry: abs(entry.created_at - row.at)):
-        if fits(entry.day, entry.created_at, row.at, zone):
-            entry.at, entry.payee = row.at, row.payee
-            entry.day = day
-            return entry
-    return None
-
-
-def _perhaps(session: Session, new: Entry, zone: ZoneInfo) -> int | None:
-    """What the user said with a round amount, if no other notice waits for it already."""
-    found = session.scalars(
-        _live(new.user_id, new.kind)
-        .where(Entry.at.is_(None), Entry.day.between(new.day, new.day + timedelta(days=1)))
-        .order_by(Entry.id)
-    ).all()
-    waits = select(Entry.maybe).where(Entry.maybe.in_([entry.id for entry in found]))
-    taken = set(session.scalars(waits.where(Entry.ended_at.is_(None))))
-    for entry in found:
-        if (
-            entry.id not in taken
-            and near(entry.cents, new.cents)
-            and fits(entry.day, entry.created_at, new.at, zone)
-        ):
-            return entry.id
-    return None
-
-
-def _told_by(session: Session, row: PaymentNotice) -> tuple[str, str | None]:
-    """Kind and category, as far as the notice says."""
-    text = f"{row.words} {row.payee or ''}"
-    if any(word in text for word in MOVED):
-        return ("moved_out" if row.out else "moved_in"), None
-    if not row.out:
-        return ("refund" if "退" in row.words else "received"), None
-    before = select(Entry.category).where(
-        Entry.user_id == row.user_id,
-        Entry.payee == row.payee,
-        Entry.payee.is_not(None),
-        Entry.text.is_not(None),
-        Entry.category.is_not(None),
-        Entry.ended_at.is_(None),
-    )
-    known = session.scalar(before.order_by(Entry.id.desc()).limit(1))
-    return "spent", known or likely(row.payee)
-
-
-# --- reading ---
-
-
-@dataclass
-class Totals:
-    """In cents. Refunds are taken off what was spent, on the day they came."""
-
-    spent: int = 0
-    refunded: int = 0
-    earned: int = 0
-    # Came in, and nobody said what it was.
-    received: int = 0
-    # Of what was spent, what nobody said the reason of.
-    unexplained: int = 0
-    # Not counted: each may be the same as something that is.
-    waiting: int = 0
-    categories: dict[str, int] = field(default_factory=dict)
-
-    @property
-    def net(self) -> int:
-        return self.spent - self.refunded
-
-
-def between(
-    session: Session,
-    user_id: UUID,
-    first: date,
-    last: date,
-    words: str | None = None,
-    category: str | None = None,
-) -> list[Entry]:
-    """Newest first."""
-    query = select(Entry).where(
-        Entry.user_id == user_id, Entry.ended_at.is_(None), Entry.day.between(first, last)
-    )
-    if words:
-        like = "%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        query = query.where(or_(Entry.text.ilike(like), Entry.payee.ilike(like)))
-    if category:
-        query = query.where(Entry.category == category)
-    return list(session.scalars(query.order_by(Entry.day.desc(), Entry.id.desc())))
-
-
-def add_up(entries: Iterable[Entry], waits: Collection[int]) -> Totals:
-    totals = Totals()
-    for entry in entries:
-        if entry.id in waits:
-            totals.waiting += entry.cents
-        elif entry.kind in SPENDING:
-            signed = entry.cents if entry.kind == "spent" else -entry.cents
-            if signed > 0:
-                totals.spent += entry.cents
-                totals.unexplained += 0 if entry.text else entry.cents
-            else:
-                totals.refunded += entry.cents
-            name = entry.category or "未分类"
-            totals.categories[name] = totals.categories.get(name, 0) + signed
-        elif entry.kind == "earned":
-            totals.earned += entry.cents
-        elif entry.kind == "received":
-            totals.received += entry.cents
-    totals.categories = dict(sorted(totals.categories.items(), key=lambda item: -item[1]))
-    return totals
-
-
-def month_of(day: date) -> tuple[date, date]:
-    first = day.replace(day=1)
-    return first, (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)

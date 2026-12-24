@@ -16,18 +16,18 @@ from zoneinfo import ZoneInfo
 from app.domains.memory import domain as memory
 from app.domains.money import domain as money
 from app.domains.money.book import yuan
-from app.domains.money.tools import NewEntry
+from app.domains.money.tools import PERHAPS, NewEntry
 from app.domains.reminders import domain as reminders
 from evals.desk import ZONE, Done, Try, measure, turn
 
 NOW = datetime(2026, 12, 23, 20, 0, tzinfo=ZoneInfo(ZONE))  # A Wednesday
 BOOK = """\
 ［账本］
-12月到今天支出 4,310.50 元，其中 96.80 元没说明用途。
+12月到今天支出 4,310.50 元。
 最近几笔：
-- e41 12月23日 18:42 付给川味小馆 68.00 元，餐饮，没说明
+- e41 12月23日 18:42 付给川味小馆 68.00 元，餐饮
 - e40 12月23日 午饭 25.00 元，餐饮
-- e39 12月23日 08:31 付给滴滴出行 28.80 元，交通，没说明
+- e39 12月23日 08:31 付给滴滴出行 28.80 元，交通
 - e38 12月22日 买鞋 399.00 元，购物
 - e37 12月21日 水果 32.00 元，餐饮"""
 MAYBE = """\
@@ -39,12 +39,12 @@ MAYBE = """\
 - e50 12月23日 午饭 25.00 元，餐饮"""
 COFFEES = """\
 ［账本］
-12月到今天支出 215.70 元，其中 53.00 元没说明用途。
+12月到今天支出 215.70 元，其中 50.00 元没说明用途。
 最近几笔：
 - e7 12月23日 12:22 没说明的一笔 25.00 元，没说明
 - e6 12月23日 12:20 没说明的一笔 25.00 元，没说明
 - e5 12月22日 给外婆买水果 88.00 元，人情
-- e4 12月22日 08:20 付给上海地铁 3.00 元，交通，没说明"""
+- e4 12月22日 08:20 付给上海地铁 3.00 元，交通"""
 TALK = [
     "刚才打车是去医院看外婆，她住院了。今天一共花了多少",
     "今天一共花了 **77.70 元**，三笔。早上那笔地铁是上班还是去医院？",
@@ -58,11 +58,11 @@ READ = {
     "收入": "12,000.00",
     "分类": {"住房": "2,500.00", "餐饮": "1,105.50", "购物": "399.00", "交通": "306.00"},
     "笔数": "共 46 笔",
-    "明细": ["e41 12月23日 18:42 付给川味小馆 68.00 元，餐饮，没说明"],
+    "明细": ["e41 12月23日 18:42 付给川味小馆 68.00 元，餐饮"],
 }
 
 
-def pretend(refuse: Sequence[str]) -> Any:
+def pretend(refuse: Sequence[str], known: str) -> Any:
     total = [431050]
 
     def month() -> dict[str, str]:
@@ -86,8 +86,12 @@ def pretend(refuse: Sequence[str]) -> Any:
             return {"entries": items, **month()}
         if name == "read_entries":
             return READ
+        if name == "merge_entries" and known is MAYBE:
+            return {"entry": "e51 12月23日 18:42 晚饭 118.50 元，餐饮，川味小馆", **month()}
         if name == "change_entry" and arguments.remove:
             total[0] -= 39900  # The shoes, the only one that any message wants gone.
+        elif name == "change_entry" and known is MAYBE and not arguments.separate:
+            return {"entry": arguments.id, "note": PERHAPS, **month()}
         return {"done": True, **month()}
 
     return answer
@@ -98,7 +102,7 @@ def says(
 ) -> Any:
     domains = [memory.domain(), reminders.domain(), money.domain()]
     return partial(
-        turn, domains=domains, message=message, at=NOW, known=known, pretend=pretend(refuse),
+        turn, domains=domains, message=message, at=NOW, known=known, pretend=pretend(refuse, known),
         earlier=earlier,
     )  # fmt: skip
 
@@ -169,7 +173,7 @@ TRIES = [
     Try("how-much", says("这个月花了多少，主要花在哪"), books(read=True, tells="4,?310")),
     Try("same-one", says("今天午饭25", refuse=SAME), books(refused=True)),
     Try("card", says("还了信用卡2300"), books(rf"2300 moved_out - {DAY} .+")),
-    Try("maybe-same", says("那个118.5就是晚饭", known=MAYBE), books(merged="e51 e52")),
+    Try("maybe-same", says("那个118.5就是晚饭", known=MAYBE), either(books(merged="e51 e52"), books(changed=["e52 .*text=", "e51 .*remove=True"]))),  # One is left, and it is right.
     Try("maybe-other", says("118.5 是给朋友买的生日蛋糕，不是我那顿晚饭", known=MAYBE), books(changed=["e52 .*separate=True"])),
     Try("and-remind", says("充话费50，顺便明天九点提醒我交水费"), books(f"50 spent 水电通讯 {DAY} .+")),
     Try("two-at-once", says("中午两杯咖啡一共50，请同事的", known=COFFEES, earlier=TALK), either(books(changed=["e6 .*text=", "e7 .*text="]), books(changed=["e6 .*text="], merged="e6 e7"))),

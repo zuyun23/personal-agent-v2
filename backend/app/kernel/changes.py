@@ -32,6 +32,8 @@ class Change(Base):
     text: Mapped[str] = mapped_column(Text)
     # What undoing needs to know. None when it cannot be undone.
     before: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Whether it says something about the user that other domains may use.
+    news: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(default=now)
     undone_at: Mapped[datetime | None]
 
@@ -44,10 +46,17 @@ def record(
     subject: str,
     text: str,
     before: dict[str, Any] | None = None,
+    news: bool = True,
 ) -> Change:
     """The transaction has to hold the user's lock."""
     change = Change(
-        user_id=user_id, turn_id=turn_id, kind=kind, subject=subject, text=text, before=before
+        user_id=user_id,
+        turn_id=turn_id,
+        kind=kind,
+        subject=subject,
+        text=text,
+        before=before,
+        news=news,
     )
     session.add(change)
     session.flush()
@@ -93,7 +102,7 @@ def since(session: Session, user_id: UUID, after: int, skip: str) -> list[Change
     return list(
         session.scalars(
             select(Change)
-            .where(Change.user_id == user_id, Change.id > after)
+            .where(Change.user_id == user_id, Change.id > after, Change.news)
             .where(Change.kind.not_like(f"{skip}.%"))
             .order_by(Change.id)
         )
@@ -145,5 +154,6 @@ def undo(
         f"{change.kind.partition('.')[0]}.undone",
         f"undo:{change.id}",
         f"撤销了：{change.text}",
+        news=change.news,
     )
     return change

@@ -24,3 +24,9 @@ async def sign_out(page):
 async def say(page, text):
     await page.fill("#text", text)
     await page.keyboard.press("Enter")
+
+
+async def go(page, name, further=None):
+    await page.get_by_role("navigation").get_by_role("link", name=name).click()
+    if further:
+        await page.locator("#about").get_by_role("link", name=further).click()

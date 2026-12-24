@@ -305,13 +305,22 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 .picks { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 .pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
-.months { display: flex; align-items: center; gap: 0.25rem; margin: 0 0 0.75rem -0.6rem; }
+.months { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin: 0 0 0.75rem -0.6rem; }
 .months strong { min-width: 4.5rem; text-align: center; }
-.months .quiet { font-size: 1.4rem; line-height: 1; padding: 0.3rem 0.8rem; }
+.months > .quiet { font-size: 1.4rem; line-height: 1; padding: 0.3rem 0.8rem; }
+.months .acts { margin-left: auto; display: flex; }
+.months .acts .quiet { color: var(--accent); }
+.body > .buttons { margin-top: 0.5rem; }
 .month { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); align-items: center; gap: 1rem 2rem; padding: 1.25rem; border-radius: 16px; background: var(--face); }
 .totals p { margin: 0; }
 .bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; font-size: 0.9rem; }
-.bars li { display: grid; grid-template-columns: 4rem minmax(0, 1fr) auto; align-items: center; gap: 0.6rem; }
+.bars li, .bars button { display: grid; grid-template-columns: 4rem minmax(0, 1fr) auto; align-items: center; gap: 0.6rem; }
+.bars li:has(button) { display: block; }
+.bars button { width: 100%; margin: 0; padding: 0.15rem 0.5rem; border-radius: 8px; background: none; text-align: left; }
+.bars button:hover, .bars [aria-pressed="true"] { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.month > .bars { gap: 0.1rem; margin: 0 -0.5rem; }
+.only { display: flex; align-items: center; gap: 0.25rem; margin: 1.25rem 0 0.5rem; }
+.only .quiet { color: var(--accent); }
 .bars .end { min-width: 4.5rem; text-align: right; }
 .track { height: 0.5rem; }
 .bar { display: block; min-width: 3px; height: 100%; border-radius: 0 4px 4px 0; background: var(--tone, var(--accent)); }
@@ -327,7 +336,17 @@ th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0;
 #sheet form + .quiet { margin: 0.75rem 0 0 -0.5rem; }
 #sheet form .buttons { margin: 0; }
 #sheet p + form { margin-top: 0.9rem; }
+#sheet .lines { margin: 0.75rem -0.5rem 0; background: var(--page); }
+#sheet label .note { display: block; margin-top: 0.2rem; }
+#sheet .both .note { margin-top: 0; }
+#sheet .file { overflow-wrap: anywhere; }
+.ticks label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 1.1rem; cursor: pointer; }
+.ticks input { flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+.how { margin-top: 0.75rem; font-size: 0.9rem; }
+.how summary { cursor: pointer; width: fit-content; color: var(--accent); }
+.how ol { margin: 0.35rem 0 0; padding-left: 1.3rem; color: var(--soft); }
 #sheet .buttons > .bad:first-child, #sheet .buttons > [hidden] + .bad { margin-left: -0.5rem; }
+#sheet form .buttons .quiet { color: var(--accent); }
 .fields { display: grid; grid-template-columns: 1fr 8rem; gap: 0.75rem; }
 .fields input { margin-top: 0.2rem; }
 [aria-invalid="true"] { border-color: var(--problem); }

@@ -148,7 +148,7 @@ WEB_LAYERS = [
 # Inside a folder, in this order.
 WEB_INSIDE = [
     {"markdown.js", "pictures.js", "outbox.js", "page.js"},
-    {"steps.js", "compose.js", "noted.js"},
+    {"steps.js", "compose.js", "noted.js", "bills.js"},
     {"live.js", "row.js", "reminders.js", "money.js", "people.js", "topic.js", "memory.js"},
     {"chat.js", "about.js"},
 ]

@@ -13,10 +13,13 @@ from app.accounts import service as accounts
 from app.chat.engine import UNCHECKED
 from app.core import clock
 from app.core.errors import NotDone
-from app.domains.money import book, tools
-from app.domains.money.book import Said, Told
+from app.domains.money import book, notices, tools
+from app.domains.money.book import Said
 from app.domains.money.domain import brief, domain
 from app.domains.money.models import PaymentNotice
+from app.domains.money.notices import Told
+from app.domains.money.same import waiting
+from app.domains.money.totals import add_up, between
 from app.domains.money.words import likely
 from app.kernel import changes
 from app.kernel.changes import Change
@@ -63,12 +66,12 @@ numbers = iter(range(10**9))
 def pay(s, user, amount, when=None, out=True, payee=None, words="已支付", key=None, app="wechat"):
     key = key or f"key-{next(numbers):06d}"
     when = when or at(12, 30)
-    return book.notice(s, user, Told(key, app, round(amount * 100), out, when, payee, words))
+    return notices.notice(s, user, Told(key, app, round(amount * 100), out, when, payee, words))
 
 
 def totals(s, user, first=date(2026, 12, 1), last=date(2026, 12, 31)):
-    rows = book.between(s, user, first, last)
-    return book.add_up(rows, book.waiting(s, rows))
+    rows = between(s, user, first, last)
+    return add_up(rows, waiting(s, rows))
 
 
 def spent(s, user):
@@ -268,7 +271,7 @@ def test_two_that_wait_for_the_same_one(s, user):
     receipt = book.change(s, user, None, first, separate=True)
     second = pay(s, user, 29, at(12, 59))[0]
     undo(s, user, receipt)
-    assert spent(s, user) == 30 and set(book.waiting(s, [first, second])) == {first.id, second.id}
+    assert spent(s, user) == 30 and set(waiting(s, [first, second])) == {first.id, second.id}
 
 
 def test_two_paid_and_told_of_as_one(s, user):
@@ -296,8 +299,13 @@ def test_undoing_the_words_leaves_the_payment(s, user):
     said = say(s, user, "午饭", 25)
     pay(s, user, 25, at(12, 58), payee="滴滴出行")
     undo(s, user, said.receipt)
-    assert spent(s, user) == 25 and totals(s, user).unexplained == 2500
+    # What kind of payment it is says enough.
+    assert spent(s, user) == 25 and totals(s, user).unexplained == 0
     assert said.entry.category == "交通"
+    said = say(s, user, "晚饭", 30)
+    pay(s, user, 30, at(12, 59), payee="老王")
+    undo(s, user, said.receipt)
+    assert said.entry.category is None and totals(s, user).unexplained == 3000
 
 
 def test_undoing_after_a_merge(s, user):
@@ -344,7 +352,7 @@ def test_removed_and_then_paid(s, user):
     lunch = say(s, user, "午饭", 25).entry
     removed = book.remove(s, None, lunch)
     pay(s, user, 25, at(12, 58))
-    with pytest.raises(NotDone, match="付款通知"):
+    with pytest.raises(NotDone, match="付款记录"):
         undo(s, user, removed)
     assert spent(s, user) == 25
 
@@ -411,7 +419,7 @@ def test_whatever_happens_the_sum_is_the_sum_of_the_rows(s, user, seed):
         when += timedelta(minutes=pick.randrange(1, 90))
         with clock.moved_to(when):
             today = when.date()
-            rows = book.between(s, user, date(2026, 12, 1), date(2027, 1, 31))
+            rows = between(s, user, date(2026, 12, 1), date(2027, 1, 31))
             what = pick.choice(
                 ("say", "say", "pay", "pay", "again", "change", "merge", "remove", "undo")
             )
@@ -427,9 +435,9 @@ def test_whatever_happens_the_sum_is_the_sum_of_the_rows(s, user, seed):
                     words = pick.choice(("已支付", "付款成功")) if seed % 2 else "已支付"
                     key = f"seed-{seed}-{number}"
                     told[key] = Told(key, "wechat", cents, True, paid, None, words)
-                    book.notice(s, user, told[key])
+                    notices.notice(s, user, told[key])
                 elif what == "again" and told:
-                    assert book.notice(s, user, pick.choice(list(told.values())))[1] is False
+                    assert notices.notice(s, user, pick.choice(list(told.values())))[1] is False
                 elif what == "change" and rows:
                     new = {"cents": 3000} if pick.random() < 0.4 else {"text": "戊"}
                     separate = pick.random() < 0.3
@@ -447,9 +455,9 @@ def test_whatever_happens_the_sum_is_the_sum_of_the_rows(s, user, seed):
                             undo(s, user, pick.choice(done))
             except NotDone:
                 pass
-        rows = book.between(s, user, date(2026, 12, 1), date(2027, 1, 31))
-        waits = book.waiting(s, rows)
-        found = book.add_up(rows, waits)
+        rows = between(s, user, date(2026, 12, 1), date(2027, 1, 31))
+        waits = waiting(s, rows)
+        found = add_up(rows, waits)
         assert found.net == sum(row.cents for row in rows if row.id not in waits)
         assert found.net + found.waiting == sum(row.cents for row in rows)
         assert sum(found.categories.values()) == found.net
@@ -470,7 +478,7 @@ def test_whatever_happens_the_sum_is_the_sum_of_the_rows(s, user, seed):
         except NotDone:
             refused += 1
     assert s.scalar(select(func.count()).select_from(PaymentNotice)) == len(told)
-    rows = book.between(s, user, date(2026, 12, 1), date(2027, 1, 31))
+    rows = between(s, user, date(2026, 12, 1), date(2027, 1, 31))
     with_notice = set(s.scalars(select(PaymentNotice.entry_id)))
     if not refused:
         assert {row.id for row in rows} == with_notice

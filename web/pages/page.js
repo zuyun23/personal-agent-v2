@@ -91,27 +91,37 @@ export class Page {
     }
   }
 
-  /** Only when it would look different: today is another day tomorrow. */
-  redraw() {
+  /** Only when it would look different: today is another day tomorrow. `anyway`: the page has
+   * changed its mind about what to show of it. */
+  redraw(anyway = false) {
     if (this.value === undefined) return;
     const now = JSON.stringify([this.value, this.which, today()]);
-    if (now === this.drawn) return;
+    if (now === this.drawn && !anyway) return;
     this.drawn = now;
     const places = () => [...this.body.querySelectorAll("button, a")];
-    const at = places().indexOf(document.activeElement);
+    const called = (place) => place?.getAttribute("aria-label") ?? place?.textContent;
+    const before = places();
+    const at = before.indexOf(document.activeElement);
+    const elsewhere = this.which !== this.shown;
+    this.shown = this.which;
     if (typeof this.title === "function") this.name.textContent = this.title(this.value, this.which);
     this.body.replaceChildren(...this.draw(this.value, this.which).filter(Boolean));
     if (this.unsaid && this.visible && document.activeElement === document.body) this.focus();
-    // Who works with the keyboard goes on where they were.
-    if (at >= 0) (places()[Math.min(at, places().length - 1)] ?? this.name).focus({ preventScroll: true });
+    if (at < 0) return;
+    // Who works with the keyboard goes on where they were: at the same button of another month,
+    // or, when what they were at has gone, at what took its place.
+    const after = places();
+    const next = after[Math.min(at, after.length - 1)];
+    const same = [next, ...after].find((place) => called(place) === called(before[at]));
+    (same ?? (elsewhere ? null : next) ?? this.name).focus({ preventScroll: true });
   }
 
-  /** `work` changes something on the server and returns its answer. `done` says so where the
-   * change leaves no receipt. */
+  /** `work` changes something on the server and returns its answer. `done`, or what the answer
+   * says itself, says so where the change leaves no receipt. */
   async change(work, done) {
     try {
-      const { receipt } = await work();
-      this.tell(receipt ? receiptList([receipt]) : done && make("span", "", done));
+      const { receipt, said = done } = await work();
+      this.tell(receipt ? receiptList([receipt]) : said && make("span", "", ...[said].flat()));
     } finally {
       // Also when it went wrong: what was on screen may have been old, or the answer got lost.
       // And also when nothing is different in the end: the lines may have been touched.

@@ -1,11 +1,15 @@
-"""For the phone: payment notices come in here, and the page of the book reads and changes it
-with the same functions as the assistant."""
+"""Payment notices from the phone and bills come in here, and the page of the book reads and
+changes it with the same functions as the assistant."""
 
+import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Annotated, Any
+from urllib.parse import unquote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -14,9 +18,12 @@ from app.core.clock import now
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
-from app.domains.money import book
+from app.domains.money import bill_files, bills, book, imports, notices
 from app.domains.money.models import TEXT, Entry
+from app.domains.money.notices import Told
+from app.domains.money.same import waiting
 from app.domains.money.tools import CATEGORIES, Category, Kind
+from app.domains.money.totals import add_up, between, month_of
 from app.kernel import changes
 from app.kernel.changes import Change
 
@@ -51,6 +58,11 @@ class Changing(BaseModel):
     separate: bool = False
 
 
+class Sorting(BaseModel):
+    id: str
+    category: Category
+
+
 class Merging(BaseModel):
     ids: list[str] = Field(min_length=2, max_length=10)
 
@@ -76,10 +88,10 @@ def month(
     me: Me, db: Db, month: Annotated[str, Query(pattern=r"^20\d\d-(0[1-9]|1[0-2])$")]
 ) -> dict[str, Any]:
     with db.begin() as session:
-        days = book.month_of(date.fromisoformat(f"{month}-01"))
-        rows = book.between(session, me.user_id, *days)
-        waits = book.waiting(session, rows)
-        totals = book.add_up(rows, waits)
+        days = month_of(date.fromisoformat(f"{month}-01"))
+        rows = between(session, me.user_id, *days)
+        waits = waiting(session, rows)
+        totals, told = add_up(rows, waits), imports.sources(session, rows)
         return {
             "month": month,
             "spent": totals.net,
@@ -90,21 +102,100 @@ def month(
             "waiting": totals.waiting,
             "categories": [{"name": n, "cents": c} for n, c in totals.categories.items()],
             "all_categories": CATEGORIES,
-            "entries": [_shown(entry, waits) for entry in rows],
+            "entries": [_shown(entry, waits) | told[entry.id] for entry in rows],
+            "bills": imports.kept(session, me.user_id),
         }
 
 
 @router.post("/notices")
 def notice(new: Notice, me: Me, db: Db, hub: News) -> dict[str, Any]:
-    told = book.Told(**new.model_dump())
+    told = Told(**new.model_dump())
     with db.begin() as session:
         lock_user(session, me.user_id)
-        entry, is_new = book.notice(session, me.user_id, told)
-        waits = book.waiting(session, [entry]) if entry else {}
+        entry, is_new = notices.notice(session, me.user_id, told)
+        waits = waiting(session, [entry]) if entry else {}
         answer = {"new": is_new, "entry": _shown(entry, waits) if entry else None}
     if is_new:
         hub.tell(me.user_id)
     return answer
+
+
+# A long one takes seconds: one at a time, and not on the threads that everything else needs.
+_reading = ThreadPoolExecutor(1, "bills")
+
+
+@router.post("/bills")
+async def bill(
+    me: Me,
+    request: Request,
+    db: Db,
+    hub: News,
+    x_name: Annotated[str, Header()] = "",
+    x_password: Annotated[str, Header()] = "",
+) -> dict[str, Any]:
+    """The body is the file. What it is called and the password of the zip come in headers, so
+    that they stand in no address and no log, written like one, for they may be any text."""
+    body = bytearray()
+    async for piece in request.stream():
+        body += piece
+        if len(body) > bill_files.MOST_BYTES:
+            raise HTTPException(413, "文件超过 10 MB。分几段时间导出，再一份一份导入")
+    read = partial(bill_files.read, bytes(body), unquote(x_password))
+    try:
+        sheet = await asyncio.get_running_loop().run_in_executor(_reading, read)
+    except bill_files.Unreadable as reason:
+        raise HTTPException(422, str(reason)) from None
+
+    def take_in(session: Session) -> dict[str, Any]:
+        lock_user(session, me.user_id)
+        change = bills.take_in(session, me.user_id, sheet, unquote(x_name))
+        if change is None:
+            return {"receipt": None, "said": "这份账单里的都已经导入过了，没有新的"}
+        return {"receipt": changes.shown(change), "bill": change.before["bill"]}
+
+    answer = await db.run(take_in)
+    if answer["receipt"]:
+        hub.tell(me.user_id)
+    newest = max(row.at for row in sheet.rows)
+    return {**answer, "month": f"{newest:%Y-%m}"}
+
+
+class Going(BaseModel):
+    also: list[str] = Field([], max_length=20_000)
+
+
+@router.get("/bills/{id}")
+def effects(id: int, me: Me, db: Db) -> dict[str, Any]:
+    """What would become of the book without this bill."""
+    try:
+        with db.begin() as session:
+            bill, change = imports.by_id(session, me.user_id, id)
+            found = imports.effects(session, bill, change)
+            return {
+                "called": imports.called(bill),
+                "go": len(found.go),
+                "changed": [_shown(entry, {}) for entry in found.changed],
+                "said": len(found.said),
+                "others": len(found.others),
+            }
+    except NotDone as reason:
+        raise HTTPException(409, str(reason)) from None
+
+
+@router.post("/bills/{id}/undo")
+def take_out(id: int, this: Going, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    """`also`: which of those that the user changed since are to go too."""
+    try:
+        with db.begin() as session:
+            lock_user(session, me.user_id)
+            bill, change = imports.by_id(session, me.user_id, id)
+            imports.let_go(session, imports.effects(session, bill, change).changed, this.also)
+            undoing = {change.kind: imports.undo_imported}
+            answer = changes.shown(changes.undo(session, me.user_id, change.id, undoing))
+    except NotDone as reason:
+        raise HTTPException(409, str(reason)) from None
+    hub.tell(me.user_id)
+    return {"receipt": answer}
 
 
 def _write(me: Me, db: Database, hub: News, do: Callable[[Session], tuple[Entry, Change | None]]):
@@ -139,6 +230,17 @@ def remove(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
     def do(session: Session) -> tuple[Entry, Change]:
         entry = book.by_ref(session, me.user_id, ref)
         return entry, book.remove(session, None, entry)
+
+    return _write(me, db, hub, do)
+
+
+@router.post("/sort")
+def sort(this: Sorting, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    """All that was paid to the same one as this."""
+
+    def do(session: Session) -> tuple[Entry, Change]:
+        entry = book.by_ref(session, me.user_id, this.id)
+        return entry, book.sort_payee(session, entry, this.category)
 
     return _write(me, db, hub, do)
 

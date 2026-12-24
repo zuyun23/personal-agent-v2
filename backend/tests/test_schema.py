@@ -1,8 +1,19 @@
-from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
-from sqlalchemy import create_engine
+from datetime import datetime, timedelta
 
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from sqlalchemy import create_engine, func, select
+
+from alembic import command
+from app.accounts import service as accounts
 from app.core.db import Base
+from app.domains.money import bill_files, bills, book, notices
+from app.domains.money.models import CHINA, Entry
+from app.domains.money.notices import Told
+from tests.bill_samples import wechat, wechat_csv
+
+NOON = datetime(2026, 11, 10, 12, tzinfo=CHINA)
 
 
 def test_the_migrations_make_the_tables_the_code_uses(database_url):
@@ -10,3 +21,26 @@ def test_the_migrations_make_the_tables_the_code_uses(database_url):
     with engine.connect() as connection:
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
     engine.dispose()
+
+
+def test_the_bills_can_be_taken_out_of_the_tables_again(db, database_url):
+    with db.begin() as session:
+        user = accounts.add_user(session, "小林").id
+        told = Told("phone-0001", "wechat", 500, True, NOON - timedelta(days=1), "地铁", "已支付")
+        notices.notice(session, user, told)
+        lines = [wechat(f"2026-11-10 {hour}:00:00", f"店{hour}", "9.00") for hour in range(10, 13)]
+        bills.take_in(session, user, bill_files.read(wechat_csv(lines)))
+        first = session.scalars(select(Entry).where(Entry.payee == "店10")).one()
+        book.change(session, user, None, first, text="早饭")
+    config = Config("alembic.ini")
+    config.attributes["url"] = database_url
+    command.downgrade(config, "0008")
+    command.upgrade(config, "head")
+    with db.begin() as session:
+        left = session.execute(select(Entry.text, Entry.payee, Entry.at).order_by(Entry.id)).all()
+        assert [(text, payee, at is not None) for text, payee, at in left] == [
+            (None, "地铁", True),
+            ("早饭", "店10", False),
+        ]
+        bills.take_in(session, user, bill_files.read(wechat_csv(lines)))
+        assert session.scalar(select(func.sum(Entry.cents))) == 500 + 3 * 900

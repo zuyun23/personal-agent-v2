@@ -1,7 +1,15 @@
 """What a payment was probably for, from the words of the user or the name of the shop.
 
 Words match anywhere, since Chinese has no spaces between words. When a text points at two
-categories, nothing is guessed from it."""
+categories, nothing is guessed from it. What the user said of the same shop comes first."""
+
+from uuid import UUID
+
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from app.domains.money.models import Entry, PaymentNotice
+from app.kernel.changes import Change
 
 CATEGORIES = (
     "餐饮",
@@ -49,3 +57,40 @@ def likely(text: str | None) -> str | None:
     folded = (text or "").casefold()
     found = {c for c, words in WORDS.items() if any(word in folded for word in words)}
     return found.pop() if len(found) == 1 else None
+
+
+# Between the user's own accounts, or paying back what counted when it was spent.
+MOVED = ("还款", "花呗", "借呗", "白条", "提现", "余额宝", "零钱通", "理财", "零钱充值", "余额充值")
+
+
+def told_by(session: Session, row: PaymentNotice) -> tuple[str, str | None]:
+    """Kind and category, as far as the notice says."""
+    if row.kind:  # By the rules for bills.
+        return row.kind, row.category
+    text = f"{row.words} {row.payee or ''}"
+    if any(word in text for word in MOVED):
+        return ("moved_out" if row.out else "moved_in"), None
+    if not row.out:
+        return ("refund" if "退" in row.words else "received"), None
+    known = learned(session, row.user_id, row.payee) if row.payee else {}
+    return "spent", known.get(row.payee) or likely(row.payee)
+
+
+def ruled(session: Session, user_id: UUID) -> dict[str, str]:
+    """What all that is paid to somebody is for, because the user said so once for all of it."""
+    rules = select(Change.subject, Change.before).where(
+        Change.user_id == user_id, Change.kind == "money.sorted", Change.undone_at.is_(None)
+    )
+    found = session.execute(rules.order_by(Change.id))
+    return {subject.removeprefix("payee:"): data["category"] for subject, data in found}
+
+
+def learned(session: Session, user_id: UUID, payee: str | None = None) -> dict[str, str]:
+    """What the user said payments to this payee, or to each of them, are for."""
+    query = select(Entry.payee, Entry.category).where(
+        Entry.user_id == user_id,
+        Entry.payee == payee if payee else Entry.payee.is_not(None),
+        or_(Entry.text.is_not(None), Entry.chosen),
+        Entry.category.is_not(None),
+    )
+    return {payee: category for payee, category in session.execute(query.order_by(Entry.id))}

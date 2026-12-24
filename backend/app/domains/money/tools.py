@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import NotDone
 from app.domains.money import book
-from app.domains.money.book import Said, Totals, describe, ref, yuan
+from app.domains.money.book import Said, describe, ref, yuan
 from app.domains.money.models import TEXT, Entry
+from app.domains.money.same import waiting
+from app.domains.money.totals import Totals, add_up, between, month_of
 from app.domains.money.words import CATEGORIES
 from app.kernel.domain import Asking, Result, Tool
 
@@ -23,10 +25,12 @@ GUIDE = """\
 - 不记：问价格、想买还没买、打算、假设、一段时间的总数（“这个月大概花了三千”）、别人付的钱。只说了“三十多”这种范围，先问具体多少。
 - 花出去的是 spent；给父母的钱、红包、礼物也是 spent，分类用“人情”。工资、奖金、利息是 earned。退货、报销、别人分摊还回来的饭钱是 refund，分类用原来那笔的。自己账户之间转钱、还信用卡和花呗、借出去、还给别人是 moved_out；借进来、别人还的借款是 moved_in，这两种都不算收支。
 - 只记人民币。对方说的是外币，问实际扣了多少人民币，外币写在 text 里。
-- 账本里“没说明的付款”来自手机上的付款通知，钱已经算了。对方说起它是什么，就用 change_entry 把 text 和分类补上，不要再记一笔；说的是几笔付款的合计（“两杯咖啡一共 50”，账上有两笔 25），就给那几笔各补一次。对方没提就不要追问，每次记完账都问一句很烦人；对方在查账、对账时可以一起说。
+- 账本里写着“付给某某”的，来自手机上的付款通知或导入的账单，钱已经算了。对方说起它是什么（“那单外卖是给同事点的”），就用 change_entry 补上 text，分类本来就对也要补，不要再记一笔；说的是几笔付款的合计（“两杯咖啡一共 50”，账上有两笔 25），就给那几笔各补一次。对方没提就不要追问，每次记完账都问一句很烦人；对方在查账、对账时可以一起说。
 - 工具返回 saved: false，就是没有记，因为账上有一笔看着一样。按对方的话判断：就是那一笔，用 change_entry 或 merge_entries；对方说了“又”“另外”，或者明显是另一件事，就再调用一次，把 if_another 抄进 confirm；判断不了就问对方，不要说记好了。
-- 合计、比较一律用 read_entries 或工具返回的数，不要自己加。问某段时间花了多少、花在哪，先查再答。"""
+- 合计、比较一律用 read_entries 或工具返回的数，不要自己加。问某段时间花了多少、花在哪，先查再答。
+- 对方想导入微信或支付宝的账单：在网页的“关于我”→“财务”里点“导入账单”，那里也写着怎么导出。你自己导不了。"""
 
+PERHAPS = "还没算进合计：先弄清是不是同一笔，是就 merge_entries，不是就 separate"
 Kind = Literal["spent", "refund", "earned", "moved_out", "moved_in"]
 Category = Literal[*CATEGORIES]
 AMOUNT = "多少元，最多两位小数，如 25 或 28.5"
@@ -58,12 +62,15 @@ class ChangeEntry(BaseModel):
     separate: bool = Field(
         False, description="标着“可能和某笔是同一笔”的，对方说其实是另外一笔时写 true"
     )
-    remove: bool = Field(False, description="对方要删掉这一笔时写 true，别的都不用写")
+    remove: bool = Field(
+        False,
+        description="对方要删掉这一笔时写 true，别的都不用写。两笔其实是同一笔时不要删，用 merge_entries",
+    )
 
 
 class MergeEntries(BaseModel):
     ids: list[str] = Field(
-        min_length=2, max_length=10, description="说过的一笔和它的付款通知，或者一件事分几次付的"
+        min_length=2, max_length=10, description="说过的一笔和它的付款，或者一件事分几次付的"
     )
 
 
@@ -92,7 +99,7 @@ def line(entry: Entry, zone: ZoneInfo, waits: dict[int, Entry]) -> str:
         parts.append(entry.payee)
     if other := waits.get(entry.id):
         parts.append(f"可能和 {ref(other)} {describe(other)}是同一笔，没算进合计")
-    elif entry.text is None:
+    elif not entry.explained:
         parts.append("没说明")
     return "，".join(parts)
 
@@ -101,8 +108,8 @@ def _month(session: Session, asking: Asking, entries: Iterable[Entry]) -> dict[s
     """The new totals of the months that were touched, so that nobody adds up by hand."""
     said = {}
     for first in sorted({entry.day.replace(day=1) for entry in entries}):
-        rows = book.between(session, asking.user_id, *book.month_of(first))
-        totals = book.add_up(rows, book.waiting(session, rows))
+        rows = between(session, asking.user_id, *month_of(first))
+        totals = add_up(rows, waiting(session, rows))
         said[f"{first.year}年{first.month}月支出"] = f"{yuan(totals.net)} 元"
     return said
 
@@ -123,7 +130,7 @@ def save_entries(session: Session, asking: Asking, wanted: SaveEntries) -> Resul
         )
         came = book.save(session, asking.user_id, asking.turn_id, said)
         if came.entry is None:
-            waits = book.waiting(session, came.looks_like)
+            waits = waiting(session, came.looks_like)
             looks = [ref(entry) for entry in came.looks_like]
             items.append(
                 {
@@ -165,15 +172,15 @@ def change_entry(session: Session, asking: Asking, wanted: ChangeEntry) -> Resul
         day=wanted.day,
         separate=wanted.separate,
     )
-    waits = book.waiting(session, [entry])
+    waits = waiting(session, [entry])
     data: dict[str, Any] = {"entry": line(entry, zone, waits)}
     if done is None:
         data["note"] = "本来就是这样，没有改"
     if waits:
-        data["note"] = "还没算进合计：先弄清是不是同一笔，是就 merge_entries，不是就 separate"
+        data["note"] = PERHAPS
     if others := book.alike(session, entry):
         data["maybe_the_same"] = [line(other, zone, {}) for other in others]
-        data["note"] = "有付款通知正好是这个数，是同一笔就用 merge_entries"
+        data["note"] = "账上有一笔付款正好是这个数，是同一笔就用 merge_entries"
     data |= _month(session, asking, [entry])
     if was.replace(day=1) != entry.day.replace(day=1):
         data["moved_from"] = f"{was.year}年{was.month}月"
@@ -205,13 +212,13 @@ def in_words(totals: Totals) -> dict[str, Any]:
 def read_entries(session: Session, asking: Asking, wanted: ReadEntries) -> Result:
     if wanted.last < wanted.first:
         raise NotDone("开始的日子晚于结束的日子")
-    rows = book.between(
+    rows = between(
         session, asking.user_id, wanted.first, wanted.last, wanted.words, wanted.category
     )
-    waits, zone = book.waiting(session, rows), ZoneInfo(asking.timezone)
+    waits, zone = waiting(session, rows), ZoneInfo(asking.timezone)
     data = {
         "单位": "元",
-        **in_words(book.add_up(rows, waits)),
+        **in_words(add_up(rows, waits)),
         "笔数": f"共 {len(rows)} 笔" + (f"，列出最近 {LISTED} 笔" if len(rows) > LISTED else ""),
         "明细": [line(entry, zone, waits) for entry in rows[:LISTED]],
     }
@@ -244,7 +251,7 @@ def tools() -> list[Tool]:
         ),
         Tool(
             "merge_entries",
-            "把对方说过的一笔和付款通知的那一笔（或几笔）并成一笔。金额是各条付款通知加起来，说明以对方说的为准。"
+            "两笔是同一笔时用：把对方说过的一笔和付款通知或账单里的那一笔（或几笔）并成一笔。金额是各笔付款加起来，说明以对方说的为准。"
             "同一次付款来了两条通知，用 change_entry 删掉多的那条。",
             MergeEntries,
             "并账",

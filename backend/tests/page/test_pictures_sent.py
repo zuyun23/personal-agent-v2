@@ -35,6 +35,13 @@ def pixels(size=(30, 20)):
     return base64.b64encode(drawn(size)).decode()
 
 
+async def kept(device):
+    """The question and its answer. The answer is seen a moment before it is kept."""
+    while len(messages := (await device.chat())["messages"]) < 2:
+        await asyncio.sleep(0.02)
+    return messages
+
+
 async def test_chosen_seen_and_sent(serve, open_page):
     model = FakeModel(Says("两张图。"))
     async with serve(model, [chat.domain()]) as device, open_page(device) as page:
@@ -44,9 +51,9 @@ async def test_chosen_seen_and_sent(serve, open_page):
         await page.get_by_role("button", name="不发这张图").first.click()
         await expect(page.locator("#chosen canvas")).to_have_count(2)
         await page.click("#send")
-        await expect(page.locator(".answer")).to_have_text("两张图。")
+        await expect(page.locator(".assistant .answer")).to_have_text("两张图。")
         await expect(page.locator("#chosen li")).to_have_count(0)
-        [question, _] = (await device.chat())["messages"]
+        [question, _] = await kept(device)
         # Large enough to be read, and no larger.
         sizes = [(p["width"], p["height"]) for p in question["pictures"]]
         assert sizes == [(1500, 1200), (300, 200)] and question["text"] == ""
@@ -90,7 +97,7 @@ async def test_without_a_connection_nothing_is_lost(serve, open_page):
     await expect(page.locator("#chosen canvas")).to_have_count(1)
     async with serve(FakeModel(Says("一片红。")), [chat.domain()], port=port) as device:
         await page.click("#send")
-        await expect(page.locator(".answer")).to_have_text("一片红。")
+        await expect(page.locator(".assistant .answer")).to_have_text("一片红。")
         await expect(page.locator(".user img")).to_have_count(1)
         await opened.__aexit__(None, None, None)
 
@@ -114,7 +121,7 @@ async def test_what_the_server_does_not_take_waits_for_the_user(serve, open_page
         await page.reload()
         await expect(page.locator("#messages .problem")).to_contain_text("要重新选")
         await say(page, "在吗")
-        await expect(page.locator(".answer")).to_have_text("一片红。")
+        await expect(page.locator(".assistant .answer")).to_have_text("一片红。")
         await page.fill("#text", "写了一半")
         await page.get_by_role("button", name="改一改").click()
         await expect(page.locator("#text")).to_have_value("这是啥\n写了一半")
@@ -136,7 +143,7 @@ async def test_once_more_as_it_was(serve, open_page):
         await expect(page.locator("#messages .problem")).to_contain_text("发来的内容不对")
         await page.unroute("**/api/messages")
         await page.get_by_role("button", name="再发一次").click()
-        await expect(page.locator(".answer")).to_have_text("在。")
+        await expect(page.locator(".assistant .answer")).to_have_text("在。")
         await expect(page.locator("article")).to_have_count(2)
 
 
@@ -158,7 +165,7 @@ async def test_an_id_is_used_for_one_picture_only(serve, open_page):
         await page.click("#send")
         await expect(page.locator("#say-problem")).to_contain_text("没有传上去")
         await page.click("#send")
-        await expect(page.locator(".answer")).to_have_text("一片红。")
+        await expect(page.locator(".assistant .answer")).to_have_text("一片红。")
         assert len(ids) == 2 and len(set(ids)) == 1
 
 
@@ -179,8 +186,8 @@ async def test_a_picture_not_ready_yet_goes_with_its_message(serve, open_page):
         await page.keyboard.press("Enter")
         await expect(page.locator("#text")).to_be_disabled()
         await page.evaluate("window.go()")
-        await expect(page.locator(".answer")).to_have_text("好的。")
-        [question, _] = (await device.chat())["messages"]
+        await expect(page.locator(".assistant .answer")).to_have_text("好的。")
+        [question, _] = await kept(device)
         assert question["text"] == "这是啥" and len(question["pictures"]) == 1
 
 
@@ -201,8 +208,8 @@ async def test_an_example_does_not_slip_into_what_is_being_sent(serve, open_page
         await expect(page.locator("#text")).to_be_disabled()
         await page.get_by_role("button", name="最近想早点睡").click()
         arrives.set()
-        await expect(page.locator(".answer")).to_have_text("好的。")
-        [question, _] = (await device.chat())["messages"]
+        await expect(page.locator(".assistant .answer")).to_have_text("好的。")
+        [question, _] = await kept(device)
         assert question["text"] == "" and len(question["pictures"]) == 1
 
 
