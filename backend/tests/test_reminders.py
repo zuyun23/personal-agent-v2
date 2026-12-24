@@ -155,6 +155,20 @@ def kept(session, user):
     return [service.describe(r) for r in service.current(session, user)]
 
 
+def test_words_like_tomorrow_are_meant_from_the_day_it_rings(db, user, monkeypatch):
+    with db.begin() as s:
+        save(s, user, "明早空腹抽血，今晚别吃夜宵", once(25, 20))
+        save(s, user, "给前天那位客户回电话", once(23, 23))
+        save(s, user, "交水费", once(26, 9))
+    with db.begin() as s:
+        brief = service.brief(s, Asking(user, "Asia/Shanghai", START))
+    assert "今晚别吃夜宵（“明早”“今晚”是从12月25日响的时候算的）" in brief
+    assert brief.count("响的时候算的") == 1  # Not of what rings today or names no such day.
+    with db.begin() as s:
+        that_day = service.brief(s, Asking(user, "Asia/Shanghai", at(25, 9)))
+    assert "今晚别吃夜宵，下次" in that_day
+
+
 def test_the_same_thing_is_not_set_twice(db, user):
     with db.begin() as session:
         first, change = save(session, user, "带妈妈去复查", once(24, 15))

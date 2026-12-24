@@ -383,13 +383,28 @@ def moment(at: datetime, zone: ZoneInfo, today: date) -> str:
     return f"{dates.written(local.date())} {local:%H:%M}（{dates.away(local.date(), today)}）"
 
 
+_THAT_DAY = re.compile(r"[今明昨][天早晚日]|大?后天|前天")
+
+
+def _then(text: str, day: date, today: date) -> str:
+    """A reminder speaks from the day it rings on. Read on another day, "fasting tomorrow
+    morning" sent someone to the hospital a day early."""
+    found = dict.fromkeys(_THAT_DAY.findall(text)) if day != today else {}
+    if not found:
+        return text
+    words = "".join(f"“{word}”" for word in found)
+    return f"{text}（{words}是从{day.month}月{day.day}日响的时候算的）"
+
+
 def brief(session: Session, asking: Asking) -> str:
     zone = ZoneInfo(asking.timezone)
     today = asking.at.astimezone(zone).date()
     rows = current(session, asking.user_id)
     lines = ["［提醒和定时任务］"]
     for reminder in rows[:SHOWN]:
-        parts = [f"{ref(reminder)} {what(reminder)}：{reminder.text}"]
+        rings = reminder.next_at or reminder.told_at
+        text = _then(reminder.text, rings.astimezone(zone).date() if rings else today, today)
+        parts = [f"{ref(reminder)} {what(reminder)}：{text}"]
         if reminder.next_at:
             if reminder.schedule.repeat != "once":
                 parts.append(str(reminder.schedule))
