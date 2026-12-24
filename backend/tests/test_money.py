@@ -295,6 +295,24 @@ def test_what_cannot_be_merged(s, user):
 # --- taking back ---
 
 
+def test_a_refund_goes_where_the_purchase_was(db, user):
+    with db.begin() as s:
+        say(s, user, "给外孙女买小鞋", 49.9, day=TODAY - timedelta(days=9), category="人情")
+        say(s, user, "吃饭", 50, day=TODAY - timedelta(days=3))
+
+        def back(text, amount):
+            return say(s, user, text, amount, "refund", category="购物").entry.category
+
+        assert back("鞋小了退回去", 49.9) == "人情"
+        # The same amount by chance, and only a part of it: as the assistant said.
+        assert back("退杯子", 50) == "购物"
+        assert back("小鞋商家退了一部分", 20) == "购物"
+        # Two that differ: nobody can know.
+        say(s, user, "小鞋垫", 30, category="人情")
+        say(s, user, "球鞋清洗", 30, day=TODAY - timedelta(days=5), category="住房")
+        assert back("鞋的钱退了", 30) == "购物"
+
+
 def test_undoing_the_words_leaves_the_payment(s, user):
     said = say(s, user, "午饭", 25)
     pay(s, user, 25, at(12, 58), payee="滴滴出行")

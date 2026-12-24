@@ -7,7 +7,7 @@ near, nobody can know: the later one is asked about or shown beside the total, n
 added and never quietly dropped."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from typing import Any
@@ -34,6 +34,10 @@ from app.domains.money.totals import yuan
 from app.domains.money.words import CATEGORIES, told_by
 from app.kernel.changes import Change, record
 
+# So long after a purchase its money may come back.
+PAID_BACK_IN_FULL = timedelta(days=90)
+# In the words for a refund these say nothing about what it is for.
+UNSAYING = frozenset("退款货钱费回了的给买付单个 0123456789.元块")
 GONE = "这一笔已经不在账上了：并到了别的一笔里，或者导入的账单撤销了"
 BILL_GONE = "这一笔来自导入的账单，那次导入已经撤销了"
 KINDS = {
@@ -104,6 +108,8 @@ def save(session: Session, user_id: UUID, turn_id: UUID | None, said: Said) -> S
         raise NotDone("没有写是什么钱")
     if said.day > at.astimezone(zone).date():
         raise NotDone(f"{said.day} 还没到，花了再记")
+    if said.kind == "refund":
+        said = replace(said, category=_bought_as(session, user_id, said, text) or said.category)
     query = live(user_id, said.kind).where(
         # In China it may be the day after.
         Entry.day.between(said.day - timedelta(days=1), said.day + timedelta(days=1))
@@ -167,6 +173,19 @@ def _explain(
     entry.category = category_for(said.kind, said.category or entry.category)
     words = f"{entry.at.astimezone(zone):%H:%M} {was}，是{text}（{_details(entry)}）"
     return Saved(entry, (), _receipt(session, turn_id, entry, "changed", words, before))
+
+
+def _bought_as(session: Session, user_id: UUID, refund: Said, text: str) -> str | None:
+    """The category of what was paid back in full. In another one it would leave the spending
+    where it was and take it from where nothing was spent."""
+    query = live(user_id, "spent").where(
+        Entry.cents == refund.cents,
+        Entry.day.between(refund.day - PAID_BACK_IN_FULL, refund.day),
+    )
+    # The amount alone may be chance: some word has to be the same too.
+    words = set(text) - UNSAYING
+    found = {e.category for e in session.scalars(query) if words & set(e.text or "")}
+    return found.pop() if len(found) == 1 else None
 
 
 def category_for(kind: str, category: str | None) -> str | None:
