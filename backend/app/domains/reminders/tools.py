@@ -1,3 +1,4 @@
+import re
 from datetime import date as Day
 from datetime import datetime, timedelta
 from datetime import time as Clock
@@ -312,6 +313,25 @@ def end_reminders(session: Session, asking: Asking, wanted: EndReminders) -> Res
     return Result(told, about="、".join(r.text for r in found))
 
 
+_SET = "(设|定|加|建|安排|改|挪|调|换)"
+# “提前一天的提醒也设好了”, “买花的提醒，我设在 8 月 5 日”, “我另外设了一条提醒”, “设在 7 点叫你”.
+_SAYS_SET = re.compile(
+    rf"提醒(，?我)?[^，。！？；：\n]{{0,8}}{_SET}(好|上|下|了|在|到|成)"
+    rf"|(?<!没){_SET}(好|上|下)?了[^，。！？；\n]{{0,10}}提醒"
+    r"|(设|定)在[^。！？；\n]{0,30}(提醒|叫)你"
+)
+# “要不要设个提醒？”, “之前设了一条提醒”.
+_NOT_NOW = re.compile(
+    r"[？?吗]|要不要|如果|要是|想要|可以|没有?(设|定)|不用|告诉我|说一声|之前|原来|已有"
+)
+
+
+def says_set(text: str) -> bool:
+    """Whether an answer says that a reminder was set just now."""
+    sentences = re.split(r"(?<=[。！？?；\n])", text.replace("*", ""))
+    return any(_SAYS_SET.search(s) and not _NOT_NOW.search(s) for s in sentences)
+
+
 def tools() -> list[Tool]:
     return [
         Tool(
@@ -322,6 +342,7 @@ def tools() -> list[Tool]:
             lambda w: w.text,
             work=save_reminder,
             changes=True,
+            claimed=says_set,
         ),
         Tool(
             "save_task",
@@ -331,6 +352,7 @@ def tools() -> list[Tool]:
             lambda w: w.title,
             work=save_task,
             changes=True,
+            claimed=says_set,
         ),
         Tool(
             "change_this_time",
@@ -340,6 +362,7 @@ def tools() -> list[Tool]:
             lambda w: "",
             work=change_this_time,
             changes=True,
+            claimed=says_set,
         ),
         Tool(
             "end_reminders",
@@ -349,5 +372,6 @@ def tools() -> list[Tool]:
             lambda w: "、".join(w.ids),
             work=end_reminders,
             changes=True,
+            claimed=says_set,
         ),
     ]

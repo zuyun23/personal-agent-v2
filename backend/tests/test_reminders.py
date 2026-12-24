@@ -527,6 +527,43 @@ async def test_set_in_the_chat_told_on_the_phone(serve):
         assert (await device.http.post(f"/api/changes/{receipt['id']}/undo")).status_code == 200
 
 
+async def test_two_things_asked_for_and_one_done(serve):
+    """The birthday was kept, the reminder only talked about."""
+    day = {"name": "妈妈", "days": [{"month": 1, "day": 5, "what": "生日"}]}
+    ahead = {"kind": "once", "date": "2027-01-04", "time": "19:00", "text": "给妈妈打电话"}
+    said = "记下了，1 月 5 日。提前一天的提醒也设好了：1 月 4 日晚上 7 点。"
+    model = FakeModel(
+        *(Says("", call("save_person", day)), Says(said), Says("", call("save_reminder", ahead))),
+        # Done as it was said: that is not asked about.
+        *(Says("", call("save_reminder", ahead | {"date": "2027-01-03"})), Says(said)),
+        # Something was done, and the reminder is one from before.
+        *(Says("", call("save_person", day | {"name": "爸爸"})), Says(said), Says("没有")),
+    )
+    async with serve(model, [domain(), memory.domain()]) as device:
+        for steps in (2, 1, 1):
+            message = (await device.ask("妈妈1月5号生日，提前一天提醒我打电话"))[-1]["message"]
+            assert message["text"] == said and len(message["steps"]) == steps
+        checks = [m[-1]["content"] for m in model.asked if m[-1]["role"] == "system"]
+        assert len(checks) == 2 and all("save_reminder、save_task" in check for check in checks)
+        rows = (await device.http.get("/api/reminders")).json()["reminders"]
+        assert len(rows) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        ("买花的提醒，我设在 **8 月 5 日早上 9 点**。", True),
+        ("前一天我另设了一条提醒：7 月 1 日上午 10 点。", True),
+        ("那天早上会提醒你一次。", False),
+        ("要不要我提前一天设个提醒？", False),
+        ("之前给你设了一条提醒，是 27 日晚上。", False),
+        ("计划本身不会提醒你，想每月提醒自己，也可以另外设一个。", False),
+    ],
+)
+def test_what_says_that_a_reminder_was_set(text, says):
+    assert tools.says_set(text) is says
+
+
 TASK = {
     "title": "苏州天气",
     "instruction": "查苏州今天的天气，写两句",
