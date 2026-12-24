@@ -165,18 +165,24 @@ article { min-width: 0; }
 table { border-collapse: collapse; font-size: 0.95rem; }
 th, td { text-align: left; vertical-align: top; padding: 0.4rem 0.9rem 0.4rem 0; border-bottom: 1px solid var(--line); min-width: 4.5rem; }
 
-#say { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; width: min(44rem, 100%); margin: 0 auto; padding: 0.6rem 1rem max(0.9rem, env(safe-area-inset-bottom)); }
-#chosen, #say-problem { flex-basis: 100%; margin: 0; }
-#chosen { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#say { width: min(44rem, 100%); margin: 0 auto; padding: 0.25rem 1rem max(0.9rem, env(safe-area-inset-bottom)); }
+#say-problem { margin: 0 0.9rem 0.35rem; }
 #chosen:empty, #say-problem:empty { display: none; }
+/* One box for all of it: it is the box that looks like a field, not the words in it. */
+.box { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.25rem; padding: 0.4rem; border: 1px solid var(--line); border-radius: 1.65rem; background: var(--field); box-shadow: 0 2px 12px rgb(0 0 0 / 0.05); cursor: text; }
+.box:focus-within { border-color: color-mix(in srgb, var(--soft) 55%, var(--line)); }
+#chosen { flex-basis: 100%; list-style: none; margin: 0; padding: 0.4rem 0.5rem 0.25rem; display: flex; flex-wrap: wrap; gap: 0.6rem; }
 #chosen li { position: relative; }
-#chosen canvas, #chosen img { display: block; width: 4.5rem; height: 4.5rem; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
-#chosen button { position: absolute; top: -0.35rem; right: -0.35rem; width: 1.5rem; height: 1.5rem; line-height: 1; padding: 0; border-radius: 50%; background: var(--ink); color: var(--paper); }
-#choose { flex: none; padding: 0.6rem 0.35rem; margin-left: -0.35rem; }
-#choose svg { display: block; }
-#text { flex: 1; min-width: 0; resize: none; max-height: 40dvh; padding: 0.6rem 0.9rem; border: 1px solid var(--line); border-radius: 14px; background: var(--field); line-height: 1.5; }
-#text:focus-visible { outline: 0; border-color: var(--accent); }
-#send { flex: none; padding-block: 0.55rem; }
+#chosen canvas, #chosen img { display: block; width: 4rem; height: 4rem; object-fit: cover; border-radius: 12px; border: 1px solid var(--line); }
+#chosen button { position: absolute; top: -0.4rem; right: -0.4rem; width: 1.4rem; height: 1.4rem; line-height: 1; padding: 0; border-radius: 50%; background: var(--ink); color: var(--paper); }
+#text { flex: 1; min-width: 0; resize: none; max-height: 40dvh; margin: 0; padding: 0.4rem 0.35rem; border: 0; background: none; line-height: 1.5; overflow-y: hidden; }
+#text.long { overflow-y: auto; }
+#text:focus-visible { outline: 0; }
+.icon { flex: none; width: 2.3rem; height: 2.3rem; padding: 0; display: grid; place-items: center; border-radius: 50%; }
+.icon:not(.main) { background: none; color: var(--soft); }
+.icon:not(.main):hover:enabled { background: color-mix(in srgb, var(--line) 60%, transparent); color: var(--ink); }
+.icon svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#send:disabled { background: var(--line); color: var(--soft); opacity: 1; }
 .round { position: absolute; bottom: 5.5rem; left: 50%; translate: -50%; width: 2.4rem; height: 2.4rem; border-radius: 50%; background: var(--field); border: 1px solid var(--line); }
 
 /* The pages beside the chat. */

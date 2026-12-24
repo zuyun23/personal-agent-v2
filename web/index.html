@@ -43,18 +43,18 @@
         </div>
         <button id="to-end" class="round" hidden aria-label="回到最新">↓</button>
         <form id="say">
-          <ul id="chosen" aria-label="要发的图片"></ul>
           <p id="say-problem" class="note" role="status"></p>
-          <button id="choose" type="button" class="quiet" aria-label="加图片" title="加图片，也可以粘贴或拖进来">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
-              <circle cx="8.7" cy="9.8" r="1.3" />
-              <path d="m4 17 4.8-4 3 2.4 3.7-3.9 5 4.7" />
-            </svg>
-          </button>
-          <input id="file" type="file" accept="image/*" multiple hidden />
-          <textarea id="text" rows="1" autocomplete="off" maxlength="8000" placeholder="说点什么" aria-label="消息"></textarea>
-          <button id="send" class="main" disabled>发送</button>
+          <div class="box">
+            <ul id="chosen" aria-label="要发的图片"></ul>
+            <button id="choose" type="button" class="icon" aria-label="加图片" title="加图片，也可以粘贴或拖进来">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+            <input id="file" type="file" accept="image/*" multiple hidden />
+            <textarea id="text" rows="1" autocomplete="off" maxlength="8000" placeholder="说点什么" aria-label="消息"></textarea>
+            <button id="send" class="icon main" aria-label="发送" title="发送" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </button>
+          </div>
         </form>
       </main>
       <aside id="side" tabindex="-1" aria-label="提醒、账本和记忆">

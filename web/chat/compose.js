@@ -24,6 +24,8 @@ export function compose(send) {
     submit(send);
   });
   $("choose").onclick = () => $("file").click();
+  // All of the box is the field.
+  $("say").querySelector(".box").addEventListener("click", (event) => event.target.closest("button") || text.focus());
   $("file").onchange = () => {
     add([...$("file").files]);
     $("file").value = "";
@@ -69,6 +71,8 @@ function say(problem = "") {
 function fit() {
   text.style.height = "auto";
   text.style.height = `${text.scrollHeight}px`;
+  // A scrollbar only when there is more than fits, not for the half pixel of a zoomed screen.
+  text.classList.toggle("long", text.scrollHeight > text.clientHeight + 1);
   text.disabled = busy;
   $("choose").disabled = busy;
   $("send").disabled = busy || (!text.value.trim() && !chosen.length);

@@ -231,3 +231,23 @@ async def test_pictures_from_the_phone_are_shown(serve, open_page, db):
             await expect(image).to_be_visible()
             assert await image.evaluate("i => i.decode().then(() => i.naturalWidth)") == 300
             await expect(page.locator(".said")).to_have_count(0)
+
+
+async def test_the_field_grows_and_scrolls_only_when_it_must(serve, open_page):
+    async with serve(FakeModel()) as device, open_page(device, device_scale_factor=1.25) as page:
+        look = "e => [e.clientHeight, getComputedStyle(e).overflowY]"
+        text = page.locator("#text")
+        one, scrolls = await text.evaluate(look)
+        assert scrolls == "hidden"
+        await page.fill("#text", "一\n二\n三")
+        three, scrolls = await text.evaluate(look)
+        assert three > 2 * one and scrolls == "hidden"
+        await page.fill("#text", "\n".join("很多行" * 9 for _ in range(60)))
+        assert (await text.evaluate(look))[1] == "auto"
+        await page.fill("#text", "")
+        assert await text.evaluate(look) == [one, "hidden"]
+        # All of the box is the field.
+        await page.click("#send", force=True, trial=True)
+        await page.locator("#open-account").focus()
+        await page.locator(".box").click(position={"x": 200, "y": 3})
+        await expect(text).to_be_focused()
