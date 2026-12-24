@@ -32,7 +32,14 @@ async def test_unsent_messages_stay_with_their_account(serve, open_page, db):
 
 async def test_an_old_tab_becomes_the_account_that_is_signed_in_now(serve, open_page):
     async with serve(FakeModel()) as device, open_page(device) as page:
-        # As another tab does it. This one hears nothing of it.
+        lin = (await (await page.context.request.get(f"{page.url}api/me")).json())["id"]
+
+        async def nothing_heard(route):
+            asks = route.request.method == "GET" and route.request.headers.get("x-account") == lin
+            await (route.abort() if asks else route.fallback())
+
+        # As another tab does it. This one hears nothing of it before something is sent.
+        await page.route("**/api/**", nothing_heard)
         zhou = {"name": "小周", "password": PASSWORD}
         assert (await page.context.request.post(f"{page.url}api/sign-up", data=zhou)).ok
         await say(page, "小林的话")

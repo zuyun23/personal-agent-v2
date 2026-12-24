@@ -82,7 +82,7 @@ async def test_a_failure_offers_another_try(serve, open_page):
             "没有完成：模型一直没有回应"
         )
         await page.click(".problem button")
-        await expect(page.locator(".answer")).to_have_text("回来了。")
+        await expect(page.locator(".assistant .answer")).to_have_text("回来了。")
         await expect(page.locator("#messages .problem")).to_have_count(0)
 
 
@@ -174,7 +174,7 @@ async def test_what_happens_elsewhere_shows_up_by_itself(serve, open_page, db):
     model = FakeModel(Says("好。"), Says("嗯。"))
     async with serve(model, [Shelf().tool()]) as device, open_page(device) as page:
         first = (await device.ask("一"))[-1]["message"]
-        await expect(page.locator(".answer")).to_have_text("好。")
+        await expect(page.locator(".assistant .answer")).to_have_text("好。")
         with db.begin() as session:
             user = session.scalar(select(User.id))
             turn = session.scalar(select(Turn.id))
