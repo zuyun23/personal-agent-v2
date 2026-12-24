@@ -9,7 +9,8 @@ subject:
 - the quote has to be in the user's own words;
 - a detail only the assistant said, or nobody, is not kept;
 - a note that differs from what is on record is not kept, unless the user said it changed;
-- arrangements for one occasion are not kept, and an event only until its day.
+- arrangements for one occasion are not kept, but what is settled in something that takes months
+  is, and an event only until its day.
 """
 
 import asyncio
@@ -339,7 +340,7 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     if _sound(finding, material):
         if finding.use == "lasting":
             return note
-        if finding.use == "plan":
+        if finding.use in ("plan", "part"):
             return note.model_copy(update={"until": finding.until or note.until})
         if finding.use == "event":
             until = finding.until or note.until or material.today + UNDATED
