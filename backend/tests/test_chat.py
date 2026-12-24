@@ -171,6 +171,30 @@ async def test_thinking_aloud_is_written_again(serve):
         assert events[-1]["message"]["text"] == "我看一下。\n\n够了。"
 
 
+async def test_an_answer_that_could_not_be_written_again_is_kept(serve):
+    """It took the tries that were left, and a good answer was lost with them."""
+    note = "贴在冰箱上：Keep short, 就写这句。"
+    down = ModelError("down", again=True)
+    for script in ([Says(note), down, down], [Says(note), ModelError("no", again=False)]):
+        async with serve(FakeModel(*script)) as device:
+            events = await device.ask("写个英文便条")
+            assert events[-1]["message"]["text"] == written(events[:-1]) == note
+
+
+@pytest.mark.parametrize(
+    ("text", "again"),
+    [
+        ("不客气可以说 Don't mention it。", False),
+        ("周三Hmm—再想想。", True),
+        ("一共3次Just say 3/3。", True),
+        ("Just say yes, and don't repeat it.", False),
+    ],
+)
+async def test_when_it_talks_to_itself(serve, text, again):
+    async with serve(FakeModel(Says(text), Says("好。"))) as device:
+        assert (await device.ask("怎么说"))[-1]["message"]["text"] == ("好。" if again else text)
+
+
 async def test_what_the_user_wants_in_english_gets_through(serve):
     note = "贴在冰箱上：Keep short, 就写 Don't say a word."
     model = FakeModel(Says(note), Says(note))

@@ -39,13 +39,14 @@ CLAIM = re.compile(
     r"|(定|建|立|设|列)(成|好|了|下来)[^，。！？；\n]{0,8}(计划|目标|提醒|任务|清单|待办)"
     r"|(计划|目标|任务|待办)(也|都|就|已经|给你|帮你|我)*(定|建|立|列)(好|成|下来)"
     # “周六的提醒关了”; by itself 关了 is said of shops and lamps.
-    r"|(提醒|闹钟|任务|待办)[^，。！？；\n]{0,6}(关|撤|设|加|建|挪|换)了"
+    r"|(提醒|闹钟|任务|待办)((?!没|以后|之后|自己)[^，。！？；\n]){0,6}(关|撤|设|加|建|挪|换)了"
     r"|[建开]了?一块|记在[^，。！？\n]{1,8}里了)(?![^，。！\n]{0,16}[？?吗])"
 )
 # The model talking to itself in the middle of an answer: “Hmm—don't invent days. Just say 3/3.”
 ALOUD = re.compile(
-    r"\b(Hmm|Wait)\b,?\s*[—–…-]|\bKeep (it )?short\b|\bJust say\b|\bmy reply\b"
-    r"|\b[Dd]on['’]t (invent|mention|repeat|say)\b"
+    # “Don't mention it” is what one says in English for 不客气.
+    r"(?<![A-Za-z])((Hmm|Wait),?\s*[—–…-]|(Keep (it )?short|Just say|my reply"
+    r"|[Dd]on['’]t (invent|mention(?! it)|repeat|say))(?![A-Za-z]))"
 )
 CHINESE = re.compile(r"[\u4e00-\u9fff]")
 NOTHING_DONE = """\
@@ -217,7 +218,7 @@ class _Engine:
     async def _ask(
         self, messages: Messages, before: str, may_call: bool, unheard: bool = False
     ) -> Answer:
-        aloud = False
+        aloud: Answer | None = None  # Better than none, if there is no other.
         for attempt in range(len(PAUSES) + 1):
             if attempt:
                 why = "写乱了，正在重写" if aloud else "模型没有回应，正在重试"
@@ -245,8 +246,8 @@ class _Engine:
                 )
                 await self._tell.flush()
                 # Once only: it may be something in English that the user asked for.
-                if not aloud and attempt < len(PAUSES) and _aloud(answer.text):
-                    aloud = True
+                if aloud is None and attempt < len(PAUSES) and _aloud(answer.text):
+                    aloud = answer
                     if started:
                         await self._tell.text_is(before)
                     continue
@@ -258,7 +259,11 @@ class _Engine:
                 if started:
                     await self._tell.text_is(before)
                 if not error.again or attempt == len(PAUSES):
-                    raise
+                    if aloud is None:
+                        raise
+                    if not unheard:
+                        await self._tell.text_is(_join(before, aloud.text))
+                    return aloud
         raise AssertionError("unreachable")
 
     async def _finish_calls(self) -> None:
