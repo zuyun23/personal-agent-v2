@@ -76,7 +76,10 @@ def person(folder):
 
 
 def test_a_good_person_has_no_faults(person):
-    assert world.faults(person, FILLER, whole=False) == []
+    assert world.faults(person, whole=False) == []
+    assert world.shared(person, [*FILLER, ("成都冷吗", "不冷")]) == [
+        "question q2: 成都: 成都冷吗 / 不冷"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -97,7 +100,7 @@ def test_a_good_person_has_no_faults(person):
 def test_faults_are_found(person, number, change, fault):
     questions = list(person.questions)
     questions[number] = replace(questions[number], **change)
-    found = world.faults(replace(person, questions=tuple(questions)), FILLER, whole=False)
+    found = world.faults(replace(person, questions=tuple(questions)), whole=False)
     assert any(fault in one for one in found) if fault else found == []
 
 

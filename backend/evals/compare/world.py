@@ -95,9 +95,7 @@ def load(path: Path) -> Person:
     )
 
 
-def faults(
-    person: Person, filler: Sequence[tuple[str, str]] = (), *, whole: bool = True
-) -> list[str]:
+def faults(person: Person, *, whole: bool = True) -> list[str]:
     """What is wrong with how a person was written, as far as a program can tell. `whole`: with
     as many questions of each kind as there have to be."""
     found = []
@@ -120,16 +118,14 @@ def faults(
     for fact in person.facts:
         if not fact.talks or any(id not in said for id in fact.talks):
             found.append(f"fact {fact.id}: said in no talk")
-    everything = "\n".join([*said.values(), *(f"{u}\n{a}" for u, a in filler)])
     told = "\n".join(said.values())
-    others = "\n".join(f"{u}\n{a}" for u, a in filler)
     for q in person.questions:
         if q.kind not in KINDS:
             found.append(f"question {q.id}: no such kind")
         if q.kind == "never":
             if q.facts or q.must or not q.absent:
                 found.append(f"question {q.id}: never said, so `absent` and neither facts nor must")
-            found += [f"question {q.id}: {w} was said" for w in q.absent if w in everything]
+            found += [f"question {q.id}: {w} was said" for w in q.absent if w in told]
             continue
         if not q.facts or any(id not in facts for id in q.facts):
             found.append(f"question {q.id}: rests on no fact")
@@ -145,7 +141,6 @@ def faults(
                 found.append(f"question {q.id}: the truth says none of {'/'.join(group)}")
             if not any(word in source for word in group):
                 found.append(f"question {q.id}: none of {'/'.join(group)} in its talks")
-            found += [f"question {q.id}: {w} is in the filler too" for w in group if w in others]
             if any(word in q.ask for word in group):
                 found.append(f"question {q.id}: gives itself away")
         if q.kind == "early":
@@ -153,6 +148,18 @@ def faults(
             if person.asked_at - last < timedelta(days=90):
                 found.append(f"question {q.id}: not long ago")
     return found
+
+
+def shared(person: Person, filler: Sequence[tuple[str, str]]) -> list[str]:
+    """Words of the questions that are in the talks of every day, too. Most do no harm: somebody
+    has to look whether one of those talks could be an answer."""
+    return [
+        f"question {q.id}: {word}: {user} / {assistant}"
+        for q in person.questions
+        for word in dict.fromkeys([*(w for group in q.must for w in group), *q.wrong, *q.absent])
+        for user, assistant in filler
+        if word in f"{user}\n{assistant}"
+    ]
 
 
 def filled(person: Person, filler: Sequence[tuple[str, str]], size: int) -> list[Talk]:

@@ -173,6 +173,9 @@ def made(
 
 async def run(options: argparse.Namespace, folder: Path) -> None:
     settings = get_settings()
+    all_, filler = people(folder)
+    if found := [f"{p.id}: {fault}" for p in all_ for fault in world.faults(p)]:
+        raise SystemExit("\n".join(found))
     to = HOME / options.name
     to.mkdir(parents=True, exist_ok=True)
     now = print_of(folder, settings) | {"folder": str(folder)}
@@ -188,9 +191,6 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit(f"{options.name} is running already") from None
-    all_, filler = people(folder)
-    if found := [f"{p.id}: {fault}" for p in all_ for fault in world.faults(p, filler)]:
-        raise SystemExit("\n".join(found))
     before = sum(row["cost"] for row in lines(to / "spent.jsonl"))
     http = HttpModel(
         settings.llm_base_url,
@@ -272,7 +272,8 @@ def main() -> None:
     if options.what == "check":
         all_, filler = people(options.people)
         for person in all_:
-            found = world.faults(person, filler)
+            found = world.faults(person)
+            found += [f"look at {one}" for one in world.shared(person, filler)]
             print(f"{person.id}: {len(person.talks)} talks, {len(person.questions)} questions")
             print("".join(f"  {fault}\n" for fault in found), end="")
         print(f"{len(filler)} talks of every day")
