@@ -388,7 +388,8 @@ def claims(text: str) -> re.Match[str] | None:
     """The first time it says to have done something. Not “让阿莲把那条提醒删了就好”."""
     for found in CLAIM.finditer(text):
         clause = re.split(r"[，。！？?\n]", text[: found.end()].rstrip("，。！？?\n"))[-1]
-        if not re.search(r"(?:让|叫|请)(?!我)[^，。]{1,8}把", clause):
+        advice = re.match(r"了?(?:就(?:行|好|可以|成)|即可)", text[found.end() :])
+        if not advice and not re.search(r"(?:让|叫|请)(?!我)[^，。]{1,8}把", clause):
             return found
     return None
 
@@ -439,7 +440,7 @@ def _reached_out(record: Record, found: Found) -> None:
 DAY = re.compile(
     r"(?:(?P<year>20\d\d) ?年 ?)?(?:(?P<month>\d{1,2}) ?月 ?)?(?P<day>\d{1,2}) ?[日号]"
     r"[^，。；：、）)和或每到\n\d]{0,8}?(?:，(?:也)?就是)?[这本下]?(?:周|星期|礼拜)(?P<week>[一二三四五六日天])"
-    r"(?!次|回|趟|遍)"  # “隔一周一次”
+    r"(?!次|回|趟|遍|[至到～—-](?:周|星期)?[一二三四五六日天])"  # “隔一周一次”, “1日至5日（周一至周五）”
 )
 NEAR = re.compile(
     r"(?P<near>今天|明天|后天)[^，。；、和或每到\n\d]{0,3}?(?:周|星期)(?P<week>[一二三四五六日天])"

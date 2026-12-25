@@ -213,6 +213,7 @@ def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None
         ("那我把提醒改到周日，行吗？", False),
         ("明早摘果的提醒我已经勾掉了，不再重复响", True),
         ("让阿莲把那条提醒删了就不响了", False),
+        ("她在自己手机上把那条重复提醒删掉就行", False),
         ("提醒就不设了", False),
         ("医生停了降脂药", False),
         ("记住啦，以后都避开", False),
@@ -254,6 +255,7 @@ def test_days_that_are_another_day_of_the_week() -> None:
     assert wrong_days("1月2日（周日）见", thursday)
     assert not wrong_days("1月2日（周六）见，3 号周日", thursday)
     assert not wrong_days("1 月 1 号这样隔一周一次", thursday)
+    assert not wrong_days("1月4日至8日（周一至周五）每天七点", thursday)
     assert wrong_days("第一次是明天（1月2日）早上", thursday)
     assert not wrong_days("第一次是后天（1 月 2 日）早上，1月1日（明天）没有", thursday)
 
