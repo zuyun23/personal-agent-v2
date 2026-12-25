@@ -96,6 +96,26 @@ def taken_back(session: Session, turn_ids: Sequence[UUID]) -> list[str]:
     return list(session.scalars(undone.order_by(Change.id)))
 
 
+def changed_since(session: Session, turn_ids: Sequence[UUID]) -> dict[UUID, list[Change]]:
+    """For what came from these turns and still counts: the last change that was made to the same
+    thing afterwards, on the pages or by another turn."""
+    if not turn_ids:
+        return {}
+    first, later = aliased(Change), aliased(Change)
+    same = (later.user_id == first.user_id) & (later.subject == first.subject)
+    rows = session.execute(
+        select(first.turn_id, first.subject, later)
+        .join(later, same & (later.id > first.id) & later.undone_at.is_(None))
+        .where(first.turn_id.in_(turn_ids), first.undone_at.is_(None))
+        .where(later.turn_id.is_distinct_from(first.turn_id))
+        .order_by(later.id)
+    )
+    last: dict[UUID, dict[str, Change]] = {}
+    for turn_id, subject, change in rows:
+        last.setdefault(turn_id, {})[subject] = change
+    return {turn_id: list(found.values()) for turn_id, found in last.items()}
+
+
 def since(session: Session, user_id: UUID, after: int, skip: str) -> list[Change]:
     """What was done after a number, by all domains but one. What others may use of it is the
     text; `kind` and `before` are the business of the domain that wrote them."""

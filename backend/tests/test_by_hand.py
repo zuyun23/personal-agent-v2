@@ -176,3 +176,34 @@ async def test_a_search_in_old_talk_says_what_was_taken_back(serve, db):
         (await device.http.post(f"/api/changes/{receipt['id']}/undo")).raise_for_status()
         # With the question and with the answer: only one of the two may be found.
         assert found() == [[receipt["text"]], [receipt["text"]], None]
+
+
+@pytest.mark.anyio
+async def test_a_search_in_old_talk_says_what_was_changed_since(serve, db):
+    """The price was put right on the page. The talk still has the old one, and that is what the
+    assistant told three weeks later."""
+    entry = {"amount": "35", "kind": "spent", "category": "购物", "text": "雨伞"}
+    entry["day"] = _today().isoformat()
+    booked = Says("", call("save_entries", {"entries": [entry]}))
+    model = FakeModel(booked, Says("雨伞 35 元记好了。"))
+    async with serve(model, [money.domain()]) as device:
+        await device.ask("买了把雨伞35")
+
+        def found():
+            with db.begin() as session:
+                user = session.scalars(select(User.id)).one()
+                asking = Asking(user, "Asia/Shanghai", clock.now())
+                said = search.search(session, asking, search.Search(words=["雨伞"])).data["found"]
+                return [one.get("changed_later") for one in said]
+
+        def put_right(yuan: int) -> None:
+            with db.begin() as session:
+                entry = session.scalars(select(Entry)).one()
+                lock_user(session, entry.user_id)
+                change(session, entry.user_id, None, entry, cents=yuan * 100)
+
+        assert found() == [None, None]
+        put_right(38)
+        put_right(53)
+        first, second = found()
+        assert first == second and len(first) == 1 and "→ 雨伞 53.00 元" in first[0]
