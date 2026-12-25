@@ -136,18 +136,12 @@ def add(
         raise NotDone("一条笔记要在 200 字以内")
     if stays and until and until < said_at.astimezone(_zone(session, user_id)).date():
         until = None  # When it happened, and nothing is due any more.
-    who = people.tidy(about)
-    if replaces is not None and not who:
-        # “老板：周一要汇报” is still about 老板 when it is Tuesday.
-        lead, _, _ = replaces.text.partition("：")
-        who = lead if lead in people.SOMEBODY else ""
+    who = people.tidy(about) or (whom(session, replaces) if replaces else "")
     if who in people.SOMEBODY and who not in text and len(f"{who}：{text}") <= NOTE:
         text = f"{who}：{text}"
     person = people.find(session, user_id, who)
-    if replaces is not None:
-        if not who and replaces.person_id:
-            person = session.get(Person, replaces.person_id)
-        stays = replaces.stays if stays is None else stays
+    if replaces is not None and stays is None:
+        stays = replaces.stays
     says = _says(session, user_id)
     this = says(text if person or who in text or who in people.NOBODY else who + text, person)
     for other in current(session, user_id, _today(session, user_id)):
@@ -196,6 +190,44 @@ def add(
             words = f"改了：{text}，{_by_when(replaces.until)} → {_by_when(until)}"
         before = {"id": note.id, "replaced": replaces.id}
     return record(session, user_id, turn_id, "memory.note", _subject(note), words, before)
+
+
+def whom(session: Session, note: Note) -> str:
+    """Whom it is about, as `about` says it: nothing if it is the user."""
+    if note.person_id:
+        return session.get_one(Person, note.person_id).name
+    # “老板：周一要汇报” is still about 老板 when it is Tuesday.
+    lead, _, _ = note.text.partition("：")
+    return lead if lead in people.SOMEBODY else ""
+
+
+def cut(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    note: Note,
+    left: str,
+    *,
+    quote: str = "",
+) -> Change | None:
+    """Of all it said only this still holds. `quote`: the words that ended the rest."""
+    # 1月 is in 11月 as well.
+    named = note.until and re.search(rf"(?<!\d){note.until.month}月", left)
+    until = note.until if named else None
+    change = add(
+        session,
+        user_id,
+        turn_id,
+        left,
+        said_at=note.said_at,
+        quote=note.quote,
+        until=until,
+        replaces=note,
+        end_quote=quote,
+    )
+    if change is not None and change.kind == "memory.note":
+        session.get_one(Note, change.before["id"]).last_said_at = note.last_said_at
+    return change
 
 
 def _says(session: Session, user_id: UUID) -> Callable[[str, Person | UUID | None], tuple]:

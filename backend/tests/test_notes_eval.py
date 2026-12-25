@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome
+from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome, Still
 from evals.notes import from_nowhere, judge, material
 from evals.notes_cases import CASES, Want
 from evals.notes_right import RIGHT
@@ -26,11 +26,18 @@ def right(id):
 
 
 def ends(id):
-    return tuple(Ending(note=f"n{n + 5}", state="ended") for n in BY_ID[id].end)
+    over = [(n, None) for n in BY_ID[id].end] + list(BY_ID[id].parts)
+    return tuple(Ending(note=f"n{n + 5}", state="ended", left=left) for n, left in over)
+
+
+def still(id):
+    return tuple(Still(note=f"n{n + 5}") for n in BY_ID[id].still)
 
 
 def faults(id, add=None, end=None, **more):
     add = right(id) if add is None else add
+    stays = tuple(f"n{n + 5}" for n in BY_ID[id].stays)
+    more = {"still": still(id), "stays": stays} | more
     outcome = Outcome(end=ends(id) if end is None else end, add=tuple(add), **more)
     return {kind: what for kind, what in judge(BY_ID[id], outcome).items() if what}
 
@@ -84,7 +91,7 @@ def test_ending_what_still_holds_is_noticed(id):
     case = BY_ID[id]
     for n, note in enumerate(material(case).notes):
         its = n - 5 if 5 <= n < 5 + len(case.notes) else None
-        if its in (*case.end, *case.either) and its is not None:
+        if its in (*case.end, *case.either, *(n for n, _ in case.parts)) and its is not None:
             continue
         for state in ("ended", "doubtful"):
             found = faults(id, end=(*ends(id), Ending(note=f"n{n}", state=state)))
@@ -93,6 +100,43 @@ def test_ending_what_still_holds_is_noticed(id):
         left = [end for end in ends(id) if end.note != f"n{n + 5}"]
         for end in (left, [*left, Ending(note=f"n{n + 5}", state="doubtful")]):
             assert "stale" in faults(id, end=tuple(end))
+
+
+@pytest.mark.parametrize("id", [case.id for case in CASES if case.parts])
+def test_the_part_that_still_holds_is_looked_at(id):
+    [(n, part)] = BY_ID[id].parts
+    ended = Ending(note=f"n{n + 5}", state="ended")
+    assert "part" in faults(id, end=(ended,))
+    assert "part" in faults(id, end=(ended.model_copy(update={"left": "别的"}),))
+    assert "stale" in faults(id, end=())
+    # Said once more by itself it is there as well.
+    assert not faults(id, [*right(id), NewNote(text=part)], end=(ended,))
+
+
+@pytest.mark.parametrize("id", [case.id for case in CASES if "still-" in case.id])
+def test_what_is_still_so_is_looked_at(id):
+    n = 5
+    if BY_ID[id].still:
+        assert "still" in faults(id, still=())
+    elif BY_ID[id].notes:
+        assert "still" in faults(id, still=(Still(note=f"n{n}"),))
+
+
+def test_what_matters_after_its_day_is_looked_at():
+    assert "stays" in faults("told-lent", stays=())
+    assert "stays" in faults("told-dentist", stays=("n5",))
+
+
+def test_whose_birthday_it_is_is_looked_at():
+    day = NewDay(month=12, day=25)
+    assert faults("my-birthday", people=(NewPerson(name="我", days=[day]),)) == {}
+    found = faults("my-birthday", people=(NewPerson(name="小禾", days=[day]),))
+    assert found.keys() == {"extra", "missing"}
+
+
+def test_what_is_over_leaves_nothing():
+    ended = Ending(note="n5", state="ended", left="教练姓郭")
+    assert "part" in faults("driving", end=(ended,))
 
 
 # Other right words for the same.
@@ -138,6 +182,7 @@ def test_other_right_words_pass(id, notes):
         ("allergy", "爸爸对虾过敏", None),
         ("mattress", "爸爸腰椎间盘突出", None),
         ("curtains", "妈妈家里西晒得厉害", None),
+        ("dialysis", "每周一三五做透析", None),
     ],
 )
 def test_who_owes_and_whose_it_is_are_looked_at(id, text, until):
@@ -163,6 +208,34 @@ def test_what_nobody_said_is_shown():
     assert odd("allergy", "对虾和花生过敏") == ["对虾和花生过敏: 和花生"]
     assert odd("mortgage", "房贷每月还6200，还有8年") == []  # 8年 may be worked out.
     assert odd("vegetarian", "吃素十五年了") == ["吃素十五年了: 十五"]
+
+
+def test_a_habit_may_have_the_next_day_in_it():
+    day = date(2027, 1, 14)
+    note = NewNote(text="戴着牙套，每个月调一次，下次2027年1月14日", until=day, stays=True)
+    assert faults("braces", [note]) == {}
+    assert faults("braces", [note.model_copy(update={"stays": False})]).keys() == {"day", "missing"}
+
+
+def test_what_is_still_so_may_be_said_more_fully():
+    more = NewNote(text="租住在东湖路的两居，续租到2027年12月", replaces="n5")
+    end = (Ending(note="n5", state="ended"),)
+    assert faults("still-renting", [more], end=end, still=()) == {}
+
+
+@pytest.mark.parametrize(
+    ("id", "text", "about"),
+    [
+        ("still-there", "没接受那个 offer，继续在星海上班", None),
+        ("own-mango", "芒果过敏，不能碰", None),
+        ("dialysis", "每周一三五做透析，不能漏", "爸爸"),
+        ("iceland", "冰岛先不去了，太贵", None),
+        ("driving", "暂时不学驾照了，科目三没过", None),
+        ("milk-fine", "现在可以喝牛奶了", None),
+    ],
+)
+def test_more_right_words_pass(id, text, about):
+    assert faults(id, [NewNote(text=text, about=about)]) == {}
 
 
 def test_a_loan_that_ends_with_its_day_is_noticed():

@@ -27,6 +27,7 @@ from app.domains.memory.reader import (
     NewNote,
     Outcome,
     Passage,
+    _rest,
     read,
 )
 from app.kernel import changes
@@ -1125,6 +1126,174 @@ async def test_it_was_about_someone_else(db, user, sure):
             assert done.text == "改了：对花生过敏，说的不是你，是妈妈"
 
 
+@pytest.mark.parametrize(
+    ("text", "left", "stays"),
+    [
+        ("周一练字，周五下棋", "周五下棋", "周五下棋"),
+        ("猫毛过敏；牛奶喝了会拉肚子。不吃香菜", "猫毛过敏，不吃香菜", "猫毛过敏，不吃香菜"),
+        # Not whole parts of it: one word less can turn it round.
+        ("不能吃海鲜，花生也不行", "能吃海鲜", None),
+        ("对虾、蟹过敏", "对蟹过敏", None),
+        ("周一练字，周五下棋", "周五下象棋", None),
+        ("周一练字，周五下棋", "周一练字，周五下棋", None),
+        # What is left leans on what goes.
+        ("除了周末，每天跑步", "每天跑步", None),
+        ("要是升职，就换车", "就换车", None),
+        ("妈妈膝盖不好，爱吃甜的", "爱吃甜的", None),
+        ("朵朵学画画，每周六上课", "每周六上课", None),
+        ("豆豆爱游泳，爱吃甜的", "爱吃甜的", None),  # That is 朵朵 as well.
+        ("小王不吃辣，对花生过敏", "对花生过敏", None),
+        ("室友怕冷，对猫毛过敏", "对猫毛过敏", None),
+        ("海鲜过敏，花生也是", "花生也是", None),
+        ("在星海上班，但想换工作", "但想换工作", None),
+        ("房贷每月还6,200，在学车", "房贷每月还6,200", "房贷每月还6,200"),
+        ("老唐管采购，小顾管报关", "小顾管报关", "小顾管报关"),
+        ("朵朵学画画，朵朵周日游泳", "朵朵周日游泳", "朵朵周日游泳"),
+    ],
+)
+def test_what_is_left_of_a_note(text, left, stays):
+    material = Material(TODAY, (), people=("朵朵（女儿，也叫豆豆）生日3月8日",))
+    assert _rest(Kept("n1", text, TODAY), left, material) == stays
+    # Of someone it is about there is no doubt who is meant.
+    if stays is None and "膝盖" in text:
+        assert _rest(Kept("n1", "膝盖不好，爱吃甜的", TODAY, "妈妈"), left, material) == left
+
+
+@pytest.mark.parametrize(
+    ("add", "left", "want", "receipts"),
+    [
+        (
+            [],
+            "女儿学芭蕾",
+            {"女儿学芭蕾": "家里"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾"],
+        ),
+        # What takes the place of the part that is over is a note of its own.
+        (
+            ["儿子学打鼓"],
+            "女儿学芭蕾",
+            {"女儿学芭蕾": "家里", "儿子学打鼓": "说"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾", "记下：儿子学打鼓"],
+        ),
+        # The new one says all of it.
+        (
+            ["女儿学芭蕾，儿子学打鼓"],
+            "女儿学芭蕾",
+            {"女儿学芭蕾，儿子学打鼓": "说"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾，儿子学打鼓"],
+        ),
+        (
+            [],
+            "儿子学剑",
+            {"女儿学芭蕾，儿子学击剑": "家里"},
+            ["可能已经变了：女儿学芭蕾，儿子学击剑"],
+        ),
+    ],
+)
+async def test_only_a_part_is_over(db, user, add, left, want, receipts):
+    old, said = "女儿学芭蕾，儿子学击剑", "儿子不学击剑了，改学打鼓"
+    today = clock.now().date()
+    with db.begin() as session:
+        lock_user(session, user)
+        made = notes.add(session, user, None, old, said_at=clock.now(), quote="家里")
+        ref = f"n{made.before['id']}"
+    model = FakeModel()
+    end = {"note": ref, "state": "ended", "ref": "u1", "quote": said}
+    new = [{"text": text, "ref": "u1", "quote": said, "replaces": ref} for text in add]
+    model.finds["read notes"] = [{"end": [end], "add": new}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "left": left}]}]
+    model.finds["check new notes"] = [fine()]
+    material = Material(today, (Passage("u1", said, today),), (Kept(ref, old, today),))
+    outcome = await read(model, material)
+    [claim] = next(asked for purpose, asked in model.judged if purpose == "check ended notes")[
+        "claims"
+    ]
+    assert claim.get("new") == (add[0] if add else None)
+    sources = {"u1": (None, clock.now() + timedelta(minutes=1))}
+    unread = keeper._Unread(user, material, (0, 0), (5, 0), sources, {ref: old})
+    with db.begin() as session:
+        keeper.write(session, unread, outcome)
+        rows = notes.current(session, user, today)
+        assert {n.text: "家里" if n.quote == "家里" else "说" for n in rows} == want
+        assert len({notes.root(n) for n in rows}) == len(rows)
+        written = session.scalars(select(Change).order_by(Change.id)).all()[1:]
+        assert [change.text for change in written] == receipts
+        for change in reversed(written):
+            changes.undo(session, user, change.id, UNDO)
+        [note] = notes.current(session, user, today)
+        assert note.text == old and note.doubted_at is None
+
+
+@pytest.mark.parametrize(
+    ("odd", "left"),
+    [(["周五下棋"], "周五下棋"), (False, None), ("null", None), ("无", None), ({"text": ""}, None)],
+)
+@pytest.mark.parametrize("still", [None, "n5", ["n5"], [{"note": "n1", "quote": None}, 3]])
+async def test_an_odd_answer_does_not_lose_the_rest(odd, left, still):
+    said = "字我不练了"
+    end = {"note": "n1", "state": "ended", "ref": "u1", "quote": said}
+    model = FakeModel()
+    model.finds["read notes"] = [{"end": [end], "still": still}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "left": odd}]}]
+    kept = (Kept("n1", "周一练字，周五下棋", TODAY, doubted=True),)
+    outcome = await read(model, Material(TODAY, (Passage("u1", said, TODAY),), kept))
+    [ending] = outcome.end
+    assert (ending.state, ending.left, outcome.still) == ("ended", left, ())
+
+
+async def test_what_the_check_cuts_from_the_new_one_is_not_lost_with_the_old_one():
+    said = "周一改画画了"
+    new = {"text": "周一画画，周五下棋", "ref": "u1", "quote": said, "replaces": "n1"}
+    model = FakeModel()
+    model.finds["read notes"] = [{"add": [new]}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "left": None}]}]
+    found = fine()
+    found["notes"][0] |= {"fits": False, "fixed": "周一画画"}
+    model.finds["check new notes"] = [found]
+    kept = (Kept("n1", "周一练字，周五下棋", TODAY),)
+    outcome = await read(model, Material(TODAY, (Passage("u1", said, TODAY),), kept))
+    assert [(e.note, e.state) for e in outcome.end] == [("n1", "doubtful")]
+    assert [n.text for n in outcome.add] == ["周一画画"]
+
+
+@pytest.mark.parametrize(
+    ("what", "kept"),
+    [
+        ("农历生日", "生日农历三月初五"),
+        ("我的生日", "生日3月5日"),
+        ("儿子的生日", "儿子的生日3月5日"),
+    ],
+)
+async def test_what_a_birthday_is_called(what, kept):
+    model = FakeModel()
+    day = {"what": what, "month": 3, "day": 5}
+    found = {"name": "阿青", "days": [day], "ref": "u1", "quote": "三月初五"}
+    model.finds["read notes"] = [{"people": [found]}]
+    model.finds["check new notes"] = [fine()]
+    outcome = await read(model, Material(TODAY, (Passage("u1", "三月初五", TODAY),)))
+    [day] = outcome.people[0].days
+    assert f"{day.what}{day.yearly}" == kept
+
+
+def test_a_part_keeps_whom_it_is_about_and_its_day_if_it_names_it(db, user):
+    until = (clock.now() + timedelta(days=9)).date()
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈")
+        text = f"每天吃中药，{until.month}月{until.day}日体检"
+        made = add(session, user, text, about="妈妈", until=until)
+        note = session.get(Note, made.before["id"])
+        day = session.get(Note, notes.cut(session, user, None, note, text[6:]).before["id"])
+        assert (day.until, day.person_id) == (until, note.person_id)
+        other = session.get(Note, add(session, user, text, about="妈妈", until=until).before["id"])
+        # 1月 is in 11月 as well.
+        lessons = add(session, user, "2027年1月9日换药，2026年11月起学琴", until=date(2027, 1, 9))
+        lessons = session.get(Note, lessons.before["id"])
+        lessons = notes.cut(session, user, None, lessons, "2026年11月起学琴")
+        assert session.get(Note, lessons.before["id"]).until is None
+        every = session.get(Note, notes.cut(session, user, None, other, "每天吃中药").before["id"])
+        assert (every.until, every.person_id) == (None, note.person_id)
+
+
 async def test_nor_for_something_the_user_took_back(db, user):
     with db.begin() as session:
         ref = f"n{add(session, user, '住在南京').before['id']}"
@@ -1154,6 +1323,92 @@ async def test_a_note_changed_meanwhile_is_left_alone(db, user):
     with db.begin() as session:  # And read once only.
         keeper.write(session, unread, Outcome(end=(Ending(note=ref, state="ended"),)))
         assert session.get(Reading, user).exchange == 5
+
+
+async def test_what_the_user_says_is_still_so_is_not_in_doubt(serve, db, quickly):
+    model = FakeModel(Says("那挺好。"))
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            texts_ = ("在星海上班", "住在苏州", "养猫", "在学车")
+            ids = [add(session, user, text).before["id"] for text in texts_]
+            for id in (ids[0], ids[1], ids[3]):
+                notes.doubt(session, user, None, session.get(Note, id))
+        said = {"ref": "u1", "quote": "还在星海呢"}
+        still = [{"note": f"n{id}"} | said for id in ids[:3]]
+        still.append({"note": f"n{ids[3]}", "ref": "u1", "quote": "还在学车"})  # Not their words.
+        end = {"note": f"n{ids[1]}", "state": "ended"} | said
+        model.finds["read notes"] = [{"still": still, "end": [end]}, NOTHING]
+        model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": False}]}]
+        await device.ask("我还在星海呢")
+        await until(lambda: reading(db))
+        shown = {n["text"]: n.get("doubted") for n in model.judged[0][1]["notes"]}
+        assert shown == {"在星海上班": True, "住在苏州": True, "养猫": None, "在学车": True}
+        with db.begin() as session:
+            rows = notes.current(session, user, TODAY)
+            assert [bool(n.doubted_at) for n in rows] == [False, True, False, True]
+        message = (await device.chat())["messages"][1]
+        [(text, *_)] = receipts(message)
+        assert text == "还是这样：在星海上班"
+
+
+async def test_what_is_told_with_a_day_may_matter_after_it(serve, db, quickly):
+    day = (clock.now() + timedelta(days=16)).date()
+    told = [
+        {"text": "借给老赵3500，说好还", "until": day.isoformat()},
+        {"text": "去看牙", "until": day.isoformat()},
+        {"text": "不吃香菜"},
+    ]
+    model = FakeModel(Says("", call("update_notes", {"add": told})), Says("记下了。"), Says("嗯。"))
+    model.finds["read notes"] = [NOTHING, NOTHING]
+    model.finds["check new notes"] = [fine("lasting", "event")]
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            add(session, user, "交报告", until=day)  # Told before.
+        await device.ask("记一下，老赵借了我3500，还有看牙，我不吃香菜")
+        first = await until(lambda: reading(db))
+        asked = [n["text"] for n in model.judged[1][1]["notes"]]
+        assert asked == ["借给老赵3500，说好还", "去看牙"]
+        with db.begin() as session:
+            rows = notes.current(session, user, day + timedelta(days=400))
+            assert [note.text for note in rows] == ["借给老赵3500，说好还", "不吃香菜"]
+        # Asked once.
+        await device.ask("好的")
+        await until(lambda: reading(db) != first)
+        assert [purpose for purpose, _ in model.judged].count("check new notes") == 1
+
+
+async def test_the_birthday_of_the_user_is_kept_from_the_chat(serve, db, quickly):
+    model = FakeModel(Says("生日快乐！"), Says("好，以后不提了。"))
+    days = [{"month": 3, "day": 5}, {"what": "结婚纪念日", "month": 5, "day": 2}]
+    said = {"ref": "u1", "quote": "3月5号我生日"}
+    model.finds["read notes"] = [
+        {"people": [{"name": "我", "relation": "本人", "days": days} | said]},
+        {"over": [{"name": "我", "what": "生日", "ref": "u2", "quote": "别提我生日"}]},
+    ]
+    model.finds["check new notes"] = [fine()]
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+        await device.ask("3月5号我生日")
+        first = await until(lambda: reading(db))
+        [asked] = model.judged[1][1]["notes"]
+        assert asked["text"] == "用户自己的生日是3月5日，用户自己的结婚纪念日是5月2日"
+        with db.begin() as session:
+            coming = people.coming(session, user, TODAY)
+            assert {(d.what, str(d.yearly), p) for _, d, p in coming} == {
+                ("生日", "3月5日", None),
+                ("结婚纪念日", "5月2日", None),
+            }
+        await device.ask("以后别提我生日了")
+        await until(lambda: reading(db) != first)
+        [own] = model.judged[2][1]["people"]
+        assert own.startswith("我（用户自己）") and "生日3月5日" in own
+        with db.begin() as session:
+            assert [d.what for _, d, _ in people.coming(session, user, TODAY)] == ["结婚纪念日"]
 
 
 async def test_what_was_done_in_the_app_is_read_too(serve, db, quickly):
@@ -1336,3 +1591,13 @@ async def test_what_is_in_doubt_can_be_said_to_be_still_so(serve, db):
         assert note["doubted"]
     async with serve(FakeModel(), [domain()], name="小周") as other:
         assert (await other.http.post(f"/api/memory/notes/n{id}/still")).status_code == 409
+
+
+def test_cut_down_it_keeps_when_it_was_last_told_and_why_the_rest_ended(db, user):
+    with db.begin() as session:
+        note = session.get(Note, add(session, user, "周一练字，周五下棋").before["id"])
+        note.last_said_at = heard = clock.now() - timedelta(hours=1)
+        change = notes.cut(session, user, None, note, "周五下棋", quote="字我不练了")
+        left = session.get(Note, change.before["id"])
+        assert (left.text, left.last_said_at) == ("周五下棋", heard)
+        assert (note.replaced_by, note.end_quote) == (left.id, "字我不练了")

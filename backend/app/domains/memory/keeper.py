@@ -130,6 +130,8 @@ def _gather(session: Session, kit: Kit, user_id: UUID) -> _Unread | None:
                 note.said_at.astimezone(zone).date(),
                 names[note.person_id].name if note.person_id in names else None,
                 note.until,
+                note.doubted_at is not None,
+                bool(fresh and note.until and not note.stays and note.said_at >= fresh[0].at),
             )
             for note in known
         ),
@@ -224,6 +226,14 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 turn_id, _ = unread.source(over.ref)
                 people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
 
+    for ref in outcome.stays:
+        if ref in known:
+            known[ref].stays = known[ref].until is not None
+    for still in outcome.still:
+        note = known.get(still.note)
+        if note is not None and note.doubted_at is not None:
+            notes.still(session, unread.source(still.ref)[0], note)
+
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
     fresh = [new for new in outcome.add if not refused(new.text) and not forgotten(new)]
@@ -241,6 +251,13 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
         turn_id, at = unread.source(new.ref)
         # What is replaced has passed the check on endings; if not, both stay.
         old = known.pop(new.replaces, None) if new.replaces in ended else None
+        about = new.about
+        if old is not None and (left := ended[new.replaces].left):
+            # A part of it goes on, and the new one is another note.
+            about = about or notes.whom(session, old)
+            with _refusals():
+                notes.cut(session, unread.user_id, turn_id, old, left)
+            old = None
         with _refusals():
             notes.add(
                 session,
@@ -249,20 +266,22 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 new.text,
                 said_at=at,
                 quote=new.quote,
-                about=new.about,
+                about=about,
                 until=new.until,
                 stays=new.stays,
                 replaces=old,
                 end_quote=(ended[new.replaces].quote or None) if old else None,
             )
     for e in ending:
-        note = known.pop(e.note, None)
-        if note is not None:
-            turn_id = unread.source(e.ref)[0]
-            if e.state == "ended":
-                notes.end(session, unread.user_id, turn_id, note, quote=e.quote or "")
-            else:
-                notes.doubt(session, unread.user_id, turn_id, note)
+        note, turn_id = known.pop(e.note, None), unread.source(e.ref)[0]
+        if note is None:
+            continue
+        if e.state == "ended" and e.left:
+            notes.cut(session, unread.user_id, turn_id, note, e.left, quote=e.quote or "")
+        elif e.state == "ended":
+            notes.end(session, unread.user_id, turn_id, note, quote=e.quote or "")
+        else:
+            notes.doubt(session, unread.user_id, turn_id, note)
     # What is left of them still holds.
     for passage in unread.material.passages:
         if passage.by_user:
