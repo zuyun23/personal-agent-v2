@@ -685,5 +685,8 @@ async def test_on_the_page(serve, db):
 
 def test_a_day_has_no_part_in_it(do, user, note):
     """A thing that is over is not sorted for ever, only because nobody ended it."""
-    note("昨天的事", until=(clock.now() - timedelta(days=400)).date())
+    long_ago = clock.now() - timedelta(days=400)
+    with clock.moved_to(long_ago):
+        note("明天的事", until=(long_ago + timedelta(days=1)).date())
+        assert len(do(lambda s: service.waiting(s, user, SOURCES))) == 1
     assert do(lambda s: service.waiting(s, user, SOURCES)) == []
