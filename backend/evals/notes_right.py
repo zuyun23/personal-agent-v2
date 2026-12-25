@@ -89,4 +89,9 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "borrowed": [("姐姐垫了房租12000，说好2027年3月23日前还姐姐", None, "2027-03-23")],
     "part-back": [("老陈还欠2000，说元旦前还", None, "2026-12-31")],
     "says-so-themselves": [("每周五和同学去玩桌游", None, None)],
+    "some-day-hotpot": [("想哪天去试试老码头火锅", None, None)],
+    "some-day-film": [("想找时间看《星际穿越》", None, None)],
+    "some-day-camping": [("想春天去露营一次", None, None)],
+    "some-day-pottery": [("有机会想去玩玩陶艺", None, None)],
+    "some-day-book": [("想找《长安的荔枝》来看看", None, None)],
 }

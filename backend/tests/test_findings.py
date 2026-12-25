@@ -4,14 +4,24 @@ import json
 from datetime import date, datetime, timedelta
 
 import pytest
+from sqlalchemy import update
 
 from app.accounts import service as accounts
 from app.core import clock
-from app.domains.money import bill_files, bills, findings, imports, tools
+from app.domains.money import (
+    bill_files,
+    bills,
+    book,
+    findings,
+    imports,
+    notices,
+    patterns,
+    tools,
+)
 from app.domains.money.domain import brief, domain
-from app.domains.money.models import CHINA, Finding, Looking
+from app.domains.money.models import CHINA, Entry, Finding, Looking
 from app.kernel import changes
-from app.kernel.domain import Asking, Kit, noticed
+from app.kernel.domain import Asking, Kit, by_hand, noticed
 from app.llm.model import ModelError
 from tests.bill_samples import wechat, wechat_csv
 from tests.conftest import FakeModel, Says, call
@@ -229,19 +239,20 @@ async def test_what_somebody_gets_every_month_is_only_for_the_user(db, user):
     assert "每个月付给阿宁：房租" in told(db, user)[1]
 
 
-async def test_nothing_is_kept_when_the_book_changed_meanwhile(db, user):
+async def test_what_was_found_holds_in_the_book_as_it_is_now(db, user):
     take(db, user, BILL)
 
     class Slow(FakeModel):
         async def stream(self, *args, **more):
             if len(self.asked) == 1:
-                take(db, user, every(5, 3, "便利店"))
+                with db.begin() as s:
+                    s.execute(
+                        update(Entry).where(Entry.payee == "三味书屋").values(category="医疗")
+                    )
             return await super().stream(*args, **more)
 
     await look(db, user, Slow(Says("", call("find", {"words": "三味书屋"})), says(BOOKS)))
     assert texts(db, user) == []
-    assert await look(db, user, finding_books(), NOW + 2 * HOUR)
-    assert texts(db, user) == ["常去三味书屋"]
 
 
 async def test_it_gives_up_after_some_failures(db, user):
@@ -283,3 +294,113 @@ def test_what_it_is_can_be_taken_away_again(db, user):
         assert one.said == "物业费"
         findings.confirm(s, one, " ")
         assert one.said is None and one.confirmed_at
+
+
+# --- what a review found ---
+
+
+class Meanwhile(FakeModel):
+    """Something is done while the model is looking."""
+
+    def __init__(self, do, *answers):
+        super().__init__(*answers)
+        self.do = do
+
+    async def stream(self, *args, **more):
+        if len(self.asked) == 1:
+            self.do()
+        return await super().stream(*args, **more)
+
+
+RENT = [
+    wechat(f"2026-{m:02}-01 09:00:00", "阿宁", "3200.00", type="转账", item="转账")
+    for m in (9, 10, 11, 12)
+]
+
+
+async def test_an_edit_meanwhile_costs_no_second_look(db, user):
+    take(db, user, BILL)
+
+    def edit():
+        with db.begin() as s:
+            entry = s.query(Entry).order_by(Entry.id).first()
+            book.change(s, user, None, entry, text="和同事")
+
+    model = Meanwhile(edit, Says("", call("find", {"words": "三味书屋"})), says(BOOKS))
+    await look(db, user, model)
+    assert texts(db, user) == ["常去三味书屋"]
+    assert not await look(db, user, finding_books(), NOW + 2 * HOUR)
+
+
+async def test_what_was_dropped_meanwhile_does_not_come_back_in_other_words(db, user):
+    take(db, user, BILL)
+    await look(db, user, finding_books())
+    take(db, user, every(5, 3, "便利店"), at=NOW + HOUR)
+
+    def drop():
+        with db.begin() as s:
+            findings.drop(s, s.query(Finding).one())
+
+    other = says(BOOKS | {"text": "常逛三味书屋"})
+    model = Meanwhile(drop, Says("", call("find", {"words": "三味书屋"})), other)
+    assert await look(db, user, model, NOW + 2 * HOUR)
+    assert texts(db, user) == []
+
+
+async def test_nothing_of_a_person_gets_out(db, user):
+    """Not what they gave back, and not what only the phone told of."""
+    back = wechat("2026-12-03 09:00:00", "阿宁", "88.00", way="收入", type="转账-退款", item="转账")
+    take(db, user, [*BILL, *RENT, back], last=date(2026, 12, 10))
+    with db.begin() as s:
+        at = datetime(2026, 12, 15, 9, tzinfo=CHINA)
+        notices.notice(s, user, notices.Told("k1", "wechat", 320000, True, at, "阿宁", "已支付"))
+    model = FakeModel(says())
+    await look(db, user, model)
+    assert "三味书屋" in str(model.asked) and "阿宁" not in str(model.asked)
+
+
+async def test_a_senseless_question_is_no_end(db, user):
+    take(db, user, BILL)
+    days = {"before_first": "2026-11-01", "before_last": "2026-10-31"}
+    days |= {"after_first": "2026-11-01", "after_last": "2026-11-30"}
+    model = FakeModel(Says("", call("compare", days)), says())
+    assert await look(db, user, model)
+    assert "开始的日子晚于" in str(model.asked[-1])
+    assert not await look(db, user, finding_books())
+
+
+async def test_whatever_goes_wrong_it_gives_up(db, user):
+    take(db, user, BILL)
+
+    class Odd(FakeModel):
+        async def stream(self, *args, **more):
+            raise OverflowError("date")
+
+    for _ in range(2):
+        with pytest.raises(OverflowError):
+            await look(db, user, Odd())
+    await look(db, user, Odd())
+    assert not await look(db, user, finding_books())
+
+
+async def test_taking_back_a_yes_is_no_news(db, user):
+    take(db, user, [*BILL, *RENT])
+    await look(db, user, FakeModel(says()))
+    await check(db)
+    with db.begin() as s:
+        change = findings.confirm(s, s.query(Finding).one(), "房租")
+    with db.begin() as s:
+        changes.undo(s, user, change.id, domain().undo)
+        assert "阿宁" not in by_hand([domain()], s, Asking(user, "Asia/Shanghai", NOW + HOUR))
+    assert not await check(db)
+    assert not await look(db, user, finding_books(), NOW + 9 * DAY)
+
+
+def test_older_bills_than_are_read_make_no_change(db, user):
+    first = date(2025, 9, 1)
+    take(db, user, every(3, 158, "三味书屋", first=first), first=first)
+    days = {"before_first": "2025-09-01", "before_last": "2025-12-19"}
+    days |= {"after_first": "2026-09-01", "after_last": "2026-12-19"}
+    asked = patterns.Compare(where={"words": "三味书屋"}, **days)
+    with db.begin() as s:
+        assert patterns.shown("change", asked, findings._book(s, user)[0]) is None

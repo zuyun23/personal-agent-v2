@@ -488,7 +488,7 @@ def test_whatever_happens_the_sum_is_the_sum_of_the_rows(s, user, seed):
     left = s.scalars(select(Change).where(Change.undone_at.is_(None)).order_by(Change.id.desc()))
     refused = 0
     for change in left.all():
-        if change.kind == "money.undone":
+        if change.kind.endswith(".undone"):
             continue
         try:
             with s.begin_nested():

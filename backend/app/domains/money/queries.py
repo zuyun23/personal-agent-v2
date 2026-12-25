@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -70,7 +70,9 @@ class Where(BaseModel):
         None, max_length=40, description="店名、商品或说明里有这个词；几个词用空格隔开，有一个就算"
     )
     category: Literal[*CATEGORIES, "未分类"] | None = None
-    weekdays: list[int] = Field(default_factory=list, description="星期几，1 是星期一，7 是星期日")
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field(
+        default_factory=list, description="星期几，1 是星期一，7 是星期日"
+    )
     from_hour: int | None = Field(None, ge=0, le=23, description="从几点")
     to_hour: int | None = Field(
         None, ge=0, le=24, description="到几点以前；比 from_hour 小就是跨过半夜，如 23 到 5"
@@ -117,17 +119,21 @@ def read(session: Session, user_id: UUID, first: date, last: date, since_bill: i
         PaymentNotice.user_id == user_id,
         PaymentNotice.entry_id.is_not(None),
     )
-    wanted = {e.id for e in entries}
+    wanted, someone = {e.id for e in entries}, set()
     for line in session.scalars(told.order_by(PaymentNotice.id)):
+        if line.payee and to_a_person(line):
+            someone.add(line.payee)
         if line.entry_id in wanted:
             lines[line.entry_id].append(line)
     here = zone_of(session, user_id)
     found, people = [], []
     for entry in reversed(entries):
         told_by, payment = lines[entry.id], _payment(entry, lines[entry.id], here)
-        if not private(entry, told_by):
+        if not private(entry, told_by, someone):
             found.append(payment)
-        elif entry.payee and any(to_a_person(line) for line in told_by):
+        elif entry.payee and (
+            any(to_a_person(line) for line in told_by) or _known(entry, told_by, someone)
+        ):
             people.append(payment)
     fresh = {id for id, some in lines.items() if any((x.bill_id or 0) > since_bill for x in some)}
     return Read(found, len(entries) - len(found), people, frozenset(fresh))
@@ -151,22 +157,31 @@ def _payment(entry: Entry, lines: Sequence[PaymentNotice], here: ZoneInfo) -> Pa
 
 def to_a_person(line: PaymentNotice) -> bool:
     """As far as it is known. A notification does not say, and neither do all bills."""
-    if line.bill_id is None or line.person is False:
+    if line.bill_id is None or _own_code(line):
         return False
-    if "二维码" in line.words and likely(line.payee):
-        return False  # A small shop with the code of its owner.
-    return line.person or any(word in line.words for word in (*BETWEEN_PEOPLE, *GIFTS))
+    # What came back from a person is not marked as such: there it is for its words to say.
+    return bool(line.person) or any(word in line.words for word in (*BETWEEN_PEOPLE, *GIFTS))
 
 
-def private(entry: Entry, lines: Iterable[PaymentNotice]) -> bool:
+def _own_code(line: PaymentNotice) -> bool:
+    """A small shop with the code of its owner."""
+    return "二维码" in line.words and likely(line.payee) is not None
+
+
+def private(entry: Entry, lines: Iterable[PaymentNotice], people: Collection[str] = ()) -> bool:
+    """`people`: whom other lines have shown to be some."""
     lines = list(lines)
     if entry.category in PRIVATE or any(line.category in PRIVATE for line in lines):
         return True
-    if any(to_a_person(line) for line in lines):
+    if any(to_a_person(line) for line in lines) or _known(entry, lines, people):
         return True
     said = [entry.text, entry.payee, *(w for line in lines for w in (line.payee, line.item))]
     words = " ".join(filter(None, said)).casefold()
     return any(word in words for word in PRIVATE_WORDS)
+
+
+def _known(entry: Entry, lines: Sequence[PaymentNotice], people: Collection[str]) -> bool:
+    return entry.payee in people and not any(_own_code(line) for line in lines)
 
 
 def matching(payments: Iterable[Payment], where: Where) -> list[Payment]:

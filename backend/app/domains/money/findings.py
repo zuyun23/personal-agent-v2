@@ -24,7 +24,7 @@ from app.domains.money.book import zone_of
 from app.domains.money.models import TEXT, Bill, Finding, Looking, PaymentNotice
 from app.domains.money.months import Cover
 from app.domains.money.noticing import MOST, Noticed, notice
-from app.domains.money.patterns import ASKED, Book, monthly, shown
+from app.domains.money.patterns import ASKED, Book, Shown, monthly, shown
 from app.domains.money.queries import Read, read
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking, Chore, Kit
@@ -43,6 +43,7 @@ SECONDS = 540
 TOLD = 5
 # What is done to a finding does not change the book.
 OWN = ("money.confirmed", "money.dropped")
+OWN = (*OWN, *(f"{kind}.undone" for kind in OWN))
 PERSON = "person"
 
 
@@ -78,7 +79,12 @@ def _book(session: Session, user_id: UUID, since_bill: int = 0) -> tuple[Book, R
     cover = Cover(session, user_id, today)
     first = max(today - BACK, cover.beginning or today)
     found = read(session, user_id, first, today, since_bill)
-    return Book(found.payments, first, today, cover.covered), found
+
+    def covered(begins: date, ends: date) -> bool:
+        # There may be older bills, but those are not looked at.
+        return begins >= first and cover.covered(begins, ends)
+
+    return Book(found.payments, first, today, covered), found
 
 
 # --- checking them again ---
@@ -145,30 +151,32 @@ def _due(session: Session, here: Looking, at: datetime) -> bool:
     last = _last(session, here.user_id)
     if last == (here.change, here.notice):
         return False
-    if here.looked_at is None or at - here.looked_at >= WEEK:
-        latest = session.scalar(
-            select(func.max(Change.created_at)).where(
-                Change.user_id == here.user_id, Change.kind.like("money.%")
-            )
+    latest = session.scalar(
+        select(func.max(Change.created_at)).where(
+            Change.user_id == here.user_id, Change.kind.like("money.%")
         )
-        return latest is None or at - latest >= QUIET
-    bill = _bills_since(session, here)
-    return bill is not None and at - bill >= QUIET
+    )
+    if latest is not None and at - latest < QUIET:
+        return False
+    long_ago = here.looked_at is None or at - here.looked_at >= WEEK
+    return long_ago or _bill_since(session, here)
 
 
-def _bills_since(session: Session, here: Looking) -> datetime | None:
-    """When the last bill came or went since the model looked."""
+def _bill_since(session: Session, here: Looking) -> bool:
+    """Whether a bill came or went since the model looked."""
     undone = aliased(Change)
     came = (Change.kind == "money.imported") | (undone.kind == "money.imported")
-    return session.scalar(
-        select(func.max(Change.created_at))
+    found = session.scalar(
+        select(Change.id)
         .outerjoin(
             undone,
             (undone.user_id == Change.user_id)
             & (Change.subject == func.concat("undo:", undone.id)),
         )
         .where(Change.user_id == here.user_id, Change.id > here.change, came)
+        .limit(1)
     )
+    return found is not None
 
 
 def chores(kit: Kit) -> Sequence[Chore]:
@@ -211,8 +219,9 @@ def chores(kit: Kit) -> Sequence[Chore]:
             try:
                 async with asyncio.timeout(SECONDS):
                     noticed = await notice(kit.model, book, **material)
-            except (ModelError, TimeoutError) as error:
+            except Exception as error:
                 # No answer, no credit, no connection: that can wait, and nobody is to blame.
+                # Anything else would go wrong again, and be paid for each time.
                 away = isinstance(error, ModelError) and not error.its_own
                 if away or not await kit.db.run(lambda s: _failed(s, user_id, last)):
                     raise
@@ -245,10 +254,12 @@ def _failed(session: Session, user_id: UUID, last: tuple[int, int]) -> bool:
 
 
 def store(session: Session, user_id: UUID, last: tuple[int, int], noticed: Noticed | None) -> bool:
-    """False when the book changed while the model was looking, or the user turned it off."""
+    """False when the user turned it off meanwhile. When the book changed while the model was
+    looking, what it found has to hold in the book as it is now. A bill that came is looked at
+    by itself after this: `last` is from before."""
     lock_user(session, user_id)
     here = looking(session, user_id)
-    if not here.on or _last(session, user_id) != last:
+    if not here.on:
         return False
     here.change, here.notice = last
     here.looked_at, here.failures = now(), 0
@@ -262,8 +273,10 @@ def store(session: Session, user_id: UUID, last: tuple[int, int], noticed: Notic
     session.flush()
     left = MOST - sum(_open(one, book.today) for one in _all(session, user_id))
     texts = {one.text for one in _all(session, user_id)}
+    dropped = [one for one in _all(session, user_id) if one.dropped_at]
     for new in noticed.new[: max(left, 0)]:
-        if new.text in texts:
+        seen = shown(new.kind, new.asked, book)
+        if new.text in texts or seen is None or any(_same(one, new.kind, seen) for one in dropped):
             continue
         session.add(
             Finding(
@@ -272,12 +285,18 @@ def store(session: Session, user_id: UUID, last: tuple[int, int], noticed: Notic
                 kind=new.kind,
                 tool=new.tool,
                 asked=new.asked.model_dump(mode="json", exclude_none=True),
-                figures=new.shown.figures,
-                entries=list(new.shown.payments),
-                until=new.shown.until,
+                figures=seen.figures,
+                entries=list(seen.payments),
+                until=seen.until,
             )
         )
     return True
+
+
+def _same(one: Finding, kind: str, seen: Shown) -> bool:
+    """Whether it is what the user wanted to hear no more of, in other words."""
+    both = set(one.entries) & set(seen.payments)
+    return one.kind == kind and 2 * len(both) > min(len(one.entries), len(seen.payments))
 
 
 # --- showing them ---

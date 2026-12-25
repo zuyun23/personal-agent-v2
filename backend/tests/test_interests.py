@@ -167,6 +167,25 @@ async def test_off_nothing_is_read_and_not_later_either(db, user, talks):
     assert await night(db, hears(heard())) == 0
 
 
+async def test_what_is_private_further_on_counts_too(db, user, talks):
+    long = "水煮鱼怎么做" + "嗯" * 500 + "我得了癌症"
+    talks += [(at(TODAY - DAY), long, "……"), (at(TODAY - DAY), "寿司呢", "……")]
+    model = hears(heard())
+    await night(db, model)
+    assert "水煮鱼" not in str(model.judged[0]) and "寿司" in str(model.judged[0])
+    with db.begin() as s:
+        assert not s.query(Mention).count()
+
+
+async def test_never_on_it_passes_over_nothing(db, talks):
+    talks += [(at(TODAY - DAY), "水煮鱼怎么做", "……")]
+    with db.begin() as s:
+        id = accounts.add_user(s, "小周").id
+        interests.switch(s, id, False)
+        interests.switch(s, id, True)
+    assert await night(db, hears(heard())) == 1
+
+
 async def test_it_gives_up_on_a_piece(db, user, talks):
     talks += [(at(TODAY - DAY), "水煮鱼怎么做", "……")]
     model = FakeModel()

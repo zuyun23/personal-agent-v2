@@ -316,3 +316,9 @@ def test_a_quiet_month_is_no_change():
 async def test_a_missing_bracket_is_asked_for_once_more():
     model = FakeModel(Says("没有什么值得说的"), finds())
     assert not (await notice(model, a_book(*every(12, 9)))).new
+
+
+def test_a_week_has_seven_days():
+    for wrong in ([0, 6], [6, 8]):
+        with pytest.raises(ValueError):
+            Find(words="面馆", weekdays=wrong)

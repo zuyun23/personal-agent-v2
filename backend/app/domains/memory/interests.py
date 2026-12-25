@@ -21,7 +21,7 @@ from app.core.clock import now
 from app.core.dates import short
 from app.core.db import lock_user
 from app.core.errors import NotDone
-from app.domains.memory.listening import AREAS, Said, listen, plain
+from app.domains.memory.listening import AREAS, PRIVATE, Said, listen, plain
 from app.domains.memory.models import Hearing, Mention, Unheard
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking, Chore, Kit
@@ -50,6 +50,8 @@ def is_on(session: Session, user_id: UUID) -> bool:
 def switch(session: Session, user_id: UUID, on: bool) -> None:
     """At first what was said before is read, too. But not what was said while it was off."""
     before = session.get(Hearing, user_id)
+    if before is None and not on:
+        return
     if before and on and not before.on:
         last = chat.exchanges(session, user_id, limit=1)
         before.exchange = last[-1].number if last else before.exchange
@@ -105,7 +107,7 @@ def chores(kit: Kit) -> Sequence[Chore]:
         try:
             if any(one.question for one in lately):
                 heard = await listen(kit.model, _said(lately))
-        except (ModelError, ValueError) as error:
+        except Exception as error:
             away = isinstance(error, ModelError) and not error.its_own
             if away or not await kit.db.run(lambda s: _failed(s, user_id, found[-1].number)):
                 raise
@@ -139,6 +141,8 @@ def chores(kit: Kit) -> Sequence[Chore]:
 def _said(exchanges: Sequence[chat.Exchange]) -> list[Said]:
     said = []
     for n, one in enumerate(exchanges, 1):
+        if one.question and PRIVATE.search(one.question):
+            continue  # All of it is looked at here: further on there is only its beginning.
         if one.question:
             said.append(Said(f"u{n}", one.question[:QUESTION], True))
         if one.answer:

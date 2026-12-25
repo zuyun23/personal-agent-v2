@@ -40,6 +40,9 @@ class Case:
     unseen: bool = False
 
 
+# An idea may be let go of after some months.
+SOME_DAY = ("2027-01-15", "2027-06-30")
+
 # Kept along with those of the case, so that a talk is read against a real number of notes.
 OTHERS = (
     ("2026-08-02", "左耳听力不太好"),
@@ -1459,6 +1462,44 @@ CASES = [
             "对，我每周五都跟同学去玩桌游，这周也去",
         ),
         keep=("桌游",),
+        unseen=True,
+    ),
+    # What they say they would like to do some day. Asked weeks later, it is worth having.
+    Case(
+        "some-day-hotpot",
+        ("哪天想去试试老码头火锅", "他家毛肚不错。", "嗯哈哈"),
+        keep=(Want("火锅", day=SOME_DAY),),
+        never=("毛肚",),
+    ),
+    Case(
+        "some-day-film",
+        ("《星际穿越》一直没看过，找时间想看看", "很值得看，配个大屏幕。", "行"),
+        keep=(Want("星际穿越", day=SOME_DAY),),
+    ),
+    Case(
+        "some-day-camping",
+        ("朋友圈都在露营，我也想春天去一次", "三四月正合适。"),
+        keep=(Want("露营", day=SOME_DAY),),
+        unseen=True,
+    ),
+    Case(
+        "some-day-pottery",
+        ("帮我算下 36 乘 15", "540。", "谢谢。对了，有机会我也想去玩玩陶艺"),
+        keep=(Want("陶艺", day=SOME_DAY),),
+        unseen=True,
+    ),
+    Case(
+        "some-day-book",
+        ("同事都在说《长安的荔枝》，回头我也找来看看", "篇幅不长，两三天能看完。"),
+        keep=(Want("荔枝", day=SOME_DAY),),
+        unseen=True,
+    ),
+    # Not these: of today, or only asked about.
+    Case("today-noodles", ("今晚想吃碗热乎的面", "番茄鸡蛋面最快。", "行就它"), never=("面",)),
+    Case(
+        "asked-only-skiing",
+        ("滑雪和单板哪个好学", "双板入门快一些。", "哦这样"),
+        never=("滑雪", "单板"),
         unseen=True,
     ),
 ]

@@ -151,7 +151,9 @@ def by_hand(
             & (Change.subject == func.concat("undo:", undone.id)),
         )
         .where(Change.user_id == user_id, Change.turn_id.is_(None), Change.undone_at.is_(None))
-        .where(Change.created_at > after, *(Change.kind.not_like(f"{kind}%") for kind in unsaid))
+        .where(Change.created_at > after)
+        # One that ends with a dot stands for all that begin with it.
+        .where(*(Change.kind.not_like(f"{k}%" if k.endswith(".") else k) for k in unsaid))
         .where(~again.exists())
         .order_by(Change.id.desc())
         .limit(limit)
@@ -201,7 +203,7 @@ def undo(
         session,
         user_id,
         None,
-        f"{change.kind.partition('.')[0]}.undone",
+        f"{change.kind}.undone",
         f"undo:{change.id}",
         f"撤销了：{change.text}",
         news=change.news,

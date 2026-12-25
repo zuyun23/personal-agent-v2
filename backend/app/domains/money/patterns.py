@@ -12,7 +12,7 @@ from math import comb
 from statistics import median
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.domains.money.queries import (
     By,
@@ -70,6 +70,12 @@ class Compare(BaseModel):
     before_last: date
     after_first: date
     after_last: date
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "Compare":
+        if self.before_first > self.before_last or self.after_first > self.after_last:
+            raise ValueError("开始的日子晚于结束的日子")
+        return self
 
     @property
     def before(self) -> tuple[date, date]:

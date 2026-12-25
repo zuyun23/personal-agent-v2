@@ -410,7 +410,7 @@ async def test_the_days_of_the_user_are_with_what_is_known(serve, open_page, db,
             with db.begin() as session:
                 notes.add(session, life.someone(session), None, "不吃香菜", said_at=clock.now())
             await page.reload()
-            await expect(known.locator("h2")).to_have_text(["你的日子", "记着的事"])
+            await expect(known.locator("h2")).to_have_text(["你的日子", "常聊到的", "记着的事"])
 
 
 @pytest.mark.parametrize("viewport", [NARROW, {"width": 1280, "height": 720}])

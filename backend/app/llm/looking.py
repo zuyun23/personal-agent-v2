@@ -104,7 +104,8 @@ def _answered(
         number = f"q{len(asked) + 1}"
         asked[number] = call.name, arguments
         result = {"id": number, **result}
-    except ValueError as error:  # A ValidationError is one, too.
+    except (ValueError, ArithmeticError, LookupError) as error:
+        # Whatever it asked for, it can ask better. A ValidationError is a ValueError, too.
         result = {"error": str(error)[:300]}
     content = json.dumps(result, ensure_ascii=False, default=str)
     return {"role": "tool", "tool_call_id": call.id, "content": content}
