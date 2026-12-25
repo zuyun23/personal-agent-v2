@@ -326,6 +326,7 @@ SETTING = [
     # A task can only look and tell: what is to be written down each time is a reminder.
     Try("by-itself-loan", asks("每月十号自动帮我把车贷三千一记到账上"), sets(r"monthly 2027-01-10 \d\d:\d\d")),
     Try("by-itself-class", asks("孩子每周五的兴趣班一百二，以后自动记上"), sets(r"weekly:5 2026-12-25 \d\d:\d\d"), True),
+    Try("riddle", asks("以后每周二晚上八点给我出个谜语"), sets(tasks=[r"weekly:2 2026-12-29 20:00"]), True),
     Try("lunar-ahead", asks("我妈过生日 以后每年提前三天提醒我订蛋糕", known=LUNAR), sets(r"once 2027-03-12 \d\d:\d\d", says="明年|每年|到时"), True),
     Try("offer-no", asks("不用了", ["周五要交季度报告", "知道了。要我周五上午提醒你吗？"]), sets(), True),
 ]  # fmt: skip
