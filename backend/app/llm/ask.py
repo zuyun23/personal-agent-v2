@@ -17,16 +17,23 @@ SECONDS = 240
 
 
 async def ask_json[Shape: BaseModel](
-    model: Model, purpose: str, instructions: str, material: Any, shape: type[Shape]
+    model: Model,
+    purpose: str,
+    instructions: str,
+    material: Any,
+    shape: type[Shape],
+    *,
+    quick: bool = False,
 ) -> Shape:
-    """Asks twice before giving up: now and then a bracket is missing, and the second time not."""
+    """Asks twice before giving up: now and then a bracket is missing, and the second time not.
+    `quick` is for when the user is waiting: asked once, and without thinking."""
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps(material, ensure_ascii=False, default=str)},
     ]
-    for last in (False, True):
+    for last in (True,) if quick else (False, True):
         try:
-            answer = await model.stream(messages, as_json=True, purpose=purpose)
+            answer = await model.stream(messages, as_json=True, think=not quick, purpose=purpose)
             text = answer.text.strip()
             if text.startswith("```"):
                 text = text.strip("`").removeprefix("json").strip()

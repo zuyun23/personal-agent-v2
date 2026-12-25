@@ -597,7 +597,10 @@ async def test_what_it_claims_is_made_true(serve):
         Says("记好了。"),
         ModelError("away", again=False),
     ]
-    async with serve(FakeModel(*script), [domain()]) as device:
+    model = FakeModel(*script)
+    noted = [{"words": "记好了"}]
+    model.claims = [noted, [noted[0] | {"by": "D1"}], [{"words": "已经改好了"}], noted, [], noted]
+    async with serve(model, [domain()]) as device:
         first = (await device.ask("午饭花了25"))[-1]["message"]
         assert first["text"] == "午饭 25 元记好了。" and len(first["receipts"]) == 1
         second = (await device.ask("昨天那笔改了吗"))[-1]["message"]

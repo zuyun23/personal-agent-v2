@@ -113,6 +113,10 @@ class FakeModel:
         # What it sees on pictures, and how it was asked.
         self.sees: list[str | Says | ModelError] = []
         self.looked: list[list[dict]] = []
+        # What it finds said to be done in each answer, and what it was given to look at. By
+        # itself it finds nothing.
+        self.claims: list[list[dict] | ModelError] = []
+        self.checked: list[dict] = []
 
     async def stream(
         self,
@@ -132,6 +136,13 @@ class FakeModel:
             if isinstance(seen, ModelError):
                 raise seen
             return await self.say(seen if isinstance(seen, Says) else Says(seen), on_text)
+        if purpose == "check answer":
+            assert as_json and not think
+            self.checked.append(json.loads(messages[-1]["content"]))
+            found = self.claims.pop(0) if self.claims else []
+            if isinstance(found, ModelError):
+                raise found
+            return Answer(json.dumps({"claims": found}), "", [], "stop", {})
         if as_json:
             return self.judge(purpose, json.loads(messages[-1]["content"]))
         self.asked.append(json.loads(json.dumps(list(messages))))

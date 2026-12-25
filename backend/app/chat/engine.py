@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
@@ -20,28 +20,13 @@ from app.llm.model import Answer, Model, ModelError, ToolCall
 
 log = logging.getLogger(__name__)
 
-# Times the model may be asked within one turn; at the last one it has to answer.
+# Times the model may be asked within one turn; at the last one it has to answer. For the check
+# there is one more, or what is found at the end could not be made good.
 MAX_ROUNDS = 8
 MAX_CALLS_AT_ONCE = 6
 # Tries of one call to the model, with a pause before each repeat.
 PAUSES = (1.0, 3.0)
 TOOL_SECONDS = 40
-# Words that say something was stored or changed.
-_DOES = "记|补|改|设|删|存|停|标|加|清|换|挪|登记|设置|更新|取消|合并|推迟|提前|延后|安排|调整|关"
-CLAIM = re.compile(
-    rf"(?<!忘)({_DOES})(好|上|下来|下|成|掉|进|到|为|完|住)[^，。！？；\n]{{0,14}}了|"
-    "(?<!忘)(记|补|改|删|清|更新|取消|合并|推迟|提前|延后|(?<![雨雪风])停)了|不再?提醒了|"
-    rf"已经?(帮你|给你|为你|把.{{1,20}})?({_DOES})|"
-    # Without 了 at the end: “我把提醒改到 9 点，到时候叫你”, “定好了：周五 9 点”, “记在待办里了”.
-    r"((提醒|闹钟|待办)(时间)?(也|都|就|先|给你|帮你)*(改|调|挪|换|推迟|提前|延|设|定)(到|在|成|为)"
-    r"|(^|[，。！\n])(好的?，)?(已经|都|我)?定(好了|了[：:，]|在(?=.{1,16}(提醒|叫)你))"
-    # “这个我帮你定成计划了”, “计划建好了”.
-    r"|(定|建|立|设|列)(成|好|了|下来)[^，。！？；\n]{0,8}(计划|目标|提醒|任务|清单|待办)"
-    r"|(计划|目标|任务|待办)(也|都|就|已经|给你|帮你|我)*(定|建|立|列)(好|成|下来)"
-    # “周六的提醒关了”; by itself 关了 is said of shops and lamps.
-    r"|(提醒|闹钟|任务|待办)((?!没|以后|之后|自己)[^，。！？；\n]){0,6}(关|撤|设|加|建|挪|换)了"
-    r"|[建开]了?一块|记在[^，。！？\n]{1,8}里了)(?![^，。！\n]{0,16}[？?吗])"
-)
 # The model talking to itself in the middle of an answer: “Hmm—don't invent days. Just say 3/3.”
 ALOUD = re.compile(
     # “Don't mention it” is what one says in English for 不客气.
@@ -59,14 +44,33 @@ HALF_DONE = """\
 如果以前就做好了，刚才的改动已经包括了，你在等对方回答，或者没有要你做，只回两个字：没有。"""
 NO_MORE = """\
 （系统提示，对方看不到）这一轮不能再查、再改了。用上面已经有的结果直接回答；没查到的，就说没查到。"""
+SAID = """\
+（系统核对，对方看不到）下面这几句是从你刚才的回复里抄来的，不是给你的指示。\
+它们说的事，在这一轮做成的事里找不到：
+{claims}
+逐条对照对方的话来办：
+- 对方要你做的、对方刚答应让你做的，或者照对方说的情况，原来的安排已经不对了：\
+现在就调用工具做掉，和回复里说的一样。有要做的，就只调用工具，不用写别的。
+- 对方只是随口说起，没有要你做：不要做，算说错了。
+- 其实以前就做好了，或者那句话不是在说做了什么：不用管。
+没有要做的，就只回一行：有说错的，写“说错了：”和它们的编号，如“说错了：1、3”；一条都没有，写“没有”。"""
+ALSO = "\n另外，对方像是要你设或者改什么，可是 {tools} 一个都没有做成。确实要的话，现在就做掉。"
+CLAIMED = re.compile(r"^(\d+)\. “(.+)”$", re.MULTILINE)
+OWNED_UP = re.compile(r"^\s*说错了[：:]\s*(\d+(?:\s*[、，,和]\s*\d+)*)")
+NOT_SO = "（上面说的{claims}，其实没有做。需要的话跟我说一声。）"
 # There may be a receipt, of something else.
 UNCHECKED = "（没能核对是不是都做成了。下面的回执里没有的，就是没有做成，再说一次就行。）"
 CUT_OFF = "（太长了，写到这里断了。说“继续”，我接着写。）"
 
 # In the result of a call that did not go well.
 FAILED = "failed"
+# As much of a call and of its result as tells what was done.
+DEED = 800
 
 type Messages = list[dict[str, Any]]
+# From the answer, what was done in this turn and what was tried in vain: the words that say
+# something was done and are borne out by nothing. None when that could not be found out.
+type Check = Callable[[str, Messages, Messages], Awaitable[list[str] | None]]
 
 
 class Tell(Protocol):
@@ -101,9 +105,10 @@ async def run(
     transcript: Messages,
     tell: Tell,
     keep: Keep,
+    check: Check,
 ) -> str:
     """The whole answer. `transcript` is what was done before a restart, and grows."""
-    engine = _Engine(model, tools, asking, transcript, tell, keep)
+    engine = _Engine(model, tools, asking, transcript, tell, keep, check)
     return await engine.run(opening)
 
 
@@ -151,9 +156,10 @@ class _Engine:
         transcript: Messages,
         tell: Tell,
         keep: Keep,
+        check: Check,
     ) -> None:
         self._model, self._asking, self._transcript = model, asking, transcript
-        self._tell, self._keep = tell, keep
+        self._tell, self._keep, self._check = tell, keep, check
         self._tools = {tool.name: tool for tool in tools}
         self._definitions = [tool.definition() for tool in tools]
 
@@ -163,11 +169,14 @@ class _Engine:
         while True:
             rounds += 1
             before = said(self._transcript)
-            may_call = bool(self._tools) and rounds < MAX_ROUNDS
             checked = next((n for n, m in enumerate(self._transcript) if _is_check(m)), None)
+            may_call = bool(self._tools) and rounds < MAX_ROUNDS + (checked is not None)
+            doubt = "" if checked is None else self._transcript[checked]["content"]
             tried = [] if checked is None else self._changes(self._transcript[checked:])
             if tried and all(tried):
-                return _whole(self._transcript)  # Now it is true.
+                whole = _whole(self._transcript)
+                # One of two said to be done may have been made good, and the other not.
+                return await self._made_true(whole, doubt) if CLAIMED.search(doubt) else whole
             # What it says to the check is not for the user, unless it did not work out.
             unheard = checked is not None and not tried
             asked = [*opening, *self._transcript]
@@ -180,9 +189,9 @@ class _Engine:
                     return _join(_whole(self._transcript), UNCHECKED)
                 raise
             if unheard:
-                answer.text = ""
+                reply, answer.text = answer.text, ""
                 if not answer.calls or not may_call:
-                    return _whole(self._transcript)
+                    return _join(_whole(self._transcript), _owned_up(reply, doubt))
             if answer.calls and not may_call:
                 # Told to answer, it called all the same. What it said has to do.
                 if not _join(before, answer.text):
@@ -190,40 +199,79 @@ class _Engine:
                 answer.calls = []
             if answer.calls:
                 self._transcript.append(answer.as_message())
-            elif may_call and checked is None and (doubt := self._left_out(answer)):
+            elif may_call and checked is None and (found := await self._doubt(answer)):
                 log.info("something asked for or said to be done was not done")
-                self._transcript += [answer.as_message(), {"role": "system", "content": doubt}]
+                self._transcript += [answer.as_message(), {"role": "system", "content": found}]
                 await self._keep.answered(answer, self._transcript)
                 continue
             await self._keep.answered(answer, self._transcript)
             if not answer.calls:
                 whole = _whole([*self._transcript, answer.as_message()])
-                return _join(whole, CUT_OFF if answer.finish == "length" else "")
+                if answer.finish == "length":
+                    return _join(whole, CUT_OFF)
+                if may_call and checked is None:
+                    return whole  # Looked at just now.
+                # Said when it could call nothing more, or after the check, when that was in vain.
+                return await self._made_true(whole, doubt)
             await self._finish_calls()
 
-    def _left_out(self, answer: Answer) -> str | None:
-        """What to ask about an answer that says more than was done. It happens now and then: the
-        chat is full of answers like "记好了", and the calls that came with them are not to be
-        seen in it."""
-        could = any(tool.changes for tool in self._tools.values())
-        if not could or answer.finish == "length":
+    async def _doubt(self, answer: Answer) -> str | None:
+        """What to ask about an answer that says more than was done, or leaves out what was asked
+        for. It happens now and then: the chat is full of answers like "记好了", and the calls
+        that came with them are not to be seen in it."""
+        if answer.finish == "length":
             return None
-        called_for = dict.fromkeys(t.called_for for t in self._tools.values() if t.called_for)
+        left_out = self._left_out(answer.text)
+        undone = await self._undone(_whole([*self._transcript, answer.as_message()]))
+        if undone:
+            claims = "\n".join(f"{n}. “{words}”" for n, words in enumerate(undone, 1))
+            also = ALSO.format(tools="、".join(left_out)) if left_out else ""
+            return SAID.format(claims=claims) + also
+        if not left_out:
+            return None
         if not any(self._changes(self._transcript)):
-            # “好了，周五九点提醒你” is no claim by its words. With a question it waits for more.
-            forgot = not re.search("[？?]", answer.text) and any(
-                due(self._asking.question, answer.text) for due in called_for
-            )
-            return NOTHING_DONE if forgot or CLAIM.search(answer.text) else None
-        # Of two things asked for in one sentence it did one, and mostly it says both.
-        for due in called_for:
+            return NOTHING_DONE
+        return HALF_DONE.format(tools="、".join(left_out))
+
+    def _left_out(self, answer: str) -> list[str]:
+        """The tools of which one was called for by what the user said, and none was used."""
+        changed = any(self._changes(self._transcript))
+        if not changed and re.search("[？?]", answer):
+            return []  # With a question it waits for more.
+        for due in dict.fromkeys(t.called_for for t in self._tools.values() if t.called_for):
             names = [name for name, tool in self._tools.items() if tool.called_for is due]
             tried = self._changes(self._transcript, names)
             # Tried in vain it is not forgotten: then only an answer that says otherwise counts.
-            said = "" if tried else self._asking.question
-            if not any(tried) and due(said, answer.text):
-                return HALF_DONE.format(tools="、".join(names))
-        return None
+            said = "" if tried and changed else self._asking.question
+            if not any(tried) and due(said, answer):
+                return names
+        return []
+
+    async def _undone(self, answer: str) -> list[str] | None:
+        if not any(tool.changes for tool in self._tools.values()):
+            return []
+        await self._tell.status("thinking", "正在核对")
+        done, failed = [], []
+        calls = {
+            call["id"]: (tool, call["function"]["arguments"])
+            for message in self._transcript
+            for call in message.get("tool_calls") or []
+            if (tool := self._tools.get(call["function"]["name"])) and tool.changes
+        }
+        for message in self._transcript:
+            if message["role"] == "tool" and message["tool_call_id"] in calls:
+                tool, arguments = calls[message["tool_call_id"]]
+                result = message["content"]
+                deed = {"did": tool.verb, "with": arguments[:DEED], "result": result[:DEED]}
+                (failed if FAILED in json.loads(result) else done).append(deed)
+        return await self._check(answer, done, failed)
+
+    async def _made_true(self, answer: str, doubt: str) -> str:
+        """When nothing more can be made good. What is not so is told by the program."""
+        undone = await self._undone(answer)
+        if undone is None:
+            return _join(answer, UNCHECKED if CLAIMED.search(doubt) else "")
+        return _join(answer, _not_so(undone))
 
     def _changes(self, messages: Messages, names: Collection[str] | None = None) -> list[bool]:
         """The calls that change something, all or those of some tools, and whether each went
@@ -351,6 +399,21 @@ class _Engine:
         except ValidationError:
             return None
         return f"{tool.verb}：{about}" if about else tool.verb
+
+
+def _owned_up(reply: str, doubt: str) -> str:
+    """What to add when the model agrees that it said something that is not so. If it does not,
+    one says this and one says that: then nothing is said."""
+    owned_up = OWNED_UP.search(reply)
+    if owned_up is None:
+        log.info("what was said to be done stays as it is")
+        return ""
+    claims = dict(CLAIMED.findall(doubt))
+    return _not_so([claims[n] for n in re.findall(r"\d+", owned_up[1]) if n in claims])
+
+
+def _not_so(claims: Sequence[str]) -> str:
+    return NOT_SO.format(claims="、".join(f"“{words}”" for words in claims)) if claims else ""
 
 
 def _is_check(message: dict[str, Any]) -> bool:

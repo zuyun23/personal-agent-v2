@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.chat import context, engine, pictures, store
+from app.chat.claims import Checker
 from app.chat.events import Teller
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
@@ -75,15 +76,27 @@ class Turn:
         tools = [] if self._work.already_done else self._tools
         if self._work.unasked:
             tools = [tool for tool in tools if not tool.changes]
+        known = await self._db.run(self._known)
+        question = self._work.question
+        said = "\n".join((question.text, *question.pictures))
+        before = [line.text for line in self._work.earlier if line.role == "assistant"][-1:]
+        checker = Checker(self._model, said, "".join(before), known)
         opening = context.messages(
             self._work,
             [tool.verb for tool in tools],
             [domain.guide for domain in self._domains if domain.guide],
-            await self._db.run(self._known),
+            known,
         )
         try:
             answer = await engine.run(
-                self._model, tools, self._asking, opening, self._transcript, self._tell, self
+                self._model,
+                tools,
+                self._asking,
+                opening,
+                self._transcript,
+                self._tell,
+                self,
+                checker.undone,
             )
         except ModelError:
             if not self._work.already_done:

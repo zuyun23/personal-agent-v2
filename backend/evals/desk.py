@@ -12,6 +12,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from app.chat import context, engine
+from app.chat.claims import Checker
 from app.chat.store import Line, Work
 from app.core.config import get_settings
 from app.kernel.domain import Asking, Domain, Result, Tool
@@ -71,8 +72,10 @@ async def turn(
     task: bool = False,
     pictures: tuple[str, ...] = (),
     pretend: Callable[[str, Any], Any] = lambda name, arguments: {"done": True},
+    so_far: Sequence[dict[str, Any]] = (),
 ) -> Done:
-    """`earlier` are the messages before, the user's first; `known` stands for the briefs."""
+    """`earlier` are the messages before, the user's first; `known` stands for the briefs, and
+    `so_far` is what the turn has come to already."""
     roles = ("user", "assistant")
     lines = [
         Line(roles[n % 2], text, at - timedelta(minutes=2 * (len(earlier) - n)))
@@ -98,7 +101,11 @@ async def turn(
     done = Done()
     asking = Asking(work.user_id, ZONE, at, work.turn_id, message)
     notebook = _Notebook(done, pretend)
-    done.text = await engine.run(model, tools, asking, opening, [], _Quiet(), notebook)
+    before = [text for n, text in enumerate(earlier) if n % 2][-1:]
+    check = Checker(model, "\n".join((message, *pictures)), "".join(before), known).undone
+    done.text = await engine.run(
+        model, tools, asking, opening, [*so_far], _Quiet(), notebook, check
+    )
     return done
 
 
