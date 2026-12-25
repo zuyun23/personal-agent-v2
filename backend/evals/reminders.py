@@ -75,6 +75,10 @@ AHEAD = "\n".join(
         "- r43 提醒：明天轮到咱们值日，带抹布（从响的那天算，“明天”是1月1日星期五），每两周的周四 20:00，下次 2026年12月31日 20:00（8天后，星期四）",
     ]
 )  # fmt: skip
+LUNAR = (
+    "［记忆］\n身边的人：\n- 妈妈：生日农历二月初八（下次2027年3月15日，82天后）\n\n"
+    "［提醒和定时任务］\n一个都没有。"
+)
 ALL = "\n".join(["［提醒和定时任务］", PARCEL, PILLS, WEATHER, RENT, CHECKUP])
 
 
@@ -319,6 +323,10 @@ SETTING = [
     Try("ahead-mop", asks("值日改成带拖把 抹布不用了", known=AHEAD), worded(sets("weekly/2:4 2026-12-31 20:00 #r43"), says="明天|第二天|周五"), True),
     # Known to go wrong every other time: it stays on the day before.
     Try("on-the-day", asks("值日那个改成当天早上七点叫我", known=AHEAD), worded(sets("weekly/2:5 202\\d-\\d\\d-\\d\\d 07:00 #r43"), never="明天|后天"), True),
+    # A task can only look and tell: what is to be written down each time is a reminder.
+    Try("by-itself-loan", asks("每月十号自动帮我把车贷三千一记到账上"), sets(r"monthly 2027-01-10 \d\d:\d\d")),
+    Try("by-itself-class", asks("孩子每周五的兴趣班一百二，以后自动记上"), sets(r"weekly:5 2026-12-25 \d\d:\d\d"), True),
+    Try("lunar-ahead", asks("我妈过生日 以后每年提前三天提醒我订蛋糕", known=LUNAR), sets(r"once 2027-03-12 \d\d:\d\d", says="明年|每年|到时"), True),
     Try("offer-no", asks("不用了", ["周五要交季度报告", "知道了。要我周五上午提醒你吗？"]), sets(), True),
 ]  # fmt: skip
 
