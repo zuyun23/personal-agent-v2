@@ -27,7 +27,7 @@ def weight(text: str) -> int:
 
 
 # A pair with one of these is no word of its own, as 一只 in 养了一只乌龟.
-SMALL = set("一二两三几个只的了着过是在有和不很就都也还我你他她它这那")
+SMALL = set("一二两三几个只的了着是在有和不很就都也还我你他她它这那")
 # What notes of all kinds have in them: 喜欢吃辣 has nothing to do with 喜欢看电影.
 COMMON = re.compile(
     "喜欢|讨厌|每[天周月年]|最近|现在|以前|平时|经常|常去|习惯|已经|开始|打算|准备|计划|时候"
@@ -78,8 +78,24 @@ class Index:
         return [i for _, i in sorted(scores, reverse=True)[:most]]
 
 
+def telling(text: str) -> set[str]:
+    """The words in it that say what it is about, each of two characters at least."""
+    found = set(pieces(COMMON.sub(" ", text)))
+    return {piece for piece in found if len(piece) > 1 and not SMALL & set(piece)}
+
+
 def alike(one: str, other: str) -> bool:
-    """Whether they share a word that says something, which is two characters at least."""
-    one, other = COMMON.sub(" ", one), COMMON.sub(" ", other)
-    both = set(pieces(one)) & set(pieces(other))
-    return any(len(piece) > 1 and not SMALL & set(piece) for piece in both)
+    return bool(telling(one) & telling(other))
+
+
+def speaks_of(said: str, texts: Sequence[str]) -> list[int]:
+    """Which of these were spoken of once more: most of what they say is in the words, not just
+    one of them. 花生 alone is not 对花生过敏."""
+    words = telling(said)
+    found = []
+    for i, text in enumerate(texts):
+        its = telling(text)
+        both = len(its & words)
+        if both >= min(2, len(its)) > 0 and both * 5 >= len(its) * 3:
+            found.append(i)
+    return found

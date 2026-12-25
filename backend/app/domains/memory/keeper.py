@@ -263,6 +263,10 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 notes.end(session, unread.user_id, turn_id, note, quote=e.quote or "")
             else:
                 notes.doubt(session, unread.user_id, turn_id, note)
+    # What is left of them still holds.
+    for passage in unread.material.passages:
+        if passage.by_user:
+            notes.heard_again(list(known.values()), passage.text, unread.source(passage.ref)[1])
 
 
 def _keep_person(session: Session, unread: _Unread, new: NewPerson) -> None:

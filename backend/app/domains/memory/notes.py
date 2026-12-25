@@ -14,7 +14,7 @@ from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
-from app.domains.memory.finding import Index, alike, weight
+from app.domains.memory.finding import Index, alike, speaks_of, weight
 from app.domains.memory.models import (
     MERGED,
     NOTE,
@@ -397,6 +397,13 @@ def line(note: Note, zone: ZoneInfo, today: date) -> str:
 
 def _heard(note: Note) -> datetime:
     return note.last_said_at or note.said_at
+
+
+def heard_again(rows: Sequence[Note], said: str, at: datetime) -> None:
+    """The user came back to some of these by themselves, so they count as new. Only the user's
+    words do that: going by what the assistant uses, what is shown would be shown ever more."""
+    for i in speaks_of(said, [note.text for note in rows]):
+        rows[i].last_said_at = max(at, _heard(rows[i]))
 
 
 def shown(session: Session, asking: Asking, rows: Sequence[Note]) -> list[Note]:

@@ -651,6 +651,45 @@ def test_a_new_note_brings_up_the_old_one_that_was_not_seen(db, user):
         assert "older" not in remember("养了一只乌龟")
 
 
+@pytest.mark.parametrize(
+    "said, text, again",
+    [
+        ("我花生过敏，这个沙茶酱能吃吗", "对花生过敏", True),
+        ("城西那个泳池今天关门了", "常去城西的泳池", True),
+        ("我家也养猫", "养猫", True),
+        ("买点花生回来", "对花生过敏", False),
+        ("最近每天晚上都喜欢看电影", "喜欢晚上去跑步", False),
+        ("妈妈生日送什么", "妈妈对青霉素过敏", False),
+    ],
+)
+def test_what_counts_as_spoken_of_once_more(said, text, again):
+    assert finding.speaks_of(said, [text]) == ([0] if again else [])
+
+
+def test_what_the_user_comes_back_to_is_as_new(db, user):
+    at = clock.now()
+    today, told = at.date(), at - timedelta(days=30)
+    with db.begin() as session:
+        rows = ("常去城西的泳池", "在学尤克里里", "住在南京鼓楼")
+        refs = [f"n{add(session, user, t, said_at=told).before['id']}" for t in rows]
+    seen = dict(zip(refs, rows, strict=True))
+    passages = (
+        Passage("u1", "城西的泳池今天关门，我也不住南京鼓楼了", today),
+        Passage("a1", "那就练练尤克里里，你在学尤克里里", today),
+    )
+    unread = keeper._Unread(
+        user, Material(today, passages), (0, 0), (5, 0), {"u1": (None, at)}, seen
+    )
+    with db.begin() as session:
+        keeper.write(session, unread, Outcome(end=(Ending(note=refs[2], state="ended", ref="u1"),)))
+        found = {n.text: n for n in session.scalars(select(Note).where(Note.user_id == user))}
+        assert found["常去城西的泳池"].last_said_at == at
+        assert found["常去城西的泳池"].said_at == told
+        # Said by the assistant only, and no longer so.
+        assert found["在学尤克里里"].last_said_at is None
+        assert found["住在南京鼓楼"].ended_at and found["住在南京鼓楼"].last_said_at is None
+
+
 def ending(session, change, which="id"):
     note = session.get(Note, change.before[which])
     return note.ended_as, note.replaced_by, note.end_quote
