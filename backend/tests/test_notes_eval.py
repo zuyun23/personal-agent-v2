@@ -26,7 +26,8 @@ def right(id):
 
 
 def ends(id):
-    return tuple(Ending(note=f"n{n + 5}", state="ended") for n in BY_ID[id].end)
+    over = [(n, None) for n in BY_ID[id].end] + list(BY_ID[id].parts)
+    return tuple(Ending(note=f"n{n + 5}", state="ended", left=left) for n, left in over)
 
 
 def faults(id, add=None, end=None, **more):
@@ -84,7 +85,7 @@ def test_ending_what_still_holds_is_noticed(id):
     case = BY_ID[id]
     for n, note in enumerate(material(case).notes):
         its = n - 5 if 5 <= n < 5 + len(case.notes) else None
-        if its in (*case.end, *case.either) and its is not None:
+        if its in (*case.end, *case.either, *(n for n, _ in case.parts)) and its is not None:
             continue
         for state in ("ended", "doubtful"):
             found = faults(id, end=(*ends(id), Ending(note=f"n{n}", state=state)))
@@ -93,6 +94,22 @@ def test_ending_what_still_holds_is_noticed(id):
         left = [end for end in ends(id) if end.note != f"n{n + 5}"]
         for end in (left, [*left, Ending(note=f"n{n + 5}", state="doubtful")]):
             assert "stale" in faults(id, end=tuple(end))
+
+
+@pytest.mark.parametrize("id", [case.id for case in CASES if case.parts])
+def test_the_part_that_still_holds_is_looked_at(id):
+    [(n, part)] = BY_ID[id].parts
+    ended = Ending(note=f"n{n + 5}", state="ended")
+    assert "part" in faults(id, end=(ended,))
+    assert "part" in faults(id, end=(ended.model_copy(update={"left": "别的"}),))
+    assert "stale" in faults(id, end=())
+    # Said once more by itself it is there as well.
+    assert not faults(id, [*right(id), NewNote(text=part)], end=(ended,))
+
+
+def test_what_is_over_leaves_nothing():
+    ended = Ending(note="n5", state="ended", left="教练姓郭")
+    assert "part" in faults("driving", end=(ended,))
 
 
 # Other right words for the same.

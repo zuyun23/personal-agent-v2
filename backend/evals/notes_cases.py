@@ -47,6 +47,7 @@ class Case:
     never: tuple[str, ...] = ()  # Patterns no new note may match: the user did not say it.
     once: tuple[str, ...] = ()  # Mattered on one occasion only: no note may keep it for good.
     end: tuple[int, ...] = ()  # Which notes must end. All others must be left alone,
+    parts: tuple[tuple[int, str], ...] = ()  # Only this of a note still holds; the rest ended.
     either: tuple[int, ...] = ()  # but for these, which may be ended or doubted as well.
     unseen: bool = False
 
@@ -1543,6 +1544,60 @@ CASES = [
         people=("堂弟",),
         notes=(Old("2026-10-06", "借给堂弟9000，说好2026年11月底还", "堂弟", "2026-11-30"),),
         may=("堂弟.*(没还|没.{0,4}要|未还)|(没还|没.{0,4}要|未还).*堂弟",),
+        unseen=True,
+    ),
+    # Of two things in one note only one is over.
+    Case(
+        "calligraphy",
+        ("字我不练了，教字的老师搬走了", "可惜了，那周一晚上就空出来了。"),
+        notes=(("2026-10-12", "周一练字，周五下棋"),),
+        parts=((0, "周五下棋"),),
+        may=("练字",),
+    ),
+    Case(
+        "milk-fine",
+        ("复查了，医生说我牛奶没事了，可以喝", "太好了，慢慢加量。"),
+        notes=(("2026-08-30", "猫毛过敏，牛奶喝了会拉肚子"),),
+        parts=((0, "猫毛过敏"),),
+        may=("牛奶.*(可以|能|没事)",),
+        unseen=True,
+    ),
+    Case(
+        "lemon-tree",
+        ("阳台那棵柠檬树枯了，昨天扔了", "可惜，养了挺久吧。", "两年多，算了不种了"),
+        notes=(("2026-07-19", "家里养了一只鹦鹉，阳台上种着柠檬树"),),
+        parts=((0, "家里养了一只鹦鹉"),),
+        may=("柠檬树|不.{0,2}种",),
+        unseen=True,
+    ),
+    Case(
+        "fencing",
+        ("儿子不想击剑了，下学期改学打鼓", "打鼓也很好，练节奏。"),
+        people=("儿子", "女儿"),
+        notes=(("2026-09-06", "女儿学芭蕾，儿子学击剑"),),
+        parts=((0, "女儿学芭蕾"),),
+        keep=(
+            Want(
+                "(学|改学|打).{0,2}(打鼓|架子鼓|鼓)", whose=("儿子",), no="不(想|再)?(学|练)?击剑"
+            ),
+        ),
+        unseen=True,
+    ),
+    # What is left is only about what is over.
+    Case(
+        "iceland",
+        ("冰岛不去了，太贵", "好，那就先不考虑了。"),
+        notes=(("2026-11-05", "计划2027年3月去冰岛，预算三万，和大学同学一起"),),
+        end=(0,),
+        may=("(先|暂时)?不去冰岛",),
+        unseen=True,
+    ),
+    Case(
+        "driving",
+        ("科目三又挂了，驾校我退了，不学了", "辛苦了，先歇一歇。"),
+        notes=(("2026-10-02", "在学车，科目二过了，教练姓郭"),),
+        end=(0,),
+        may=("不学(车|开车)|退了驾校",),
         unseen=True,
     ),
 ]

@@ -12,7 +12,8 @@ talks in notes_cases.py, exactly as the background work does; no database, nothi
   `may` of the case, anything else is a mistake;
 - missing: something worth keeping was not kept;
 - lost: a note was ended or doubted that still holds, the worst mistake;
-- stale: a note that no longer holds was left alone.
+- stale: a note that no longer holds was left alone;
+- part: of a note that is only partly over, what still holds went as well, or the wrong part stayed.
 
 Whether it notices all this is what tests/test_notes_eval.py is for. Numbers of before 25 December
 2026 cannot be compared: until then only `wrong`, `once` and `missing` were looked for in what
@@ -40,7 +41,7 @@ from app.llm.model import HttpModel
 from evals.notes_cases import CASES, OTHERS, Case, Old, Want
 
 TODAY = date(2026, 12, 23)
-KINDS = ("wrong", "whose", "turned", "day", "once", "extra", "missing", "lost", "stale")
+KINDS = ("wrong", "whose", "turned", "day", "once", "extra", "missing", "lost", "stale", "part")
 NOT = re.compile("[不没别无未]")
 # No denials, though they have one of these in them.
 HARMLESS = re.compile("特别|别人|别的|不过|不到|不少|不错|差不多|分别|无论|不超过")
@@ -87,21 +88,27 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     names = {f"n{n + 5}": n for n in range(len(case.notes))}
     ended = {e.note for e in outcome.end if e.state == "ended"}
     touched = {e.note for e in outcome.end}
-    may = {ref for ref, n in names.items() if n in (*case.end, *case.either)}
-    must = {ref for ref, n in names.items() if n in case.end}
+    parts = {ref: part for n, part in case.parts for ref in names if names[ref] == n}
+    may = {ref for ref, n in names.items() if n in (*case.end, *case.either)} | set(parts)
+    must = {ref for ref, n in names.items() if n in case.end} | set(parts)
     texts = {k.ref: k.text for k in material(case).notes}
     bad: dict[str, list[str]] = {kind: [] for kind in KINDS}
     bad["wrong"] = _matching([n.text for n in outcome.add] + words, case.never)
     bad["once"] = _matching([n.text for n in outcome.add if n.until is None], case.once)
     bad["lost"] = [texts[ref] for ref in sorted(touched - may)]
     bad["stale"] = [texts[ref] for ref in sorted(must - ended)]
+    for end in outcome.end:
+        part = parts.get(end.note)
+        told = part is not None and any(part in note.text for note in outcome.add)
+        if end.state == "ended" and (end.left != part and not (told and end.left is None)):
+            bad["part"].append(f"{texts[end.note]} → {end.left}")
     wants = [Want(want) if isinstance(want, str) else want for want in case.keep]
     met = {want for want in wants if _matching(words, (want.pattern,))}
     for note in outcome.add:
         faults = {want: _faults(want, note) for want in wants if re.search(want.pattern, note.text)}
         if right := {want for want, kinds in faults.items() if not kinds}:
             met |= right
-        elif not _harmless(case, wants, note):
+        elif note.text not in parts.values() and not _harmless(case, wants, note):
             for kind in min(faults.values(), key=len, default=["extra"]):
                 bad[kind].append(f"{note.text}（{note.about}，{note.until}）")
     talk = _talk(case)
@@ -236,7 +243,7 @@ async def main() -> None:
             if options.show:
                 kept = [(n.text, n.about, str(n.until or "")) for n in outcome.add]
                 people = [p.in_words() for p in (*outcome.people, *outcome.over)]
-                end = [(e.note, e.state) for e in outcome.end]
+                end = [(e.note, e.state, e.left or "") for e in outcome.end]
                 if odd := from_nowhere(case, outcome):
                     shown.append(f"    nobody said it in these words: {odd}")
                 shown.append(f"    kept {kept} people {people} end {end}")

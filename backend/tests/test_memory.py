@@ -26,6 +26,7 @@ from app.domains.memory.reader import (
     NewNote,
     Outcome,
     Passage,
+    _rest,
     read,
 )
 from app.kernel import changes
@@ -905,6 +906,111 @@ async def test_it_was_about_someone_else(db, user, sure):
         if sure:
             done = session.scalars(select(Change).order_by(Change.id.desc())).first()
             assert done.text == "改了：对花生过敏，说的不是你，是妈妈"
+
+
+@pytest.mark.parametrize(
+    ("text", "left", "stays"),
+    [
+        ("周一练字，周五下棋", "周五下棋", "周五下棋"),
+        ("猫毛过敏；牛奶喝了会拉肚子。不吃香菜", "猫毛过敏，不吃香菜", "猫毛过敏，不吃香菜"),
+        # Not whole parts of it: one word less can turn it round.
+        ("不能吃海鲜，花生也不行", "能吃海鲜", None),
+        ("对虾、蟹过敏", "对蟹过敏", None),
+        ("周一练字，周五下棋", "周五下象棋", None),
+        ("周一练字，周五下棋", "周一练字，周五下棋", None),
+        # What is left leans on what goes.
+        ("除了周末，每天跑步", "每天跑步", None),
+        ("要是升职，就换车", "就换车", None),
+        ("妈妈膝盖不好，爱吃甜的", "爱吃甜的", None),
+        ("朵朵学画画，每周六上课", "每周六上课", None),
+        ("朵朵学画画，朵朵周日游泳", "朵朵周日游泳", "朵朵周日游泳"),
+    ],
+)
+def test_what_is_left_of_a_note(text, left, stays):
+    material = Material(TODAY, (), people=("朵朵（女儿）生日3月8日",))
+    assert _rest(Kept("n1", text, TODAY), left, material) == stays
+    # Of someone it is about there is no doubt who is meant.
+    if stays is None and "膝盖" in text:
+        assert _rest(Kept("n1", "膝盖不好，爱吃甜的", TODAY, "妈妈"), left, material) == left
+
+
+@pytest.mark.parametrize(
+    ("add", "left", "want", "receipts"),
+    [
+        (
+            [],
+            "女儿学芭蕾",
+            {"女儿学芭蕾": "家里"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾"],
+        ),
+        # What takes the place of the part that is over is a note of its own.
+        (
+            ["儿子学打鼓"],
+            "女儿学芭蕾",
+            {"女儿学芭蕾": "家里", "儿子学打鼓": "说"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾", "记下：儿子学打鼓"],
+        ),
+        # The new one says all of it.
+        (
+            ["女儿学芭蕾，儿子学打鼓"],
+            "女儿学芭蕾",
+            {"女儿学芭蕾，儿子学打鼓": "说"},
+            ["改了：女儿学芭蕾，儿子学击剑 → 女儿学芭蕾，儿子学打鼓"],
+        ),
+        (
+            [],
+            "儿子学剑",
+            {"女儿学芭蕾，儿子学击剑": "家里"},
+            ["可能已经变了：女儿学芭蕾，儿子学击剑"],
+        ),
+    ],
+)
+async def test_only_a_part_is_over(db, user, add, left, want, receipts):
+    old, said = "女儿学芭蕾，儿子学击剑", "儿子不学击剑了，改学打鼓"
+    today = clock.now().date()
+    with db.begin() as session:
+        lock_user(session, user)
+        made = notes.add(session, user, None, old, said_at=clock.now(), quote="家里")
+        ref = f"n{made.before['id']}"
+    model = FakeModel()
+    end = {"note": ref, "state": "ended", "ref": "u1", "quote": said}
+    new = [{"text": text, "ref": "u1", "quote": said, "replaces": ref} for text in add]
+    model.finds["read notes"] = [{"end": [end], "add": new}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "left": left}]}]
+    model.finds["check new notes"] = [fine()]
+    material = Material(today, (Passage("u1", said, today),), (Kept(ref, old, today),))
+    outcome = await read(model, material)
+    [claim] = next(asked for purpose, asked in model.judged if purpose == "check ended notes")[
+        "claims"
+    ]
+    assert claim.get("new") == (add[0] if add else None)
+    sources = {"u1": (None, clock.now() + timedelta(minutes=1))}
+    unread = keeper._Unread(user, material, (0, 0), (5, 0), sources, {ref: old})
+    with db.begin() as session:
+        keeper.write(session, unread, outcome)
+        rows = notes.current(session, user, today)
+        assert {n.text: "家里" if n.quote == "家里" else "说" for n in rows} == want
+        assert len({notes.root(n) for n in rows}) == len(rows)
+        written = session.scalars(select(Change).order_by(Change.id)).all()[1:]
+        assert [change.text for change in written] == receipts
+        for change in reversed(written):
+            changes.undo(session, user, change.id, UNDO)
+        [note] = notes.current(session, user, today)
+        assert note.text == old and note.doubted_at is None
+
+
+def test_a_part_keeps_whom_it_is_about_and_its_day_if_it_names_it(db, user):
+    until = (clock.now() + timedelta(days=9)).date()
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈")
+        text = f"每天吃中药，{until.month}月{until.day}日体检"
+        made = add(session, user, text, about="妈妈", until=until)
+        note = session.get(Note, made.before["id"])
+        day = session.get(Note, notes.cut(session, user, None, note, text[6:]).before["id"])
+        assert (day.until, day.person_id) == (until, note.person_id)
+        other = session.get(Note, add(session, user, text, about="妈妈", until=until).before["id"])
+        every = session.get(Note, notes.cut(session, user, None, other, "每天吃中药").before["id"])
+        assert (every.until, every.person_id) == (None, note.person_id)
 
 
 async def test_nor_for_something_the_user_took_back(db, user):

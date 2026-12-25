@@ -24,7 +24,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from app.core.dates import WEEKDAYS, Yearly
 from app.domains.memory.models import NOTE
-from app.domains.memory.people import is_user, tidy
+from app.domains.memory.people import SAME, SOMEBODY, is_user, tidy
 from app.domains.memory.prompts import CHECK_END, CHECK_NEW, READ
 from app.llm.ask import ask_json
 from app.llm.model import Model
@@ -34,6 +34,9 @@ DONE = "done"
 UNDATED = timedelta(days=60)
 # More than this at once is more likely a misreading than news.
 MOST_ENDED = 5
+# Where a note can be taken apart, and what ties a part to the others.
+PARTS = re.compile("[，,；;。]")
+BOUND = re.compile("如果|要是|除|只要|的话")
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,8 @@ class Ending(BaseModel):
     quote: str | None = ""
     # The model did not say it: something is to take the place of the note.
     implied: bool = False
+    # Of a note that says several things, what still holds. Found by the check.
+    left: str | None = None
 
 
 class Read(BaseModel):
@@ -172,6 +177,7 @@ class _Findings(BaseModel):
 class _Claim(BaseModel):
     id: int
     shows: bool = False
+    left: Annotated[str | None, BeforeValidator(_text)] = None
 
 
 class _Claims(BaseModel):
@@ -192,7 +198,7 @@ async def read(model: Model, material: Material) -> Outcome:
     found = await ask_json(model, "read notes", READ, _as_data(material), Read)
     sound = _with_real_quotes(material, found)
     end, (add, people) = await asyncio.gather(
-        _check_endings(model, material, sound.end), _check_new(model, material, sound)
+        _check_endings(model, material, sound), _check_new(model, material, sound)
     )
     # Not checked a second time: the day has to be there, and the user can undo it.
     return Outcome(settled(end, add), add, people, tuple(sound.over), found)
@@ -200,14 +206,17 @@ async def read(model: Model, material: Material) -> Outcome:
 
 def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
     """A note that was to make way for another, which then was not kept, is only in doubt: ended,
-    there would be nothing left of either."""
-    replaced = {note.replaces for note in add}
-    return tuple(
-        ending.model_copy(update={"state": "doubtful"})
-        if ending.implied and ending.note not in replaced
-        else ending
-        for ending in end
-    )
+    there would be nothing left of either. And what the other one says as well is not left."""
+    new = {note.replaces: _plain(note.text) for note in add}
+
+    def one(ending: Ending) -> Ending:
+        if ending.implied and ending.note not in new:
+            return ending.model_copy(update={"state": "doubtful", "left": None})
+        if ending.left and _plain(ending.left) in new.get(ending.note, ""):
+            return ending.model_copy(update={"left": None})
+        return ending
+
+    return tuple(map(one, end))
 
 
 def _as_data(material: Material) -> dict[str, Any]:
@@ -279,33 +288,63 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
     return Read(end=end, add=add, people=people, over=[o for o in found.over if real(o)])
 
 
-async def _check_endings(
-    model: Model, material: Material, endings: Sequence[Ending]
-) -> tuple[Ending, ...]:
-    if not endings:
+async def _check_endings(model: Model, material: Material, found: Read) -> tuple[Ending, ...]:
+    if not (endings := found.end):
         return ()
-    texts = {n.ref: n.text for n in material.notes}
+    known = {n.ref: n for n in material.notes}
+    new = {n.replaces: n.text for n in found.add if n.replaces}
     claims = [
-        {"id": n, "note": texts[e.note]}
+        {"id": n, "note": known[e.note].text}
+        | ({"new": new[e.note]} if e.note in new else {})
         | ({"words": e.quote} if e.quote else {"done": material.done})
         for n, e in enumerate(endings, 1)
     ]
     chat = [_passage(p) for p in material.passages]
     asked = {"chat": chat, "record": [*material.people, *material.record], "claims": claims}
     shown = {
-        c.id
+        c.id: c
         for c in (await ask_json(model, "check ended notes", CHECK_END, asked, _Claims)).claims
         if c.shows
     }
     ended = 0
     kept = []
     for n, ending in enumerate(endings, 1):
-        if n in shown:
-            ended += ending.state == "ended"
-            if ended > MOST_ENDED:
-                ending = ending.model_copy(update={"state": "doubtful"})
-            kept.append(ending)
+        if n not in shown:
+            continue
+        more: dict[str, Any] = {}
+        if ending.state == "ended" and shown[n].left:
+            left = _rest(known[ending.note], shown[n].left, material)
+            more = {"left": left} if left else {"state": "doubtful"}
+        elif ending.state == "ended":
+            ended += 1
+            more = {"state": "doubtful"} if ended > MOST_ENDED else {}
+        kept.append(ending.model_copy(update=more))
     return tuple(kept)
+
+
+def _rest(note: Kept, left: str, material: Material) -> str | None:
+    """What is left of a note, if that is some whole parts of it and stands by itself. Leaving out
+    single words can turn it round: “不能吃海鲜，花生也不行”."""
+    parts = [part.strip() for part in PARTS.split(note.text) if part.strip()]
+    wanted = [_plain(part) for part in PARTS.split(left) if part.strip()]
+    stay, go = [], []
+    for part in parts:
+        if wanted and _plain(part) == wanted[0]:
+            wanted.pop(0)
+            stay.append(part)
+        else:
+            go.append(part)
+    if wanted or not stay or not go or any(BOUND.search(part) for part in go):
+        return None
+    if note.about is None:
+        # “妈妈膝盖不好，爱吃甜的”: without the first, it would be the user who does.
+        names = {re.split("（|生日|结婚|纪念", line)[0] for line in material.people}
+        names = (names | set(SAME) | SOMEBODY) - {""}
+        if any(n in part for n in names for part in go) and not any(
+            n in part for n in names for part in stay
+        ):
+            return None
+    return "，".join(stay)
 
 
 async def _check_new(

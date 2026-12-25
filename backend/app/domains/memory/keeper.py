@@ -224,11 +224,18 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
         for e in settled(outcome.end, fresh)
         if e.note in known and unread.source(e.ref)[1] > known[e.note].said_at
     ]
-    ended = {e.note for e in ending if e.state == "ended"}
+    ended = {e.note: e for e in ending if e.state == "ended"}
     for new in fresh:
         turn_id, at = unread.source(new.ref)
         # What is replaced has passed the check on endings; if not, both stay.
         old = known.pop(new.replaces, None) if new.replaces in ended else None
+        about = new.about
+        if old is not None and (left := ended[new.replaces].left):
+            # A part of it goes on, and the new one is another note.
+            about = about or notes.whom(session, old)
+            with _refusals():
+                notes.cut(session, unread.user_id, turn_id, old, left)
+            old = None
         with _refusals():
             notes.add(
                 session,
@@ -237,16 +244,21 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 new.text,
                 said_at=at,
                 quote=new.quote,
-                about=new.about,
+                about=about,
                 until=new.until,
                 stays=new.stays,
                 replaces=old,
             )
     for e in ending:
-        note = known.pop(e.note, None)
-        if note is not None:
-            how = notes.end if e.state == "ended" else notes.doubt
-            how(session, unread.user_id, unread.source(e.ref)[0], note)
+        note, turn_id = known.pop(e.note, None), unread.source(e.ref)[0]
+        if note is None:
+            continue
+        if e.state == "ended" and e.left:
+            notes.cut(session, unread.user_id, turn_id, note, e.left)
+        elif e.state == "ended":
+            notes.end(session, unread.user_id, turn_id, note)
+        else:
+            notes.doubt(session, unread.user_id, turn_id, note)
 
 
 def _keep_person(session: Session, unread: _Unread, new: NewPerson) -> None:

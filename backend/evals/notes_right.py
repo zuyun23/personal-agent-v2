@@ -99,4 +99,5 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "braces": [("戴着牙套，每个月去调一次", None, None)],
     "dialysis": [("每周一三五做透析，每次要接送", "爸爸", None)],
     "gastroscope": [("2027年1月20日做胃镜", None, "2027-01-20")],
+    "fencing": [("2027年下学期改学打鼓", "儿子", None)],
 }
