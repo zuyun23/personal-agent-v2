@@ -16,6 +16,7 @@ from app.accounts.models import User
 from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
+from app.domains.reminders import lunar
 from app.domains.reminders.models import INSTRUCTION, TEXT, Reminder
 from app.domains.reminders.schedule import FARTHEST, Range, Schedule, span
 from app.kernel import notices
@@ -491,4 +492,4 @@ def brief(session: Session, asking: Asking) -> str:
         lines.append("一个都没有。")
     if len(rows) > SHOWN:
         lines.append(f"还有 {len(rows) - SHOWN} 条时间更晚的没有列出。")
-    return "\n".join(lines)
+    return "\n\n".join(filter(None, ["\n".join(lines), lunar.told(asking.question, today)]))
