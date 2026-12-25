@@ -1,0 +1,254 @@
+"""How well does the assistant remember, against other ways to do it? From backend/:
+
+    C="uv run --with numpy --with tokenizers python -m evals.compare"
+    $C check PEOPLE                     what is wrong with how they were written; asks no model
+    $C run NAME PEOPLE --size 100 --ways ours,pieces --dollars 2
+    $C sheet NAME                       files for two judges, who write a01.json and b01.json
+    $C score NAME                       what they came to
+
+PEOPLE is a folder with a file for each and filler.json. All of it stays in data/, which is not
+published. `run` goes on where it was stopped, and refuses to if anything it depends on has
+changed: numbers of two kinds of people, words or code are not to be mixed. `--dollars` is what
+all runs of that name may cost together, by the list of the provider."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import subprocess
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from alembic.config import Config
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from alembic import command
+from app.core.config import Settings, get_settings
+from app.core.db import Database
+from app.llm.model import HttpModel, Model, ModelError
+from evals.compare import answer, judge, ways, world
+
+HOME = Path(__file__).resolve().parents[3] / "data/compare"
+WAYS = ("told", "recent", "all", "pieces", "notes", "ours")
+
+
+def people(folder: Path) -> tuple[list[world.Person], list[tuple[str, str]]]:
+    filler = [(u, a) for u, a in json.loads((folder / "filler.json").read_text())]
+    found = [world.load(p) for p in sorted(folder.glob("*.json")) if p.name != "filler.json"]
+    return found, filler
+
+
+def print_of(folder: Path, settings: Settings) -> dict[str, str]:
+    """What the numbers depend on."""
+    here = Path(__file__).resolve().parents[2]
+    code = subprocess.run(
+        ["git", "ls-files", "-s", "app", "evals/compare", "uv.lock"],
+        cwd=here, capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    changed = subprocess.run(
+        ["git", "status", "--porcelain", "app", "evals/compare", "uv.lock"],
+        cwd=here, capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    if changed.strip():
+        raise SystemExit("commit first: what is measured has to be found again\n" + changed)
+    written = hashlib.sha256()
+    for path in sorted(folder.glob("*.json")):
+        written.update(path.name.encode() + path.read_bytes())
+    return {
+        "code": hashlib.sha256(code.encode()).hexdigest()[:16],
+        "people": written.hexdigest()[:16],
+        "model": f"{settings.llm_model} {settings.llm_reasoning_effort}",
+    }
+
+
+def database(settings: Settings, name: str) -> Database:
+    """One for each person and size, kept until it is dropped by hand."""
+    url = make_url(settings.database_url).set(database=name)
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        there = "SELECT 1 FROM pg_database WHERE datname = :name"
+        if not connection.scalar(text(there), {"name": name}):
+            connection.execute(text(f'CREATE DATABASE "{name}"'))
+    admin.dispose()
+    config = Config("alembic.ini")
+    config.attributes["url"] = url.render_as_string(False)
+    command.upgrade(config, "head")
+    return Database(url.render_as_string(False))
+
+
+def lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def add(path: Path, row: Mapping[str, Any]) -> None:
+    with path.open("a") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+async def one(
+    way: ways.Way,
+    model: answer.Counted,
+    person: world.Person,
+    talks: list[world.Talk],
+    to: Path,
+) -> None:
+    """One way with one person: all talks first, then each question by itself. What was spent is
+    written down also when it breaks off."""
+    here = {"person": person.id, "size": len(talks), "way": way.name}
+    done = {
+        row["question"] for row in lines(to / "answers.jsonl") if {k: row[k] for k in here} == here
+    }
+    if len(done) == len(person.questions):
+        return
+    seen = model.spent()
+    began = time.monotonic()
+
+    def spend(what: str) -> None:
+        nonlocal seen
+        now = model.spent()
+        used = {k: round(now[k] - seen[k], 6) for k in now}
+        add(to / "spent.jsonl", {**here, "what": what, **used})
+        seen = now
+
+    try:
+        await way.keep(talks)
+        spend("keep")
+        for question in person.questions:
+            if question.id in done:
+                continue
+            found = await answer.ask(model, way, person, question)
+            add(
+                to / "answers.jsonl",
+                {**here, "question": question.id, "kind": question.kind} | found,
+            )
+    finally:
+        spend("ask")
+    print(f"{person.id} {len(talks)} {way.name}: {time.monotonic() - began:.0f} s", flush=True)
+
+
+def made(
+    name: str, person: world.Person, model: Model, settings: Settings, size: int, run: str
+) -> ways.Way:
+    match name:
+        case "told":
+            return ways.Told(person)
+        case "recent":
+            return ways.Recent()
+        case "all":
+            return ways.Everything()
+        case "pieces":
+            from evals.compare.vectors import Bge
+
+            return ways.Pieces(Bge())
+        case "notes" | "ours":
+            db = database(settings, f"agent_compare_{run}_{person.id}_{size}")
+            return ways.Ours(db, model, settings, person, chat=name == "ours")
+    raise SystemExit(f"no such way: {name}")
+
+
+async def run(options: argparse.Namespace, folder: Path) -> None:
+    settings = get_settings()
+    to = HOME / options.name
+    to.mkdir(parents=True, exist_ok=True)
+    now = print_of(folder, settings) | {"folder": str(folder)}
+    if (to / "print.json").exists():
+        was = json.loads((to / "print.json").read_text())
+        if was != now:
+            raise SystemExit(f"something has changed since {options.name} began: {was} {now}")
+    (to / "print.json").write_text(json.dumps(now))
+    all_, filler = people(folder)
+    if found := [f"{p.id}: {fault}" for p in all_ for fault in world.faults(p, filler)]:
+        raise SystemExit("\n".join(found))
+    before = sum(row["cost"] for row in lines(to / "spent.jsonl"))
+    http = HttpModel(
+        settings.llm_base_url,
+        settings.llm_api_key.get_secret_value(),
+        settings.llm_model,
+        effort=settings.llm_reasoning_effort,
+        max_tokens=settings.llm_max_tokens,
+    )
+    model = answer.Counted(http, options.dollars, before)
+    try:
+        for person in all_:
+            if options.only and person.id not in options.only.split(","):
+                continue
+            talks = world.filled(person, filler, options.size)
+            for name in options.ways.split(","):
+                way = made(name, person, model, settings, options.size, options.name)
+                await one(way, model, person, talks, to)
+    except (answer.Enough, ModelError) as reason:
+        print(f"stopped, to go on later: {reason}")
+    finally:
+        await http.close()
+        print(
+            f"spent by {options.name}: {before + model.used['cost']:.3f} dollars, {model.calls} calls now"
+        )
+
+
+def score(to: Path) -> str:
+    folder = Path(json.loads((to / "print.json").read_text())["folder"])
+    questions = {(p.id, q.id): q for p in people(folder)[0] for q in p.questions}
+    said = {
+        (r["person"], r["size"], r["way"], r["question"]): r for r in lines(to / "answers.jsonl")
+    }
+    key = json.loads((to / "sheets/key.json").read_text())
+    a, b = (judge.read(to / "sheets", who, len(key)) for who in "ab")
+    at = {k["n"]: (k["person"], k["size"], k["way"], k["question"]) for k in key}
+    guesses = {
+        n: judge.guess(questions[one[0], one[3]], said[one]["answer"]) for n, one in at.items()
+    }
+    decided = {}
+    if (to / "decided.json").exists():
+        decided = {int(n): v for n, v in json.loads((to / "decided.json").read_text()).items()}
+    found, left, sample = judge.settle(a, b, guesses, decided)
+    rows = [
+        {**k, "kind": questions[k["person"], k["question"]].kind, "verdict": found[k["n"]]}
+        for k in key
+        if k["n"] in found
+    ]
+    text = judge.report(rows)
+    if left:
+        text = f"NOT FINAL: {len(left)} to be decided, in decided.json: {left}\n\n{text}"
+    return f"{text}\n\nread these again although all agree: {sample}"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="evals.compare")
+    parts = parser.add_subparsers(dest="what", required=True)
+    parts.add_parser("check").add_argument("people", type=Path)
+    runs = parts.add_parser("run")
+    runs.add_argument("name")
+    runs.add_argument("people", type=Path)
+    runs.add_argument("--size", type=int, required=True)
+    runs.add_argument("--ways", default=",".join(WAYS))
+    runs.add_argument("--only")
+    runs.add_argument("--dollars", type=float, required=True)
+    sheet = parts.add_parser("sheet")
+    sheet.add_argument("name")
+    sheet.add_argument("--each", type=int, default=60)
+    parts.add_parser("score").add_argument("name")
+    options = parser.parse_args()
+    if options.what == "check":
+        all_, filler = people(options.people)
+        for person in all_:
+            found = world.faults(person, filler)
+            print(f"{person.id}: {len(person.talks)} talks, {len(person.questions)} questions")
+            print("".join(f"  {fault}\n" for fault in found), end="")
+        print(f"{len(filler)} talks of every day")
+    elif options.what == "run":
+        asyncio.run(run(options, options.people.resolve()))
+    elif options.what == "sheet":
+        to = HOME / options.name
+        folder = Path(json.loads((to / "print.json").read_text())["folder"])
+        questions = {(p.id, q.id): q for p in people(folder)[0] for q in p.questions}
+        rows = lines(to / "answers.jsonl")
+        print(judge.sheets(rows, questions, to / "sheets", options.each), "sheets")
+    else:
+        print(score(HOME / options.name))
+
+
+if __name__ == "__main__":
+    main()

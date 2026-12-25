@@ -1,0 +1,224 @@
+"""The ways to remember. Each gets the same talks and brings up something for a question."""
+
+import json
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
+from functools import partial
+from typing import Protocol
+from uuid import NAMESPACE_OID, uuid4, uuid5
+
+from sqlalchemy import select
+
+from app import areas
+from app.accounts import service
+from app.chat.models import MESSAGE_SEQ, Message, Turn
+from app.chat.search import Search, search
+from app.core import clock
+from app.core.config import Settings
+from app.core.db import Database
+from app.core.hub import Hub
+from app.domains.memory import keeper, notes
+from app.kernel.domain import Asking, Kit, agenda, briefs
+from app.llm.model import Model, ModelError
+from evals.compare.world import Person, Question, Talk, sittings
+
+# Characters. What is put next to the question, what one search brings, and how many of those:
+# the same for all. The first is what the notes of the app take when they are full.
+FIRST, EACH, SEARCHES = 6600, 3000, 2
+
+type Embed = Callable[[Sequence[str]], list[list[float]]]
+
+
+class Way(Protocol):
+    name: str
+    # Whether the model may look for more.
+    searches: bool
+
+    async def keep(self, talks: Sequence[Talk]) -> None: ...
+
+    async def brief(self, question: Question, at: datetime) -> str: ...
+
+    async def find(self, words: str, at: datetime) -> str: ...
+
+
+def fitting(pieces: Sequence[str], room: int) -> list[str]:
+    found = []
+    for piece in pieces:
+        room -= len(piece) + 1
+        if room < 0:
+            break
+        found.append(piece)
+    return found
+
+
+class _Plain:
+    searches = False
+
+    async def find(self, words: str, at: datetime) -> str:
+        raise AssertionError("has no search")
+
+
+class Recent(_Plain):
+    """The end of the talks, with the room the others get with all their searches."""
+
+    name = "recent"
+
+    async def keep(self, talks: Sequence[Talk]) -> None:
+        self._talks = [talk.text for talk in talks]
+
+    async def brief(self, question: Question, at: datetime) -> str:
+        return "\n\n".join(fitting(self._talks[::-1], FIRST + SEARCHES * EACH)[::-1])
+
+
+class Everything(_Plain):
+    """All of the talks. Not a rival, only to see what can be reached that way."""
+
+    name = "all"
+
+    async def keep(self, talks: Sequence[Talk]) -> None:
+        self._talks = "\n\n".join(talk.text for talk in talks)
+
+    async def brief(self, question: Question, at: datetime) -> str:
+        return self._talks
+
+
+class Told(_Plain):
+    """The facts themselves. Who is wrong here was asked a bad question."""
+
+    name = "told"
+
+    def __init__(self, person: Person) -> None:
+        self._person = person
+
+    async def keep(self, talks: Sequence[Talk]) -> None: ...
+
+    async def brief(self, question: Question, at: datetime) -> str:
+        return "\n".join(self._person.known(question)) or "没有找到有关的内容。"
+
+
+class Pieces:
+    """Plain retrieval: each question with its answer is a piece, found by what it means."""
+
+    name, searches = "pieces", True
+    LONGEST = 500  # What is longer is cut, with a little of the one before in each.
+    AGAIN = 80
+
+    def __init__(self, embed: Embed) -> None:
+        self._embed = embed
+
+    async def keep(self, talks: Sequence[Talk]) -> None:
+        self._texts = []
+        for talk in talks:
+            step = self.LONGEST - self.AGAIN
+            text = talk.text
+            self._texts.append(text[: self.LONGEST])
+            for start in range(step, len(text) - self.AGAIN, step):
+                self._texts.append(f"［{talk.at:%Y-%m-%d}］……{text[start : start + self.LONGEST]}")
+        self._vectors = self._embed(self._texts)
+
+    def _closest(self, words: str, room: int) -> str:
+        [asked] = self._embed([words])
+        near = [sum(a * b for a, b in zip(asked, v, strict=True)) for v in self._vectors]
+        order = sorted(range(len(near)), key=lambda i: near[i], reverse=True)
+        return "\n\n".join(fitting([self._texts[i] for i in order], room))
+
+    async def brief(self, question: Question, at: datetime) -> str:
+        return self._closest(question.ask, FIRST)
+
+    async def find(self, words: str, at: datetime) -> str:
+        return self._closest(words, EACH)
+
+
+class Ours:
+    """The app's own code: its background work reads the talks as if they had been in the app.
+    Only the talks themselves are given, so that all ways remember the same ones."""
+
+    def __init__(
+        self, db: Database, model: Model, settings: Settings, person: Person, chat: bool
+    ) -> None:
+        # With the search in old talks, as in the app; or the notes alone, to see what they do.
+        self.name, self.searches = ("ours", True) if chat else ("notes", False)
+        self._db, self._person = db, person
+        domains = areas.everything(settings)
+        kit = Kit(db, Hub(), model, partial(briefs, domains), partial(agenda, domains))
+        self._keep_notes = keeper.chores(kit)[0]
+
+    async def keep(self, talks: Sequence[Talk]) -> None:
+        """Goes on where it was stopped."""
+        with self._db.begin() as session:
+            name = self._person.id
+            user = service.find(session, name) or service.add_user(
+                session, name, self._person.timezone
+            )
+            self._user = user.id
+        for sitting in sittings(talks):
+            for first in range(0, len(sitting), keeper.MANY):
+                some = sitting[first : first + keeper.MANY]
+                self._store(some)
+                with clock.moved_to(some[-1].at + timedelta(minutes=5)):
+                    await self._read()
+
+    async def _read(self) -> None:
+        """Like the loop of the app: what fails is tried again, until the app passes it over."""
+        while self._waits():
+            try:
+                await self._keep_notes.do(self._user)
+            except ModelError as error:
+                if not error.its_own:
+                    raise
+
+    def _waits(self) -> bool:
+        with self._db.begin() as session:
+            return self._user in self._keep_notes.find(session, clock.now())
+
+    def _store(self, talks: Sequence[Talk]) -> None:
+        with self._db.begin() as session:
+            for talk in talks:
+                same = uuid5(NAMESPACE_OID, f"{self._user} {talk.id}")
+                if session.scalar(select(Message.id).where(Message.client_id == same)):
+                    continue
+                draw = lambda: session.scalar(select(MESSAGE_SEQ.next_value()))  # noqa: E731
+                place = draw()
+                both = []
+                for role, text in (("user", talk.user), ("assistant", talk.assistant)):
+                    both.append(
+                        Message(
+                            id=uuid4(),
+                            seq=place if role == "user" else draw(),
+                            place=place,
+                            user_id=self._user,
+                            role=role,
+                            text=text,
+                            client_id=same if role == "user" else None,
+                            created_at=talk.at,
+                        )
+                    )
+                session.add_all(both)
+                session.flush()
+                session.add(
+                    Turn(
+                        user_id=self._user,
+                        question_id=both[0].id,
+                        answer_id=both[1].id,
+                        status="done",
+                        closed_seq=draw(),
+                        created_at=talk.at,
+                        finished_at=talk.at,
+                    )
+                )
+
+    def _asking(self, at: datetime, question: str = "") -> Asking:
+        return Asking(self._user, self._person.timezone, at, question=question)
+
+    async def brief(self, question: Question, at: datetime) -> str:
+        with self._db.begin() as session, clock.moved_to(at):
+            return notes.brief(session, self._asking(at, question.ask))[:FIRST]
+
+    async def find(self, words: str, at: datetime) -> str:
+        wanted = [word for word in words.replace("，", " ").replace("、", " ").split() if word][:6]
+        if not wanted:
+            return "要写至少一个词。"
+        with self._db.begin() as session, clock.moved_to(at):
+            found = search(session, self._asking(at), Search(words=wanted)).data["found"]
+        lines = [json.dumps(one, ensure_ascii=False) for one in found]
+        return "\n".join(fitting(lines, EACH))
