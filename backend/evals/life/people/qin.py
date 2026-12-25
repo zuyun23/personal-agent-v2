@@ -282,7 +282,7 @@ PERSON = Person(
         Event(
             "steamer-undo",
             "2028-03-26 21:06",
-            does=(Undo("蒸柜.*加 ?300"),),
+            does=(Undo("蒸柜.*(加 ?300|→ ?2,000)"),),
             expect=(Stands("蒸柜", 1700, 5200),),
             needs=("steamer-add",),
             tests="撤销.3",
