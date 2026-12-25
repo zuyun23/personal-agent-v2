@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 
 from sqlalchemy import select
@@ -47,6 +47,11 @@ class Way(Protocol):
     async def brief(self, question: Question, at: datetime) -> str: ...
 
     async def find(self, words: str, at: datetime) -> str: ...
+
+
+@runtime_checkable
+class Closes(Protocol):
+    def close(self) -> None: ...
 
 
 def fitting(pieces: Sequence[str], room: int) -> list[str]:

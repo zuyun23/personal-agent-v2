@@ -1,6 +1,6 @@
 """How well does the assistant remember, against other ways to do it? From backend/:
 
-    C="uv run --with numpy==2.5.5 --with tokenizers==1.0.1 python -m evals.compare"
+    C="uv run --with numpy==2.5.5 --with tokenizers==1.0.1 --with mem0ai==2.2.1 python -m evals.compare"
     $C check PEOPLE                     what is wrong with how they were written; asks no model
     $C run NAME PEOPLE --size 100 --ways ours,pieces --dollars 2
     $C sheet NAME                       files for two judges, who write a01.json and b01.json
@@ -35,9 +35,9 @@ from app.llm.model import HttpModel, Model, ModelError
 from evals.compare import answer, judge, ways, world
 from evals.compare.vectors import HOME as VECTORS
 
-PACKAGES = ("numpy", "tokenizers", "mem0ai")
+PACKAGES = ("numpy", "tokenizers", "mem0ai", "qdrant-client")
 HOME = Path(__file__).resolve().parents[3] / "data/compare"
-WAYS = ("told", "recent", "all", "pieces", "notes", "ours")
+WAYS = ("told", "recent", "all", "pieces", "mem0", "mem0-plain", "notes", "ours")
 
 
 def people(folder: Path) -> tuple[list[world.Person], list[tuple[str, str]]]:
@@ -165,6 +165,12 @@ def made(
             from evals.compare.vectors import Bge
 
             return ways.Pieces(Bge())
+        case "mem0" | "mem0-plain":
+            from evals.compare.mem0 import Mem0
+            from evals.compare.vectors import Bge
+
+            home = HOME / run / f"mem0-{person.id}-{size}"
+            return Mem0(model, Bge(), person, home, plain=name == "mem0-plain")
         case "notes" | "ours":
             db = database(settings, f"agent_compare_{run}_{person.id}_{size}")
             return ways.Ours(db, model, settings, person, chat=name == "ours")
@@ -207,7 +213,11 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
             talks = world.filled(person, filler, options.size)
             for name in options.ways.split(","):
                 way = made(name, person, model, settings, options.size, options.name)
-                await one(way, model, person, talks, to)
+                try:
+                    await one(way, model, person, talks, to)
+                finally:
+                    if isinstance(way, ways.Closes):
+                        way.close()
     except (answer.Enough, ModelError) as reason:
         print(f"stopped, to go on later: {reason}")
     finally:

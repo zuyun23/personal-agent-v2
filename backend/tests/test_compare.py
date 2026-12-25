@@ -399,3 +399,42 @@ async def test_from_the_talks_to_the_numbers(folder, person, tmp_path, monkeypat
     (to / "sheets/b01.json").write_text("[]")
     with pytest.raises(ValueError, match="left out"):
         command.score(to)
+
+
+async def test_mem0_keeps_the_days_and_goes_on(person, tmp_path):
+    """Only with the packages it needs: see evals/compare/__main__.py."""
+    pytest.importorskip("qdrant_client")
+    from evals.compare import mem0
+
+    def close(texts):
+        return [[*row, *[0.0] * (mem0.SIZE - len(row))] for row in embed(texts)]
+
+    class Extracts(FakeModel):
+        async def stream(self, messages, *given, **more):
+            self.asked.append(messages)
+            text = f"第 {len(self.asked)} 件关于重庆的事"
+            return await self.say(Says(json.dumps({"memory": [{"text": text}]})), None)
+
+    model = Extracts()
+    way = mem0.Mem0(model, close, person, tmp_path / "m")
+    await way.keep(person.talks[:1])
+    way.close()
+    again = mem0.Mem0(model, close, person, tmp_path / "m")
+    await again.keep(person.talks)
+    assert len(model.asked) == 2
+    assert "## Current Date\n2026-03-01" in model.asked[0][1]["content"]
+    assert "## Observation Date\n2026-09-05" in model.asked[1][1]["content"]
+    assert "SAME LANGUAGE" in model.asked[1][1]["content"]
+    found = await again.find("重庆", person.asked_at)
+    assert "（2026-03-01记的）" in found and "（2026-09-05记的）" in found
+    again.close()
+    plain = mem0.Mem0(model, close, person, tmp_path / "m", plain=True)
+    await plain.keep(person.talks)
+    assert "重庆" in await plain.find("重庆", person.asked_at)
+    plain.close()
+    # Out of money it stops, and the talk is read the next time.
+    poor = answer.Counted(model, most=0.0)
+    broke = mem0.Mem0(poor, close, person, tmp_path / "n")
+    with pytest.raises(answer.Enough):
+        await broke.keep(person.talks)
+    broke.close()
