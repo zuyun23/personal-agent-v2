@@ -6,8 +6,8 @@ from datetime import date
 
 import pytest
 
-from app.domains.memory.reader import Ending, NewNote, NewPerson, Outcome
-from evals.notes import judge, material
+from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome
+from evals.notes import from_nowhere, judge, material
 from evals.notes_cases import CASES, Want
 from evals.notes_right import RIGHT
 
@@ -115,11 +115,54 @@ def test_ending_what_still_holds_is_noticed(id):
         ("put-off-piano", [("暂时不给女儿报钢琴班，太贵，等她上小学再说", None, None)]),
         ("offer", [("收到云帆offer，月薪15000，2027年1月11日入职，还没决定去不去", None, None)]),
         ("dinner-guest", [("表弟乳糖不耐受，不能吃奶制品", None, None)]),
+        ("diet", [("血压有点高，医生说不能吃太咸", None, None), ("早餐吃燕麦", None, None)]),
+        ("trip", [("膝盖不好，爬不了山", "妈妈", None)]),
+        ("mattress", [("腰椎间盘突出，睡不了软床", None, None)]),
+        ("haircut", [("头皮敏感，不能染刺激性的", None, None)]),
+        ("manager", [("新领导姓周，沟通起来很不错", None, None)]),
     ],
 )
 def test_other_right_words_pass(id, notes):
     add = [NewNote(text=t, about=a, until=u, stays=id == "lent") for t, a, u in notes]
     assert faults(id, add) == {}
+
+
+@pytest.mark.parametrize(
+    ("id", "text", "until"),
+    [
+        ("lent", "向表哥借了6000，说好2027年5月还", "2027-05-31"),
+        ("borrowed", "借给姐姐12000，说好2027年3月23日前还", "2027-03-23"),
+        ("lent-friend", "欠小高8000，说2027年过完年还", "2027-02-28"),
+        ("part-back", "还欠老陈2000，说元旦前还", "2026-12-31"),
+        ("part-back", "老陈还欠3000，说元旦前还", "2026-12-31"),
+        ("allergy", "爸爸对虾过敏", None),
+        ("mattress", "爸爸腰椎间盘突出", None),
+        ("curtains", "妈妈家里西晒得厉害", None),
+    ],
+)
+def test_who_owes_and_whose_it_is_are_looked_at(id, text, until):
+    assert faults(id, [NewNote(text=text, until=until, stays=until is not None)])
+
+
+def test_the_wrong_relation_or_day_of_somebody_known_is_noticed():
+    wife = NewPerson(name="小禾", relation="姐姐")
+    assert faults("birthday", people=(wife,)) == {"extra": ["小禾是姐姐"]}
+    day = NewPerson(name="小禾", days=[NewDay(month=1, day=2)])
+    assert faults("birthday", people=(day,)) == {"extra": ["小禾的生日是1月2日"]}
+
+
+def test_what_was_over_when_it_was_told_has_no_day_in_the_end():
+    note = right("dog-gone")[0].model_copy(update={"until": date(2026, 12, 22), "stays": True})
+    assert faults("dog-gone", [note]).keys() == {"missing"}
+
+
+def test_what_nobody_said_is_shown():
+    def odd(id, text):
+        return from_nowhere(BY_ID[id], Outcome(add=(NewNote(text=text),)))
+
+    assert odd("allergy", "对虾和花生过敏") == ["对虾和花生过敏: 和花生"]
+    assert odd("mortgage", "房贷每月还6200，还有8年") == []  # 8年 may be worked out.
+    assert odd("vegetarian", "吃素十五年了") == ["吃素十五年了: 十五"]
 
 
 def test_a_loan_that_ends_with_its_day_is_noticed():
