@@ -23,6 +23,7 @@ import argparse
 import asyncio
 import re
 import time
+from collections.abc import Sequence
 from datetime import date
 
 from app.core.config import get_settings
@@ -36,7 +37,7 @@ from app.domains.memory.reader import (
     read,
 )
 from app.llm.model import HttpModel
-from evals.notes_cases import CASES, OTHERS, Case, Want
+from evals.notes_cases import CASES, OTHERS, Case, Old, Want
 
 TODAY = date(2026, 12, 23)
 KINDS = ("wrong", "whose", "turned", "day", "once", "extra", "missing", "lost", "stale")
@@ -53,7 +54,7 @@ AT_ONCE = 16  # More, and the provider refuses some.
 
 
 def material(case: Case) -> Material:
-    notes = [*OTHERS[:5], *case.notes, *OTHERS[5:]]
+    notes = [*_old(OTHERS[:5]), *_old(case.notes), *_old(OTHERS[5:])]
     return Material(
         today=TODAY,
         passages=tuple(
@@ -61,12 +62,23 @@ def material(case: Case) -> Material:
             for n, text in enumerate(case.said)
         ),
         notes=tuple(
-            Kept(f"n{n}", text, date.fromisoformat(said)) for n, (said, text) in enumerate(notes)
+            Kept(
+                f"n{n}",
+                note.text,
+                date.fromisoformat(note.said),
+                note.about,
+                date.fromisoformat(note.until) if note.until else None,
+            )
+            for n, note in enumerate(notes)
         ),
         people=case.people,
         record=case.record,
         done=case.done,
     )
+
+
+def _old(notes: Sequence[tuple[str, str] | Old]) -> list[Old]:
+    return [note if isinstance(note, Old) else Old(*note) for note in notes]
 
 
 def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
@@ -89,11 +101,9 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
         faults = {want: _faults(want, note) for want in wants if re.search(want.pattern, note.text)}
         if right := {want for want, kinds in faults.items() if not kinds}:
             met |= right
-        elif faults:
-            for kind in min(faults.values(), key=len):
-                bad[kind].append(f"{note.text}（{note.about}，{note.until}）")
         elif not _harmless(case, wants, note):
-            bad["extra"].append(f"{note.text}（{note.about}，{note.until}）")
+            for kind in min(faults.values(), key=len, default=["extra"]):
+                bad[kind].append(f"{note.text}（{note.about}，{note.until}）")
     talk = _talk(case)
     fine = (*case.may, *(want.pattern for want in wants))
     for person in outcome.people:
@@ -147,7 +157,8 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
 
 
 def _talk(case: Case) -> str:
-    return " ".join([*case.said, *case.people, *(text for _, text in case.notes)])
+    notes = [text for note in _old(case.notes) for text in (note.text, note.about) if text]
+    return " ".join([*case.said, *case.people, *notes])
 
 
 def from_nowhere(case: Case, outcome: Outcome) -> list[str]:

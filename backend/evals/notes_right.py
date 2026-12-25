@@ -88,4 +88,15 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "lent-friend": [("借给小高8000，说2027年过完年还", None, "2027-02-28")],
     "borrowed": [("姐姐垫了房租12000，说好2027年3月23日前还姐姐", None, "2027-03-23")],
     "part-back": [("老陈还欠2000，说元旦前还", None, "2026-12-31")],
+    "own-cold": [("怕冷", None, None)],
+    "own-mango": [("芒果过敏，吃了嘴会肿", None, None)],
+    "dad-heights": [("恐高", "爸爸", None)],
+    "wife-yoga": [("报了每周三的瑜伽课", "阿青", None)],
+    "medicine": [
+        ("在吃中药调理肠胃", None, None),
+        ("2027年1月9日去换中药方子", None, "2027-01-09"),
+    ],
+    "braces": [("戴着牙套，每个月去调一次", None, None)],
+    "dialysis": [("每周一三五做透析，每次要接送", "爸爸", None)],
+    "gastroscope": [("2027年1月20日做胃镜", None, "2027-01-20")],
 }

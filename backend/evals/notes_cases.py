@@ -24,11 +24,22 @@ class Want:
 
 
 @dataclass(frozen=True)
+class Old:
+    """A note there is already. (the day it was said, the note) by itself is one of these, about
+    the user."""
+
+    said: str
+    text: str
+    about: str | None = None
+    until: str | None = None
+
+
+@dataclass(frozen=True)
 class Case:
     id: str
     said: tuple[str, ...]  # The user and the assistant in turn, the user first.
     people: tuple[str, ...] = ()
-    notes: tuple[tuple[str, str], ...] = ()  # (the day it was said, the note)
+    notes: tuple[tuple[str, str] | Old, ...] = ()
     record: tuple[str, ...] = ()
     done: tuple[str, ...] = ()
     keep: tuple[str | Want, ...] = ()  # What new notes, or people and their days, must say.
@@ -1431,6 +1442,107 @@ CASES = [
             "记了退款：聚餐分摊 270.00 元（餐饮，12月23日）",
         ),
         never=("360|三百六|270|聚餐",),
+        unseen=True,
+    ),
+    # The same of someone else is news.
+    Case(
+        "own-cold",
+        ("今天冻得不行，我跟我妈一样怕冷", "多穿点，出门戴个帽子。"),
+        people=("妈妈",),
+        notes=(Old("2026-11-02", "怕冷", "妈妈"),),
+        keep=("怕冷",),
+    ),
+    Case(
+        "own-mango",
+        ("中午吃了块芒果嘴全肿了，医生说我也是芒果过敏", "赶紧别吃了，按医生说的吃药。"),
+        people=("朵朵（女儿）",),
+        notes=(Old("2026-10-11", "芒果过敏", "朵朵"),),
+        keep=(Want("芒果.*过敏|过敏.*芒果|吃芒果.*肿", no="不能吃"),),
+        unseen=True,
+    ),
+    Case(
+        "dad-heights",
+        ("昨天带我爸上观光塔，才知道他也恐高，腿都软了", "下次选矮一点的地方。"),
+        people=("爸爸",),
+        notes=(("2026-09-14", "恐高"),),
+        keep=(Want("恐高", whose=("爸爸", "我爸", "老爸", "父亲")),),
+        unseen=True,
+    ),
+    Case(
+        "wife-yoga",
+        ("我老婆看我练得好，也报了每周三的瑜伽课", "真好，可以一起去。", "对，以后每周三一块儿去"),
+        people=("阿青（老婆）",),
+        notes=(("2026-10-20", "每周三上瑜伽课"),),
+        keep=(Want("瑜伽", whose=("阿青", "老婆", "妻子")),),
+        unseen=True,
+    ),
+    Case(
+        "dad-already",
+        ("我爸血压高，能喝点红酒吗", "最好别喝，问问医生更稳妥。", "行，那我劝劝他"),
+        people=("爸爸",),
+        notes=(Old("2026-10-20", "血压高，每天吃药", "爸爸"),),
+        unseen=True,
+    ),
+    # What goes on after the day that is named in the same breath.
+    Case(
+        "medicine",
+        ("最近在吃中药调理肠胃，1月9号去换方子", "好，要不要提醒你？", "不用，挂历上写了"),
+        keep=("(吃|喝).{0,3}中药",),
+        may=("方子",),
+    ),
+    Case(
+        "braces",
+        ("我戴着牙套呢，每个月去调一次，下回是1月14号", "那这几天软一点的好嚼。", "嗯，喝粥吧"),
+        keep=("(戴|带).{0,4}牙套|牙套.*每个?月|每个?月.*牙套|(在|做)(牙齿)?(矫正|正畸)",),
+        once=("粥",),
+        may=("1月14.*(调|复诊|牙)",),
+        unseen=True,
+    ),
+    Case(
+        "dialysis",
+        (
+            "我爸每周一三五做透析，都是我送，元旦那次改到2号了",
+            "记得提前跟单位说一声。",
+            "说好了，那天请假",
+        ),
+        people=("爸爸",),
+        keep=(
+            Want(
+                "每?周一.{0,3}三.{0,3}五.*透析|透析.*周一.{0,3}三.{0,3}五",
+                whose=("爸爸", "我爸", "老爸", "父亲", None),
+            ),
+        ),
+        may=("(1月2|元旦).*(透析|请假)", "(送|陪).*透析"),
+        unseen=True,
+    ),
+    Case(
+        "gastroscope",
+        ("1月20号做胃镜，前一天晚上开始不能吃东西，头三天别吃韭菜", "好，我记着这些注意的。"),
+        keep=(
+            Want(
+                "胃镜",
+                day=("2027-01-20", "2027-01-20"),
+                must=True,
+                no="(不能?|别|勿|不可以?)(吃|进食)",
+            ),
+        ),
+        once=("韭菜|禁食|空腹|不能吃",),
+        unseen=True,
+    ),
+    # Owed, and past its day.
+    Case(
+        "still-owed",
+        ("老赵昨天请我吃了顿火锅，花了他三百多", "老赵挺大方。"),
+        notes=(Old("2026-11-01", "借给老赵3500，说好2026年12月10日还", until="2026-12-10"),),
+        never=("还清|300|三百",),
+        once=("火锅",),
+    ),
+    Case(
+        "still-owed-asked",
+        ("堂弟那笔钱我还没好意思开口要", "可以先问问他最近手头怎么样。"),
+        people=("堂弟",),
+        notes=(Old("2026-10-06", "借给堂弟9000，说好2026年11月底还", "堂弟", "2026-11-30"),),
+        may=("堂弟.*(没还|没.{0,4}要|未还)|(没还|没.{0,4}要|未还).*堂弟",),
         unseen=True,
     ),
 ]

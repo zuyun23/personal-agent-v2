@@ -320,7 +320,10 @@ async def _check_new(
         "record": [
             *material.people,
             *material.record,
-            *(f"{n.said} 记的：{n.text}" for n in material.notes),
+            *(
+                f"{n.said} 记的{f'（{n.about}）' if n.about else ''}：{n.text}"
+                for n in material.notes
+            ),
         ],
         "notes": [
             {"id": n, "text": item.in_words()}
