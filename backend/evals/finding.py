@@ -134,11 +134,12 @@ def main() -> None:
     parser.add_argument("--meanings", action="store_true", help="also by what they mean")
     parser.add_argument("--missed", action="store_true", help="show what is not there")
     parser.add_argument("--room", type=int, default=notes.BRIEF_CHARS, help="characters")
+    parser.add_argument("--found", type=int, default=notes.FOUND_CHARS, help="of them for these")
     parser.add_argument("--more", default="0,700", help="how many made-up notes besides")
     wanted = parser.parse_args()
     if wanted.missed and "final" in wanted.people.resolve().parts:
         raise SystemExit("whoever changes the program is not to see these")
-    notes.BRIEF_CHARS = wanted.room
+    notes.BRIEF_CHARS, notes.FOUND_CHARS = wanted.room, wanted.found
     ways: dict[str, Shown] = {"newest": newest, "words": notes.shown}
     if wanted.meanings:
         nearest = Meanings(HOME, at_once=True).nearest

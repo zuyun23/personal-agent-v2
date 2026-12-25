@@ -7,7 +7,8 @@ evals.finding says what is shown, this what comes of it. From backend/, with a d
     uv run python -m evals.answering score NAME [--show]
 
 `before` is how it was until 2026-12-26: 6000 characters, found by words. `after`: 16000, found
-by what they mean. Everything goes to data/old/runs/NAME.jsonl. `run` goes on where it was
+by what they mean. `meant`: 6000, by what they mean, to see what that alone does (--ways
+before,meant). Everything goes to data/old/runs/NAME.jsonl. `run` goes on where it was
 stopped, both ways of one question next to each other, so that wherever it stops they were asked
 the same. Looking in old talks finds the notes, also ended ones, for there are no talks. Nothing
 is stored and nothing looked up on the web.
@@ -44,7 +45,7 @@ from evals.old import Asked, Life, load
 from tests import conftest
 
 RUNS = Path(__file__).resolve().parents[2] / "data/old/runs"
-WAYS = ("before", "after")
+WAYS = ("before", "after", "meant")
 AT_ONCE, FOUND = 4, 12
 type Row = dict[str, Any]
 
@@ -52,12 +53,13 @@ type Row = dict[str, Any]
 def briefs(db: Database, life: Life, more: int) -> dict[tuple[str, str], str]:
     """What the model is told of the memory, by way and question."""
     # As much of them as was allowed: all, what matters, what is found.
-    rooms = {"before": (6000, 3000, 2000, by_words)}
+    meant = by_meaning(Meanings(HOME, at_once=True).nearest)
+    rooms = {"before": (6000, 3000, 2000, by_words), "meant": (6000, 3000, 2000, meant)}
     rooms["after"] = (
         notes.BRIEF_CHARS,
         notes.VITAL_CHARS,
         notes.FOUND_CHARS,
-        by_meaning(Meanings(HOME, at_once=True).nearest),
+        meant,
     )
     kept = notes.BRIEF_CHARS, notes.VITAL_CHARS, notes.FOUND_CHARS
     told = {}
@@ -152,7 +154,7 @@ async def run(options: argparse.Namespace) -> None:
     async def both(life: Life, q: Asked, n: int) -> None:
         async with room:
             # Which goes first is left to chance: the second may find the start of it remembered.
-            for way in random.sample(WAYS, 2):
+            for way in random.sample(options.ways, 2):
                 if (life.id, q.id, way, n) not in done:
                     await one(life, q, way, n)
 
@@ -164,11 +166,11 @@ async def run(options: argparse.Namespace) -> None:
     print(f"spent {spent:.3f} dollars by the list{'; stopped: ' + stopped if stopped else ''}")
 
 
-def paired(rows: list[Row]) -> list[Row]:
+def paired(rows: list[Row], ways: list[str]) -> list[Row]:
     """Only what was asked both ways."""
-    rows = [r for r in rows if not r.get("void")]
+    rows = [r for r in rows if not r.get("void") and r["way"] in ways]
     both = Counter((r["person"], r["question"], r["n"]) for r in rows)
-    return [r for r in rows if both[r["person"], r["question"], r["n"]] == len(WAYS)]
+    return [r for r in rows if both[r["person"], r["question"], r["n"]] == len(ways)]
 
 
 def verdicts_in(folder: Path) -> dict[int, str]:
@@ -186,10 +188,10 @@ def judged(path: Path, rows: list[Row], questions: dict[tuple[str, str], Asked])
 def score(options: argparse.Namespace) -> None:
     path = RUNS / f"{options.name}.jsonl"
     questions = {(life.id, q.id): q for life in _lives(options) for q in life.questions}
-    rows = paired(list(judged(path, rows_of(path), questions)))
+    rows = paired(list(judged(path, rows_of(path), questions)), options.ways)
     kinds = list(dict.fromkeys(q.kind for q in questions.values()))
     print(f"{'':8}" + "".join(f"{kind:>9}" for kind in kinds) + "      all  open  s  tools  in")
-    for way in WAYS:
+    for way in options.ways:
         mine = [r for r in rows if r["way"] == way]
         right = Counter(r["kind"] for r in mine if r["verdict"] == "right")
         of = Counter(r["kind"] for r in mine)
@@ -205,11 +207,11 @@ def score(options: argparse.Namespace) -> None:
     sums: dict[tuple[str, str], int] = defaultdict(int)
     for r in rows:
         sums[r["person"], r["question"]] += (r["verdict"] == "right") * (1, -1)[
-            r["way"] == "before"
+            r["way"] == options.ways[0]
         ]
     won, lost = [q for q, n in sums.items() if n > 0], [q for q, n in sums.items() if n < 0]
     print(
-        f"after is better at {len(won)}, worse at {len(lost)}: by chance {chance(len(won), len(lost)):.3f}"
+        f"{options.ways[1]} is better at {len(won)}, worse at {len(lost)}: by chance {chance(len(won), len(lost)):.3f}"
     )
     print("better", *(q for _, q in won), "| worse", *(q for _, q in lost))
     if options.show:
@@ -262,7 +264,11 @@ def main() -> None:
     parser.add_argument("--only", default="")
     parser.add_argument("--parts", type=int, default=2)
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--ways", default="before,after", help="two: " + ", ".join(WAYS))
     options = parser.parse_args()
+    options.ways = options.ways.split(",")
+    if len(options.ways) != 2 or not set(options.ways) <= set(WAYS):
+        raise SystemExit("two of " + ", ".join(WAYS))
     if options.show and "final" in options.people.resolve().parts:
         raise SystemExit("whoever changes the program is not to see these")
     match options.do:
