@@ -49,16 +49,17 @@ export function about(ask, made) {
   }
 
   function who(sides, known, all) {
-    if (!all.length && !known.people.length) {
+    const many = all.length + known.days.length;
+    if (!many && !known.people.length) {
       const examples = ["我妈妈的生日是3月8日", "最近想早点睡", "午饭 25"];
       return [nothing("我还不太了解你", "聊天时说到的要紧事，我会记下来放到这里。可以从一句话开始：", examples, ask)];
     }
-    const link = make("a", "more", `全部记忆 ${all.length} 条`, icon("next"));
+    const link = make("a", "more", `全部记忆 ${many} 条`, icon("next"));
     link.href = "#memory";
-    const more = all.length ? [make("p", "", link)] : [];
+    const more = many ? [make("p", "", link)] : [];
     if (!known.portrait.length) {
       const last = all.slice(0, 3).map(({ note, person }) => noteLine(page, sides, note, person, true));
-      return last.length ? [make("section", "", make("h2", "", "刚记下的"), make("ul", "lines", ...last)), ...more] : [];
+      return last.length ? [make("section", "", make("h2", "", "刚记下的"), make("ul", "lines", ...last)), ...more] : more;
     }
     const notes = new Map(all.map((one) => [one.note.id, one]));
     const sentences = known.portrait.map((sentence) => {

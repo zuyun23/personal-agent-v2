@@ -90,6 +90,8 @@ class NewNote(BaseModel):
     about: str | None = None
     until: Day = None
     replaces: str | None = None
+    # Whether it matters after that day as well. Found by the check, not said by the first step.
+    stays: bool = False
 
 
 class NewDay(BaseModel):
@@ -136,6 +138,8 @@ class Ending(BaseModel):
     state: Literal["ended", "doubtful"]
     ref: str = ""
     quote: str | None = ""
+    # The model did not say it: something is to take the place of the note.
+    implied: bool = False
 
 
 class Read(BaseModel):
@@ -190,7 +194,19 @@ async def read(model: Model, material: Material) -> Outcome:
         _check_endings(model, material, sound.end), _check_new(model, material, sound)
     )
     # Not checked a second time: the day has to be there, and the user can undo it.
-    return Outcome(end, add, people, tuple(sound.over), found)
+    return Outcome(settled(end, add), add, people, tuple(sound.over), found)
+
+
+def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
+    """A note that was to make way for another, which then was not kept, is only in doubt: ended,
+    there would be nothing left of either."""
+    replaced = {note.replaces for note in add}
+    return tuple(
+        ending.model_copy(update={"state": "doubtful"})
+        if ending.implied and ending.note not in replaced
+        else ending
+        for ending in end
+    )
 
 
 def _as_data(material: Material) -> dict[str, Any]:
@@ -228,7 +244,7 @@ def _plain(text: str) -> str:
 
 def _with_real_quotes(material: Material, found: Read) -> Read:
     said = {p.ref: _plain(p.text) for p in material.passages if p.by_user}
-    kept = {n.ref for n in material.notes}
+    kept = {n.ref: _plain(n.text) for n in material.notes}
 
     def real(item) -> bool:
         quote = _plain(item.quote or "")
@@ -244,9 +260,13 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
     for note in add:
         if note.replaces not in kept:
             note.replaces = None
-        elif note.replaces not in {e.note for e in end}:
+        elif _plain(note.text) != kept[note.replaces] and note.replaces not in {
+            e.note for e in end
+        }:
             # What it replaces has to pass the check on endings like any other.
-            end.append(Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote))
+            there = _plain(note.text) in kept.values()
+            ending = Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote)
+            end.append(ending.model_copy(update={"implied": not there}))
     people = [p for p in found.people if p.in_words() and real(p)]
     return Read(end=end, add=add, people=people, over=[o for o in found.over if real(o)])
 
@@ -345,7 +365,7 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     """The note, the part of it that may be kept, or nothing."""
     if _sound(finding, material):
         if finding.use == "lasting":
-            return note
+            return note.model_copy(update={"stays": True})
         if finding.use in ("plan", "part"):
             return note.model_copy(update={"until": finding.until or note.until})
         if finding.use == "event":
@@ -361,4 +381,5 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     ):
         return None
     # The day it ended may have been the very thing that was wrong.
-    return note.model_copy(update={"text": fixed, "until": finding.until})
+    more = {"until": finding.until, "stays": finding.use == "lasting"}
+    return note.model_copy(update={"text": fixed} | more)

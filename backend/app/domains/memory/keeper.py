@@ -25,7 +25,15 @@ from app.core.db import lock_user
 from app.core.errors import NotDone
 from app.domains.memory import notes, people
 from app.domains.memory.models import Person, Reading
-from app.domains.memory.reader import Kept, Material, NewPerson, Outcome, Passage, read
+from app.domains.memory.reader import (
+    Kept,
+    Material,
+    NewPerson,
+    Outcome,
+    Passage,
+    read,
+    settled,
+)
 from app.kernel import changes
 from app.kernel.domain import Asking, Chore, Kit
 from app.llm.model import ModelError
@@ -203,22 +211,21 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
             _keep_person(session, unread, person)
     for over in outcome.over:
         person = people.find(session, unread.user_id, over.name)
-        if person is not None:
+        if person is not None or people.is_user(over.name):
             with _refusals():
                 turn_id, _ = unread.source(over.ref)
                 people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
 
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
+    fresh = [new for new in outcome.add if not refused(new.text)]
     ending = [
         e
-        for e in outcome.end
+        for e in settled(outcome.end, fresh)
         if e.note in known and unread.source(e.ref)[1] > known[e.note].said_at
     ]
     ended = {e.note for e in ending if e.state == "ended"}
-    for new in outcome.add:
-        if refused(new.text):
-            continue
+    for new in fresh:
         turn_id, at = unread.source(new.ref)
         # What is replaced has passed the check on endings; if not, both stay.
         old = known.pop(new.replaces, None) if new.replaces in ended else None
@@ -232,6 +239,7 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 quote=new.quote,
                 about=new.about,
                 until=new.until,
+                stays=new.stays,
                 replaces=old,
             )
     for e in ending:
@@ -243,7 +251,9 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
 
 def _keep_person(session: Session, unread: _Unread, new: NewPerson) -> None:
     turn_id, _ = unread.source(new.ref)
-    person, _ = people.introduce(session, unread.user_id, turn_id, new.name, new.relation)
+    person = None
+    if not (people.is_user(new.name) or people.is_user(new.relation)):
+        person, _ = people.introduce(session, unread.user_id, turn_id, new.name, new.relation)
     for day in new.days:
         people.set_day(session, unread.user_id, turn_id, person, day.what, day.yearly)
 

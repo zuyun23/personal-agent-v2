@@ -43,12 +43,15 @@ SAME: dict[str, tuple[str, ...]] = {word: group for group in KIN for word in gro
 for _word in HER + HIM + EITHER:
     _also = HER + EITHER if _word in HER else HIM + EITHER if _word in HIM else HER + HIM + EITHER
     SAME[_word] = tuple(dict.fromkeys((_word, *SAME.get(_word, ()), *_also)))
-# These name nobody in particular, or more than one.
-NOBODY = {
-    *("我", "自己", "本人", "用户", "他", "她", "它", "他们", "我们", "家人", "家里人", "爸妈"),
-    *("父母", "孩子们", "朋友", "同事", "同学", "老板", "领导", "医生", "老师", "邻居", "房东"),
-    *("客户", "亲戚", "别人", "大家", "助手"),
+# How the model writes the user, whom the instructions call 对方 or 用户.
+USER = {"我", "自己", "本人", "用户", "对方"}
+USER |= {f"{who}{self}" for who in ("用户", "对方") for self in ("自己", "本人")}
+# These name somebody, but not who: a note about them says it in its words.
+SOMEBODY = {
+    *("家人", "家里人", "爸妈", "父母", "孩子们", "朋友", "同事", "同学", "老板", "领导"),
+    *("医生", "老师", "邻居", "房东", "客户", "亲戚"),
 }
+NOBODY = USER | SOMEBODY | {"他", "她", "它", "他们", "我们", "别人", "大家", "助手"}
 
 
 def tidy(name: str | None) -> str:
@@ -60,6 +63,10 @@ def tidy(name: str | None) -> str:
         if name.startswith(lead) and len(name) > len(lead):
             return name[len(lead) :].strip()
     return name
+
+
+def is_user(name: str | None) -> bool:
+    return tidy(name) in USER
 
 
 def find(session: Session, user_id: UUID, name: str) -> Person | None:
@@ -214,53 +221,72 @@ def undo_person(session: Session, change: Change) -> None:
         session.delete(person)
 
 
-def day_name(session: Session, person: Person, what: str | None) -> str:
+def words_for(session: Session, person: Person) -> set[str]:
+    """All that this person is called."""
+    others = session.scalars(select(OtherName.name).where(OtherName.person_id == person.id))
+    return {person.name, *_words(person.name), *_words(person.relation), *others} - {None}
+
+
+def day_name(session: Session, person: Person | None, what: str | None) -> str:
     """What a day of someone is called: “生日”, also when told as “妈妈的 生日” of 老妈."""
     what = "".join((what or "").split())[:WHAT] or "生日"
-    others = session.scalars(select(OtherName.name).where(OtherName.person_id == person.id))
-    words = {person.name, *_words(person.name), *_words(person.relation), *others} - {None}
-    for word in sorted(words, key=len, reverse=True):
+    name = person.name if person else None
+    for word in sorted(words_for(session, person) if person else USER, key=len, reverse=True):
         # 哥 is in 哥伦布日 as well.
-        for lead in (f"{word}的", word) if len(word) > 1 or word == person.name else (f"{word}的",):
+        for lead in (f"{word}的", word) if len(word) > 1 or word == name else (f"{word}的",):
             if what.startswith(lead) and len(what) > len(lead):
                 return what[len(lead) :]
     return what
+
+
+def _day_of(session: Session, user_id: UUID, person: Person | None, what: str) -> PersonDay | None:
+    return session.scalar(
+        select(PersonDay).where(
+            PersonDay.user_id == user_id,
+            PersonDay.person_id == (person.id if person else None),
+            PersonDay.what == what,
+        )
+    )
+
+
+def whose(person: Person | None) -> str:
+    """In a receipt, which the user reads."""
+    return f"{person.name}的" if person else "你的"
 
 
 def set_day(
     session: Session,
     user_id: UUID,
     turn_id: UUID | None,
-    person: Person,
+    person: Person | None,
     what: str,
     day: Yearly,
 ) -> Change | None:
-    """Keep a yearly day of someone. None when it is kept already."""
+    """Keep a yearly day of someone, or of the user, who is no person here. None when it is kept
+    already."""
     what = day_name(session, person, what)
     if not day.exists:
         raise NotDone(f"没有{day.month}月{day.day}日这一天")
     if day.year is not None and not 1900 <= day.year <= now().year:
         day = replace(day, year=None)
-    row = session.scalar(
-        select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
-    )
+    row = _day_of(session, user_id, person, what)
     old, ended_at = (row.yearly, row.ended_at) if row else (None, None)
     told = row is not None and ended_at is None
     if told and day in (old, replace(old, year=None)):
         return None
     if row is None:
-        row = PersonDay(user_id=user_id, person_id=person.id, what=what)
+        row = PersonDay(user_id=user_id, person_id=person.id if person else None, what=what)
         session.add(row)
     row.yearly, row.ended_at = day, None
     session.flush()
-    whose = f"{person.name}的{what}"
+    name = f"{whose(person)}{what}"
     return record(
         session,
         user_id,
         turn_id,
         "memory.day",
         f"day:{row.id}",
-        f"改了：{whose}，{old} → {day}" if told else f"记下：{whose}是{day}",
+        f"改了：{name}，{old} → {day}" if told else f"记下：{name}是{day}",
         {
             "id": str(row.id),
             "old": asdict(old) if old else None,
@@ -273,16 +299,14 @@ def drop_day(
     session: Session,
     user_id: UUID,
     turn_id: UUID | None,
-    person: Person,
+    person: Person | None,
     what: str,
     how: str = "删了",
 ) -> Change:
     what = day_name(session, person, what)
-    row = session.scalar(
-        select(PersonDay).where(PersonDay.person_id == person.id, PersonDay.what == what)
-    )
+    row = _day_of(session, user_id, person, what)
     if row is None or row.ended_at is not None:
-        raise NotDone(f"没有记过{person.name}的{what}")
+        raise NotDone(f"没有记过{whose(person)}{what}")
     row.ended_at = now()
     return record(
         session,
@@ -290,7 +314,7 @@ def drop_day(
         turn_id,
         "memory.day_dropped",
         f"day:{row.id}",
-        f"{how}：{person.name}的{what}（{row.yearly}）",
+        f"{how}：{whose(person)}{what}（{row.yearly}）",
         {"id": str(row.id)},
     )
 
@@ -324,23 +348,32 @@ def called(session: Session, person: Person) -> str:
     return f"{person.name}（{'，'.join(more)}）" if more else person.name
 
 
-def coming(session: Session, user_id: UUID, today: date) -> list[tuple[date, PersonDay, Person]]:
-    """Everyone's yearly days, each with its next date, soonest first."""
+def coming(
+    session: Session, user_id: UUID, today: date
+) -> list[tuple[date, PersonDay, Person | None]]:
+    """Everyone's yearly days, the user's own too, each with its next date, soonest first."""
     rows = session.execute(
         select(PersonDay, Person)
-        .join(Person, Person.id == PersonDay.person_id)
+        .outerjoin(Person, Person.id == PersonDay.person_id)
         .where(PersonDay.user_id == user_id, PersonDay.ended_at.is_(None))
     )
     found = [(day.yearly.on_or_after(today), day, person) for day, person in rows]
-    return sorted(found, key=lambda item: (item[0], item[2].name))
+    return sorted(found, key=lambda item: (item[0], item[2].name if item[2] else ""))
 
 
 def agenda(session: Session, user_id: UUID, first: date, last: date) -> list[Occasion]:
     return [
-        Occasion(f"day:{day.id}:{when}", when, f"{person.name}的{day.what}")
+        _occasion(f"day:{day.id}:{when}", when, day.what, person)
         for when, day, person in coming(session, user_id, first)
         if when <= last
     ]
+
+
+def _occasion(key: str, when: date, what: str, person: Person | None) -> Occasion:
+    if person is not None:
+        return Occasion(key, when, f"{person.name}的{what}")
+    wish = "生日快乐！" if what == "生日" else ""
+    return Occasion(key, when, f"对方的{what}", title=f"今天是你的{what}", body=wish)
 
 
 def known(session: Session, user_id: UUID, today: date, noted: Collection[UUID]) -> list[str]:
@@ -348,7 +381,8 @@ def known(session: Session, user_id: UUID, today: date, noted: Collection[UUID])
     with notes."""
     dated: dict[UUID, list[str]] = {}
     for _, day, person in coming(session, user_id, today):
-        dated.setdefault(person.id, []).append(f"{day.what}{day.yearly}")
+        if person is not None:
+            dated.setdefault(person.id, []).append(f"{day.what}{day.yearly}")
     everyone = session.scalars(
         select(Person).where(Person.user_id == user_id).order_by(Person.created_at)
     )

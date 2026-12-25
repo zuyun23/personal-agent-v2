@@ -1,7 +1,7 @@
 /** Everything the assistant noted, about the user and about others. */
 
 import { button, make } from "../dom.js";
-import { allNotes, noteLine, readKnown } from "./noted.js";
+import { allNotes, dayLine, noteLine, readKnown } from "./noted.js";
 import { nothing, Page } from "./page.js";
 import { readSides } from "./placed.js";
 
@@ -20,7 +20,9 @@ export function memory(ask) {
     },
     draw: ({ known, sides }) => {
       const all = allNotes(known);
+      const own = known.days.length > 0 && make("section", "", make("h2", "", "你的日子"), make("ul", "lines", ...known.days.map((day) => dayLine(page, day, "你"))));
       if (!all.length) {
+        if (own) return [own];
         return [nothing("还没有记下什么", "聊天时说到的要紧事，比如习惯、正在忙的事，会自己记到这里。", ["我不吃香菜", "最近在学游泳"], ask)];
       }
       // What is about someone can be in one that the user made as well.
@@ -42,6 +44,7 @@ export function memory(ask) {
       });
       return [
         make("p", "note", "聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。"),
+        own,
         filled.length > 1 && make("div", "picks", ...choices),
         make("ul", "lines", ...shown.map(({ note, person }) => noteLine(page, sides, note, person, only === ALL || Boolean(person)))),
       ];

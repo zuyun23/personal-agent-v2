@@ -93,7 +93,10 @@ class Occasion:
 
     key: str  # Within its domain the same for the same occasion, another one next year.
     day: date
-    text: str
+    text: str  # As the assistant gets to read it.
+    # What the user is told on that day, when it is not just “今天是” and the text.
+    title: str = ""
+    body: str = ""
 
 
 type Agenda = Callable[[Session, UUID, date, date], Sequence[Occasion]]

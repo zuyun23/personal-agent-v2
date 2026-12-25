@@ -110,4 +110,5 @@ def _tell_days(session: Session, kit: Kit, user_id: UUID) -> None:
     lock_user(session, user_id)
     today = now().astimezone(zone_of(session, user_id)).date()
     for occasion in kit.agenda(session, user_id, today, today):
-        notices.notify(session, user_id, occasion.key, "day", f"今天是{occasion.text}", "")
+        title = occasion.title or f"今天是{occasion.text}"
+        notices.notify(session, user_id, occasion.key, "day", title, occasion.body)

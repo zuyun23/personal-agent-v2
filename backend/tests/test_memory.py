@@ -13,13 +13,21 @@ from app.accounts import service
 from app.accounts.models import User
 from app.chat.models import Turn
 from app.core import clock
-from app.core.dates import Yearly
+from app.core.dates import Yearly, written
 from app.core.db import lock_user
 from app.core.errors import NotDone
-from app.domains.memory import keeper, notes, people
+from app.domains.memory import keeper, notes, people, tools
 from app.domains.memory.domain import domain
 from app.domains.memory.models import Note, Person, PersonDay, Portrait, Reading
-from app.domains.memory.reader import Ending, Material, NewNote, Outcome
+from app.domains.memory.reader import (
+    Ending,
+    Kept,
+    Material,
+    NewNote,
+    Outcome,
+    Passage,
+    read,
+)
 from app.kernel import changes
 from app.kernel.changes import Change
 from app.kernel.domain import Asking
@@ -342,7 +350,142 @@ def test_a_day_that_does_not_exist_is_refused(db, user):
         people.set_day(session, user, None, person, "生日", Yearly(2, 30, lunar=True))
 
 
+def test_the_days_of_the_user_are_nobody_elses(db, user):
+    """There was a person called 对方本人, and on the day a notice about somebody's birthday."""
+    asking = Asking(user, "Asia/Shanghai", clock.now())
+    undo = []
+    with db.begin() as session:
+        for name in ("对方本人", "我", "用户自己"):
+            wanted = tools.SavePerson(name=name, days=[tools.Day(month=3, day=5)])
+            done = tools.save_person(session, asking, wanted).data["done"]
+            assert done == [["记下：你的生日是3月5日"], ["已经记着，没有变化"]][name != "对方本人"]
+        both = tools.SavePerson(
+            name="阿凯", relation="本人", days=[tools.Day(what="我的生日", month=3, day=6)]
+        )
+        assert tools.save_person(session, asking, both).data["done"] == [
+            "改了：你的生日，3月5日 → 3月6日"
+        ]
+        assert session.scalars(select(Person)).all() == []
+        text = brief(session, user)
+        assert "身边的人" not in text and "关于对方：\n- 生日3月6日（" in text
+        [day] = people.agenda(session, user, date(2027, 3, 1), date(2027, 3, 9))
+        assert (day.text, day.title, day.body) == ("对方的生日", "今天是你的生日", "生日快乐！")
+        with pytest.raises(NotDone, match="update_notes"):
+            tools.save_person(session, asking, tools.SavePerson(name="对方", relation="本人"))
+        with pytest.raises(NotDone, match="没有记过你的结婚纪念日"):
+            people.drop_day(session, user, None, None, "结婚纪念日")
+        undo.append(people.drop_day(session, user, None, None, "生日").id)
+        assert people.coming(session, user, TODAY) == []
+        changes.undo(session, user, undo[0], UNDO)
+        # Another user's own days are others.
+        other = service.add_user(session, "小周").id
+        assert people.coming(session, other, TODAY) == []
+        people.set_day(session, other, None, None, "生日", Yearly(1, 2))
+        assert [str(d.yearly) for _, d, _ in people.coming(session, user, TODAY)] == ["3月6日"]
+
+
 # --- notes ---
+
+
+@pytest.mark.parametrize(
+    ("kept", "said", "twice"),
+    [
+        (("对花生过敏", "妈妈"), ("对花生过敏", None), False),
+        (("对花生过敏", None), ("对花生过敏", "妈妈"), False),
+        (("对花生过敏", "妈妈"), ("对花生过敏", "我老妈"), True),
+        (("对花生过敏", "妈妈"), ("妈妈对花生过敏", None), True),
+        (("妈妈对花生过敏", None), ("我妈对花生过敏", "妈妈"), True),
+        (("老婆不吃香菜", "老婆"), ("不吃香菜", "阿青"), True),
+        (("老婆的膝盖不好", None), ("膝盖不好", "媳妇"), True),
+        (("不吃香菜", "老婆"), ("不吃香菜", "小李"), False),
+        (("小李不吃香菜", None), ("不吃香菜", "小李"), True),
+        (("爱喝酒", "老板"), ("爱喝酒", None), False),
+        (("爱喝酒", "老板"), ("爱喝酒", "领导"), False),
+        (("爱喝酒", "对方本人"), ("爱喝酒", None), True),
+        (("哥德堡住过两年", None), ("德堡住过两年", "哥哥"), False),
+    ],
+)
+def test_the_same_of_someone_else_is_another_note(db, user, kept, said, twice):
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈")
+        people.introduce(session, user, None, "哥哥")
+        people.introduce(session, user, None, "阿青", "老婆")
+        add(session, user, kept[0], about=kept[1])
+        assert (add(session, user, said[0], about=said[1]) is None) is twice
+
+
+def test_somebody_without_a_name_is_named_in_the_words(db, user):
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈")
+        old = session.get(Note, add(session, user, "爱喝酒", about="妈妈").before["id"])
+        assert add(session, user, "周一要汇报", about="老板").text == "记下：老板：周一要汇报"
+        assert add(session, user, "爸妈住在老家", about="爸妈").text == "记下：爸妈住在老家"
+        # What takes the place of a note is about the same person, unless it says otherwise.
+        changed = add(session, user, "爱喝茶", replaces=old)
+        new = session.get(Note, changed.before["id"])
+        assert new.person_id == old.person_id
+        assert (
+            session.get(
+                Note, add(session, user, "爱喝汤", about="老板", replaces=new).before["id"]
+            ).person_id
+            is None
+        )
+
+
+def test_what_is_owed_does_not_go_with_its_day(db, user):
+    said, due = clock.now(), (clock.now() + timedelta(days=16)).date()
+    much_later = said + timedelta(days=400)
+    with db.begin() as session:
+        lent = add(session, user, "借给老赵3500，说好1月10日还", until=due, stays=True)
+        add(session, user, "去看牙", until=due)
+        text = brief(session, user, much_later)
+        assert "老赵" in text and "后来怎样不知道" in text and "看牙" not in text
+        note = session.get(Note, lent.before["id"])
+        # Put another way, it is owed all the same.
+        less = add(session, user, "老赵还欠1500，说好1月10日还", until=due, replaces=note)
+        assert "1500" in brief(session, user, much_later)
+        assert add(session, user, "老赵还欠1500，说好1月10日还") is None
+        ended = notes.end(session, user, None, session.get(Note, less.before["id"]))
+        assert "老赵" not in brief(session, user, much_later)
+        assert ended.text == "不再记着：老赵还欠1500，说好1月10日还"
+
+
+def test_told_again_it_may_turn_out_to_stay(db, user):
+    until = (clock.now() + timedelta(days=9)).date()
+    with db.begin() as session:
+        add(session, user, "周六学画画", until=until)
+        again = add(session, user, "周六学画画", stays=True)
+        assert again.text.startswith("还是这样：周六学画画（到")
+        [note] = notes.current(session, user, until + timedelta(days=300))
+        changes.undo(session, user, again.id, UNDO)
+        assert not note.stays and not notes.current(session, user, until + timedelta(days=300))
+        # The receipts of before know nothing of it.
+        notes.undo_confirm(
+            session, Change(before={"id": note.id, "doubted_at": None, "until": None})
+        )
+        assert not note.stays
+
+
+def test_only_the_day_of_a_note_changes(db, user):
+    until = (clock.now() + timedelta(days=9)).date()
+    with db.begin() as session:
+        note = session.get(Note, add(session, user, "学画画", until=until).before["id"])
+        assert add(session, user, "学画画", replaces=note) is None
+        later = until + timedelta(days=1)
+        changed = add(session, user, "学画画", until=later, replaces=note)
+        assert changed.text == f"改了：学画画，到{written(until)} → 到{written(later)}"
+        assert texts(session, user) == ["学画画"]
+
+
+def test_what_was_long_over_when_it_was_told(db, user):
+    """A day in the past is when it was, not until when it is worth knowing."""
+    at = clock.now()
+    with db.begin() as session:
+        add(session, user, "2015年做过阑尾手术", until=date(2015, 6, 1), stays=True)
+        add(session, user, "上周去了大理", until=(at - timedelta(days=5)).date())
+        assert texts(session, user) == ["2015年做过阑尾手术", "上周去了大理"]
+        text = brief(session, user, at + timedelta(days=400))
+        assert "阑尾" in text and "已经过了" not in text and "大理" not in text
 
 
 def test_a_changed_note_undoes_back_to_the_first(db, user):
@@ -687,6 +830,61 @@ async def test_nor_does_another_note_from_the_same_words(db, user):
             assert texts(session, user) == left
 
 
+@pytest.mark.parametrize(
+    ("new", "listed", "checked", "left"),
+    [
+        # The new one was refused: the old one is only in doubt.
+        ("住在苏州", False, {"fits": False}, ["住在南京？", "养猫"]),
+        ("住在苏州", False, {}, ["养猫", "住在苏州"]),
+        # That it is over the model said by itself.
+        ("住在苏州", True, {"fits": False}, ["养猫"]),
+        # What takes its place is there already, or is the same.
+        ("养猫", False, {"fits": False}, ["养猫"]),
+        ("住在南京。", False, {"fits": False}, ["住在南京", "养猫"]),
+    ],
+)
+async def test_nothing_goes_for_something_that_does_not_come(db, user, new, listed, checked, left):
+    with db.begin() as session:
+        refs = [f"n{add(session, user, t).before['id']}" for t in ("住在南京", "养猫")]
+        today = clock.now().date()
+        kept = tuple(Kept(ref, t, today) for ref, t in zip(refs, ("住在南京", "养猫"), strict=True))
+    said = "我搬家了"
+    model = FakeModel()
+    end = {"note": refs[0], "state": "ended", "ref": "u1", "quote": said}
+    note = {"text": new, "ref": "u1", "quote": said, "replaces": refs[0]}
+    model.finds["read notes"] = [{"end": [end] if listed else [], "add": [note]}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True}]}]
+    found = fine()
+    found["notes"][0] |= checked
+    model.finds["check new notes"] = [found]
+    material = Material(today, (Passage("u1", said, today),), kept)
+    outcome = await read(model, material)
+    seen = dict(zip(refs, ("住在南京", "养猫"), strict=True))
+    sources = {"u1": (None, clock.now() + timedelta(minutes=1))}
+    unread = keeper._Unread(user, material, (0, 0), (5, 0), sources, seen)
+    with db.begin() as session:
+        keeper.write(session, unread, outcome)
+        rows = notes.current(session, user, today)
+        assert [n.text + ("？" if n.doubted_at else "") for n in rows] == left
+
+
+async def test_nor_for_something_the_user_took_back(db, user):
+    with db.begin() as session:
+        ref = f"n{add(session, user, '住在南京').before['id']}"
+    today = clock.now().date()
+    material = Material(today, (), taken_back=("记下：住在苏州",))
+    sources = {"u1": (None, clock.now() + timedelta(minutes=1))}
+    unread = keeper._Unread(user, material, (0, 0), (5, 0), sources, {ref: "住在南京"})
+    found = Outcome(
+        add=(NewNote(text="住在苏州", ref="u1", replaces=ref),),
+        end=(Ending(note=ref, state="ended", ref="u1", implied=True),),
+    )
+    with db.begin() as session:
+        keeper.write(session, unread, found)
+        [note] = notes.current(session, user, today)
+        assert note.text == "住在南京" and note.doubted_at
+
+
 async def test_a_note_changed_meanwhile_is_left_alone(db, user):
     with db.begin() as session:
         lock_user(session, user)
@@ -798,17 +996,21 @@ async def test_the_page_shows_it_and_strikes_out(serve, db):
             )
             add(session, user, "不吃香菜", quote="我不吃香菜的")
             add(session, user, "在学游泳", about="阿青")
+            people.set_day(session, user, None, None, "生日", Yearly(3, 5))
         page = (await device.http.get("/api/memory")).json()
         [person], [note] = page["people"], page["notes"]
         assert (person["name"], person["other_names"]) == ("阿青", ["青青"])
         assert person["days"][0]["date"] == "5月4日" and person["notes"][0]["text"] == "在学游泳"
         assert (note["text"], note["quote"], note["doubted"]) == ("不吃香菜", "我不吃香菜的", False)
-        for url in (f"notes/{note['id']}", f"days/{person['days'][0]['id']}"):
+        [own] = page["days"]
+        assert (own["what"], own["date"]) == ("生日", "3月5日")
+        days = (own["id"], person["days"][0]["id"])
+        for url in (f"notes/{note['id']}", *(f"days/{id}" for id in days)):
             done = await device.http.delete(f"/api/memory/{url}")
             assert done.json()["receipt"]["can_undo"]
             assert (await device.http.delete(f"/api/memory/{url}")).status_code == 409
         page = (await device.http.get("/api/memory")).json()
-        assert page["notes"] == [] == page["people"][0]["days"]
+        assert page["notes"] == page["days"] == page["people"][0]["days"] == []
         receipt = done.json()["receipt"]["id"]
         assert (await device.http.post(f"/api/changes/{receipt}/undo")).status_code == 200
         assert (await device.http.get("/api/memory")).json()["people"][0]["days"]

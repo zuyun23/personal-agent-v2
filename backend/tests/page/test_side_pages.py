@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core import clock
+from app.core.dates import Yearly
 from app.domains.memory.models import Note
 from app.domains.money import book
 from tests.conftest import FakeModel, Says, call
@@ -385,6 +386,26 @@ async def test_whose_day_comes_next_is_first(serve, open_page, db, domains):
             await expect(people.locator(".body")).not_to_contain_text("生日")
             await people.locator(".told").get_by_role("button", name="撤销").click()
             await expect(people.locator(".body")).to_contain_text("生日 5月4日")
+
+
+async def test_the_days_of_the_user_are_with_what_is_known(serve, open_page, db, domains):
+    async with serve(FakeModel(), domains) as device:
+        with db.begin() as session:
+            life.people.set_day(session, life.someone(session), None, None, "生日", Yearly(3, 5))
+        async with open_page(device) as page:
+            await go(page, "关于我", "身边的人")
+            await expect(page.locator("#people .body")).to_contain_text("还没有记下谁")
+            await go(page, "关于我", "全部记忆")
+            known = page.locator("#memory")
+            await expect(known.locator(".lines li")).to_have_text(
+                [re.compile("^生日 3月5日.*天后")]
+            )
+            await page.click("#memory >> text=生日 3月5日")
+            await expect(page.locator("#sheet")).to_contain_text("你的生日：3月5日")
+            await page.locator("#sheet").get_by_role("button", name="删掉这个日子").click()
+            await expect(known.locator(".body")).to_contain_text("还没有记下什么")
+            await known.locator(".told").get_by_role("button", name="撤销").click()
+            await expect(known.locator(".lines li")).to_have_count(1)
 
 
 @pytest.mark.parametrize("viewport", [NARROW, {"width": 1280, "height": 720}])

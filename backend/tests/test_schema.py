@@ -3,11 +3,13 @@ from datetime import datetime, timedelta
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 
 from alembic import command
 from app.accounts import service as accounts
+from app.core.dates import Yearly
 from app.core.db import Base
+from app.domains.memory import people
 from app.domains.money import bill_files, bills, book, notices
 from app.domains.money.models import CHINA, Entry
 from app.domains.money.notices import Told
@@ -38,9 +40,24 @@ def test_the_bills_can_be_taken_out_of_the_tables_again(db, database_url):
     command.upgrade(config, "head")
     with db.begin() as session:
         left = session.execute(select(Entry.text, Entry.payee, Entry.at).order_by(Entry.id)).all()
-        assert [(text, payee, at is not None) for text, payee, at in left] == [
+        assert [(words, payee, at is not None) for words, payee, at in left] == [
             (None, "地铁", True),
             ("早饭", "店10", False),
         ]
         bills.take_in(session, user, bill_files.read(wechat_csv(lines)))
         assert session.scalar(select(func.sum(Entry.cents))) == 500 + 3 * 900
+
+
+def test_a_day_of_the_user_goes_to_somebody_in_the_tables_of_before(db, database_url):
+    with db.begin() as session:
+        user = accounts.add_user(session, "小林").id
+        people.set_day(session, user, None, None, "生日", Yearly(3, 5))
+    config = Config("alembic.ini")
+    config.attributes["url"] = database_url
+    command.downgrade(config, "0013")
+    try:
+        with db.begin() as session:
+            query = "SELECT p.name, d.month FROM person_days d JOIN people p ON p.id = d.person_id"
+            assert session.execute(text(query)).all() == [("本人", 3)]
+    finally:
+        command.upgrade(config, "head")

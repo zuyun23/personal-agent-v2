@@ -2,7 +2,16 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, String, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    false,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,18 +50,25 @@ class OtherName(Base):
 
 
 class PersonDay(Base):
-    """A day of theirs that comes back every year. Month and day are as the user said them, in
-    the lunar calendar when `lunar`."""
+    """A day that comes back every year, of someone or, without a person, of the user. Month and
+    day are as the user said them, in the lunar calendar when `lunar`."""
 
     __tablename__ = "person_days"
     __table_args__ = (
         CheckConstraint("month BETWEEN 1 AND 12 AND day BETWEEN 1 AND 31", name="day"),
         Index("uq_person_days_person_id_what", "person_id", "what", unique=True),
+        Index(
+            "uq_person_days_own",
+            "user_id",
+            "what",
+            unique=True,
+            postgresql_where="person_id IS NULL",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    person_id: Mapped[UUID] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    person_id: Mapped[UUID | None] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
     what: Mapped[str] = mapped_column(String(WHAT))
     month: Mapped[int]
     day: Mapped[int]
@@ -91,6 +107,9 @@ class Note(Base):
     said_at: Mapped[datetime]
     # For something with a time: its last day.
     until: Mapped[date | None]
+    # That day is when something is due, not when the note has served its purpose: money that was
+    # lent is still lent after it.
+    stays: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Something happened that makes it likely, but not certain, that it no longer holds.
     doubted_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]

@@ -1,4 +1,5 @@
-/** What the assistant noted, wherever it is shown: its line, and what can be done with it. */
+/** What the assistant noted, wherever it is shown: its line, and what can be done with it. The
+ * same for yearly days. */
 
 import { sayDay, today } from "../days.js";
 import { button, make } from "../dom.js";
@@ -40,6 +41,19 @@ function opened(page, sides, note, person) {
     make("div", "buttons", button("不用记着这条", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/notes/${note.id}`))))),
   ]);
 }
+
+/** A day that comes back every year, of `whose`: a name, or 你. */
+export const dayLine = (page, { id, what, date, away }, whose) =>
+  line(
+    () =>
+      page.open(`${whose}的${what}：${date}`, (act) => [
+        make("p", "", "到了那天会提醒你。"),
+        make("div", "buttons", button("删掉这个日子", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/days/${id}`))))),
+      ]),
+    `${what} ${date}`,
+    "",
+    make("span", "end note", away),
+  );
 
 /** The part of a page that has some of them, first only so many. Nothing where there is none.
  * `some` as from `allNotes`. */

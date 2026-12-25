@@ -1,6 +1,7 @@
 """The notes themselves: keeping, changing and ending them, each with a receipt."""
 
 import re
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,8 +19,8 @@ from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
 from app.kernel.things import Thing
 
-# After its last day a note is still shown, as something to ask about, for as long as it was
-# about the future, within these limits.
+# After its last day a note that does not stay is still shown, as something to ask about, for as
+# long as it was about the future, within these limits.
 AFTER_AT_LEAST, AFTER_AT_MOST = timedelta(days=30), timedelta(days=180)
 BRIEF_CHARS = 6000
 
@@ -44,10 +45,23 @@ def by_ref(session: Session, user_id: UUID, text: str) -> Note:
 
 def current(session: Session, user_id: UUID, today: date) -> list[Note]:
     """What is known now, oldest first."""
+    zone = _zone(session, user_id)
     rows = session.scalars(
         select(Note).where(Note.user_id == user_id, Note.ended_at.is_(None)).order_by(Note.id)
     )
-    return [note for note in rows if note.until is None or today <= _last_shown(note)]
+    return [
+        note
+        for note in rows
+        if note.until is None or note.stays or today <= _last_shown(note, zone)
+    ]
+
+
+def _zone(session: Session, user_id: UUID) -> ZoneInfo:
+    return ZoneInfo(session.get_one(User, user_id).timezone)
+
+
+def _today(session: Session, user_id: UUID) -> date:
+    return now().astimezone(_zone(session, user_id)).date()
 
 
 def holding(session: Session, user_id: UUID, today: date) -> list[Note]:
@@ -61,8 +75,7 @@ def holding(session: Session, user_id: UUID, today: date) -> list[Note]:
 
 def things(session: Session, user_id: UUID) -> list[Thing]:
     """All that is known, the newest first."""
-    zone = ZoneInfo(session.get_one(User, user_id).timezone)
-    rows = current(session, user_id, now().astimezone(zone).date())
+    rows = current(session, user_id, _today(session, user_id))
     whose = select(Person.id, Person.name).where(Person.user_id == user_id)
     names = {id: name for id, name in session.execute(whose)}
 
@@ -76,9 +89,11 @@ def things(session: Session, user_id: UUID) -> list[Thing]:
     ]
 
 
-def _last_shown(note: Note) -> date:
-    ahead = note.until - note.said_at.date()
-    return note.until + min(max(ahead, AFTER_AT_LEAST), AFTER_AT_MOST)
+def _last_shown(note: Note, zone: ZoneInfo) -> date:
+    said = note.said_at.astimezone(zone).date()
+    # What was over when it was told is shown for a while, too.
+    after = min(max(note.until - said, AFTER_AT_LEAST), AFTER_AT_MOST)
+    return max(note.until, said) + after
 
 
 def same(text: str) -> str:
@@ -96,20 +111,36 @@ def add(
     quote: str = "",
     about: str | None = None,
     until: date | None = None,
+    stays: bool | None = None,
     replaces: Note | None = None,
 ) -> Change | None:
     """Keep a note, in place of another one if it changes that. None when it is kept already
-    and stays as it is."""
+    and stays as it is. `stays`: whether it is kept after its day; not said, it is as with the
+    one it replaces."""
     text = " ".join(text.split()).rstrip("。")
     if not text or len(text) > NOTE:
         raise NotDone("一条笔记要在 200 字以内")
-    for other in current(session, user_id, now().date()):
-        if same(other.text) == same(text) and other is not replaces:
-            confirmed = _confirm(session, turn_id, other, until)
+    who = people.tidy(about)
+    if who in people.SOMEBODY and who not in text and len(f"{who}：{text}") <= NOTE:
+        text = f"{who}：{text}"
+    person = people.find(session, user_id, who)
+    if replaces is not None:
+        if not who and replaces.person_id:
+            person = session.get(Person, replaces.person_id)
+        stays = replaces.stays if stays is None else stays
+    says = _says(session, user_id)
+    this = says(text if person or who in text or who in people.NOBODY else who + text, person)
+    for other in current(session, user_id, _today(session, user_id)):
+        if says(other.text, other.person_id) != this:
+            continue
+        if other is not replaces:
+            confirmed = _confirm(session, turn_id, other, until, stays)
             return end(session, user_id, turn_id, replaces) if replaces else confirmed
-    person = people.someone(session, user_id, about)
-    if person is None and replaces is not None:
-        person = session.get(Person, replaces.person_id) if replaces.person_id else None
+        if until in (None, other.until):
+            return _confirm(session, turn_id, other, until, stays)
+    if stays and until and until < said_at.astimezone(_zone(session, user_id)).date():
+        until = None  # When it happened, and nothing is due any more.
+    person = person or people.someone(session, user_id, about)
     note = Note(
         user_id=user_id,
         person_id=person.id if person else None,
@@ -117,6 +148,7 @@ def add(
         quote=quote[:QUOTE],
         said_at=said_at,
         until=until,
+        stays=bool(stays),
     )
     session.add(note)
     session.flush()
@@ -127,8 +159,38 @@ def add(
     else:
         replaces.ended_at = now()
         words = f"改了：{replaces.text} → {text}"
+        if replaces.text == text:
+            words = f"改了：{text}，{_by_when(replaces.until)} → {_by_when(until)}"
         before = {"id": note.id, "replaced": replaces.id}
     return record(session, user_id, turn_id, "memory.note", _subject(note), words, before)
+
+
+def _says(session: Session, user_id: UUID) -> Callable[[str, Person | UUID | None], tuple]:
+    """For telling whether two notes say the same of the same person: “妈妈对花生过敏” with nobody
+    beside it is “对花生过敏” of 妈妈, and neither is “对花生过敏” of the user."""
+    everyone = session.scalars(select(Person).where(Person.user_id == user_id)).all()
+    words = {person.id: people.words_for(session, person) for person in everyone}
+
+    def says(text: str, person: Person | UUID | None) -> tuple[UUID | None, str]:
+        id = person.id if isinstance(person, Person) else person
+        text = re.sub(r"^我[的家]?(?=\w)", "", text)
+        # A single character is the beginning of too many other words.
+        named = [
+            (len(word), whose, word)
+            for whose, all_ in words.items()
+            for word in all_
+            if text.startswith(word) and (whose == id or (id is None and len(word) > 1))
+        ]
+        if named:
+            length, id, _ = max(named, key=lambda one: one[0])
+            text = text[length:].removeprefix("的")
+        return id, same(text)
+
+    return says
+
+
+def _by_when(until: date | None) -> str:
+    return f"到{dates.written(until)}" if until else "没有期限"
 
 
 def root(note: Note) -> int:
@@ -141,17 +203,24 @@ def _subject(note: Note) -> str:
 
 
 def _confirm(
-    session: Session, turn_id: UUID | None, note: Note, until: date | None
+    session: Session,
+    turn_id: UUID | None,
+    note: Note,
+    until: date | None = None,
+    stays: bool | None = None,
 ) -> Change | None:
-    if note.doubted_at is None and until in (None, note.until):
+    until = until or note.until
+    stays = bool(until) and (note.stays or bool(stays))
+    if note.doubted_at is None and (until, stays) == (note.until, note.stays):
         return None
     before = {
         "id": note.id,
         "doubted_at": note.doubted_at.isoformat() if note.doubted_at else None,
         "until": note.until.isoformat() if note.until else None,
+        "stays": note.stays,
     }
-    note.doubted_at, note.until = None, until or note.until
-    on = f"（到{dates.written(note.until)}）" if note.until else ""
+    note.doubted_at, note.until, note.stays = None, until, stays
+    on = f"（{_by_when(until)}）" if until else ""
     return record(
         session,
         note.user_id,
@@ -210,6 +279,7 @@ def undo_confirm(session: Session, change: Change) -> None:
     note, before = _noted(session, change, "id"), change.before
     note.doubted_at = datetime.fromisoformat(before["doubted_at"]) if before["doubted_at"] else None
     note.until = date.fromisoformat(before["until"]) if before["until"] else None
+    note.stays = before.get("stays", note.stays)
 
 
 def _noted(session: Session, change: Change, which: str) -> Note:
@@ -243,7 +313,7 @@ def brief(session: Session, asking: Asking) -> str:
             continue
         about.setdefault(note.person_id, []).insert(0, text)
     lines = ["［记忆］"]
-    dated: dict[UUID, list[str]] = {}
+    dated: dict[UUID | None, list[str]] = {}
     for when, day, _ in people.coming(session, asking.user_id, today):
         on = f"下次{dates.written(when)}，" if day.lunar else ""
         dated.setdefault(day.person_id, []).append(
@@ -259,7 +329,7 @@ def brief(session: Session, asking: Asking) -> str:
         days_ = "；".join(dated.get(person.id, []))
         lines.append(f"- {people.called(session, person)}{'：' + days_ if days_ else ''}")
         lines += [f"  - {text}" for text in about.get(person.id, [])]
-    if own := about.get(None):
+    if own := [*filter(None, ["；".join(dated.get(None, []))]), *about.get(None, [])]:
         lines += ["关于对方：", *(f"- {text}" for text in own)]
     if not known and not own:
         lines.append("还没有记下什么。")

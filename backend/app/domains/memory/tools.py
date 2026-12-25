@@ -98,16 +98,20 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
 
 def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
     user_id, turn_id = asking.user_id, asking.turn_id
-    person, change = people.introduce(
-        session,
-        user_id,
-        turn_id,
-        wanted.name,
-        wanted.relation,
-        tuple(wanted.other_names),
-        wanted.was,
-    )
-    made = [change]
+    person, made = None, []
+    if not (people.is_user(wanted.name) or people.is_user(wanted.relation)):
+        person, change = people.introduce(
+            session,
+            user_id,
+            turn_id,
+            wanted.name,
+            wanted.relation,
+            tuple(wanted.other_names),
+            wanted.was,
+        )
+        made.append(change)
+    elif not wanted.days and not wanted.remove_days:
+        raise NotDone("这里记身边的人。对方自己只记生日这样的日子，别的用 update_notes")
     made += [
         people.set_day(
             session,
@@ -135,7 +139,7 @@ def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:
         if day.lunar and yearly.exists:
             when = yearly.on_or_after(today)
             next_ = f"{dates.written(when)}（{dates.away(when, today)}）"
-            done.append(f"{person.name}的{day.what}（{yearly}）下一次是{next_}")
+            done.append(f"{people.whose(person)}{day.what}（{yearly}）下一次是{next_}")
     result: dict[str, Any] = {"done": done or ["已经记着，没有变化"]}
     if wanted.days:
         # It used to promise a word some days ahead, which nobody gives.

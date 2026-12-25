@@ -43,7 +43,7 @@ def known(me: Me, db: Db) -> dict[str, Any]:
         about: dict[UUID | None, list[dict[str, Any]]] = {}
         for note in reversed(notes.current(session, me.user_id, today)):
             about.setdefault(note.person_id, []).append(said(note))
-        dated: dict[UUID, list[dict[str, Any]]] = {}
+        dated: dict[UUID | None, list[dict[str, Any]]] = {}
         for when, day, _ in people.coming(session, me.user_id, today):
             dated.setdefault(day.person_id, []).append(
                 {
@@ -74,6 +74,7 @@ def known(me: Me, db: Db) -> dict[str, Any]:
                 if person.relation or person.id in dated or person.id in about
             ],
             "notes": about.get(None, []),
+            "days": dated.get(None, []),
             "portrait": portrait.shown(session, me.user_id, today),
         }
 
@@ -103,7 +104,7 @@ def drop_day(id: UUID, me: Me, db: Db, hub: News) -> dict[str, Any]:
         day = session.get(PersonDay, id)
         if day is None or day.user_id != me.user_id:
             raise NotDone("没有记过这个日子")
-        person = session.get_one(Person, day.person_id)
+        person = session.get_one(Person, day.person_id) if day.person_id else None
         return people.drop_day(session, me.user_id, None, person, day.what)
 
     return _write(me, db, hub, do)

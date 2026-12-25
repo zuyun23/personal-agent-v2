@@ -1,11 +1,10 @@
 /** The people around the user: their days, and what was said about them. */
 
 import { daysTo } from "../days.js";
-import { button, face, make } from "../dom.js";
+import { face, make } from "../dom.js";
 import { icon } from "../icons.js";
-import { call } from "../server.js";
-import { holds, noteLine, readKnown } from "./noted.js";
-import { area, line, nothing, Page } from "./page.js";
+import { dayLine, holds, noteLine, readKnown } from "./noted.js";
+import { area, nothing, Page } from "./page.js";
 import { readSides } from "./placed.js";
 
 /** Whose day comes next is first. Days stand in the order in which they come. */
@@ -24,20 +23,11 @@ export function people(ask) {
       known.people.length
         ? inOrder(known.people).map((person) => {
             const more = [person.relation, person.other_names.length && `也叫${person.other_names.join("、")}`].filter(Boolean).join("，");
-            const lines = [...person.days.map((day) => dayLine(person, day)), ...person.notes.map((note) => noteLine(page, sides, note, person))];
+            const lines = [...person.days.map((day) => dayLine(page, day, person.name)), ...person.notes.map((note) => noteLine(page, sides, note, person))];
             return make("section", "", make("h2", "person", face(person.name), person.name, make("span", "note", more)), make("ul", "lines", ...lines));
           })
         : [nothing("还没有记下谁", "说到谁是谁、生日是哪天，会记到这里，到了那天提醒你。", ["我妈妈的生日是3月8日"], ask)],
   });
-
-  const dayLine = (person, day) => line(() => openedDay(person, day), `${day.what} ${day.date}`, "", make("span", "end note", day.away));
-
-  function openedDay({ name }, { id, what, date }) {
-    page.open(`${name}的${what}：${date}`, (act) => [
-      make("p", "", "到了那天会提醒你。"),
-      make("div", "buttons", button("删掉这个日子", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/days/${id}`))))),
-    ]);
-  }
 
   return page;
 }
