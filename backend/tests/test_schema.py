@@ -108,7 +108,7 @@ def test_notes_live_through_the_version_without_reasons(db, database_url):
         user = accounts.add_user(session, "小林").id
         change = notes.add(session, user, None, "爱喝茶", said_at=NOON)
         note = session.get(Note, change.before["id"])
-        notes.end(session, user, None, note, by_hand=True)
+        notes.end(session, user, None, note, how="removed")
     config = Config("alembic.ini")
     config.attributes["url"] = database_url
     command.downgrade(config, "0014")

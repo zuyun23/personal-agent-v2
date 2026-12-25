@@ -1,7 +1,7 @@
 """The notes themselves: keeping, changing and ending them, each with a receipt."""
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -18,9 +18,7 @@ from app.domains.memory.models import (
     MERGED,
     NOTE,
     QUOTE,
-    REMOVED,
     UNDONE,
-    WRONG,
     Note,
     Person,
 )
@@ -122,10 +120,12 @@ def add(
     until: date | None = None,
     stays: bool | None = None,
     replaces: Note | None = None,
+    end_quote: str | None = None,
 ) -> Change | None:
     """Keep a note, in place of another one if it changes that. None when it is kept already
     and stays as it is. `stays`: whether it is kept after its day; not said, it is as with the
-    one it replaces."""
+    one it replaces. `end_quote`: the words that ended that one, when they are not `quote`."""
+    end_quote = quote if end_quote is None else end_quote
     text = " ".join(text.split()).rstrip("。")
     if not text or len(text) > NOTE:
         raise NotDone("一条笔记要在 200 字以内")
@@ -152,7 +152,16 @@ def add(
             confirmed = _confirm(session, turn_id, other, until, stays)
             if replaces is None:
                 return confirmed
-            return end(session, user_id, turn_id, replaces, quote=quote, merged_into=other)
+            alike = says(replaces.text, replaces.person_id) == this
+            return end(
+                session,
+                user_id,
+                turn_id,
+                replaces,
+                quote=end_quote,
+                how=MERGED if alike else None,
+                by=other,
+            )
         if until == other.until:
             return _confirm(session, turn_id, other, until, stays)
     person = person or people.someone(session, user_id, about)
@@ -172,10 +181,9 @@ def add(
     if replaces is None:
         words, before = f"记下：{whose}{text}", {"id": note.id}
     else:
-        _close(replaces, quote=quote, by=note)
+        _close(replaces, quote=end_quote, by=note)
         words = f"改了：{replaces.text} → {text}"
         if replaces.text == text and replaces.person_id != note.person_id:
-            replaces.ended_as = WRONG
             was = session.get(Person, replaces.person_id) if replaces.person_id else None
             words = f"改了：{text}，说的不是{_name(was)}，是{_name(person)}"
         elif replaces.text == text:
@@ -281,10 +289,10 @@ def end(
     note: Note,
     *,
     quote: str = "",
-    merged_into: Note | None = None,
-    by_hand: bool = False,
+    how: str | None = None,
+    by: Note | None = None,
 ) -> Change:
-    _close(note, MERGED if merged_into else REMOVED if by_hand else None, quote, merged_into)
+    _close(note, how, quote, by)
     return record(
         session,
         user_id,
@@ -296,16 +304,33 @@ def end(
     )
 
 
-def ended_in(session: Session, user_id: UUID, turn_ids: Sequence[UUID]) -> list[tuple[UUID, str]]:
-    """What was ended, and not replaced, in these turns, and still is."""
+def forgotten(
+    session: Session, user_id: UUID, turns: Mapping[UUID, datetime]
+) -> Callable[[str, str | None, date | None, datetime], bool]:
+    """For telling whether something was said no later than the turn, of these, in which the same
+    was ended with nothing in its place."""
     rows = session.execute(
-        select(Change.turn_id, Note.text)
+        select(Change.turn_id, Note)
         .join(Note, Note.id == Change.before["id"].as_integer())
-        .where(Change.user_id == user_id, Change.turn_id.in_(turn_ids))
+        .where(Change.user_id == user_id, Change.turn_id.in_(turns))
         .where(Change.kind == "memory.note_ended", Change.undone_at.is_(None))
-        .where(Note.ended_as.is_(None))
-    )
-    return [(turn_id, text) for turn_id, text in rows]
+        .where(Note.replaced_by.is_(None))
+    ).all()
+    says = _says(session, user_id)
+    ended = [(says(note.text, note.person_id), note.until, turns[id]) for id, note in rows]
+
+    def asked(text: str, about: str | None, until: date | None, said_at: datetime) -> bool:
+        who = people.tidy(about)
+        person = people.find(session, user_id, who)
+        known = person or not who or who in text or who in people.NOBODY
+        this = says(text if known else who + text, person)
+        # With another day it is another appointment.
+        return any(
+            this == what and said_at <= at and (until is None or until == day)
+            for what, day, at in ended
+        )
+
+    return asked
 
 
 def doubt(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change | None:

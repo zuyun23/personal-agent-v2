@@ -25,8 +25,7 @@ NAME, WHAT, NOTE, QUOTE = 40, 20, 200, 500
 # must not come back as something that was so once.
 REMOVED = "removed"  # The user struck it out on a page.
 UNDONE = "undone"  # The user took it back.
-WRONG = "wrong"  # It was never so: it was about somebody else.
-MERGED = "merged"  # Another note says the same.
+MERGED = "merged"  # Another note says the very same.
 
 
 class Person(Base):

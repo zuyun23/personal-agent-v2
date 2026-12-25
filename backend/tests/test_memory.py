@@ -5,6 +5,7 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete, select
@@ -551,13 +552,18 @@ def test_why_a_note_ended_is_kept_when_it_is_known(db, user):
         hers = add(
             session, user, "怕冷", about="阿青", replaces=session.get(Note, cold.before["id"])
         )
-        assert ending(session, cold)[:2] == ("wrong", hers.before["id"])
+        assert ending(session, cold)[:2] == (None, hers.before["id"])
 
         tea, green = add(session, user, "爱喝茶"), add(session, user, "爱喝绿茶")
         add(session, user, "爱喝绿茶", replaces=session.get(Note, tea.before["id"]))
-        assert ending(session, tea)[:2] == ("merged", green.before["id"])
+        # Something else that is kept already is no reason either.
+        assert ending(session, tea)[:2] == (None, green.before["id"])
+        mine = add(session, user, "我爱喝绿茶", until=date(2027, 5, 1))
+        assert mine.text.startswith("还是这样")
 
-        struck = notes.end(session, user, None, session.get(Note, green.before["id"]), by_hand=True)
+        struck = notes.end(
+            session, user, None, session.get(Note, green.before["id"]), how="removed"
+        )
         assert ending(session, green) == ("removed", None, "")
         changes.undo(session, user, struck.id, UNDO)
         assert ending(session, green) == (None, None, "")
@@ -1032,6 +1038,22 @@ async def test_what_is_to_be_forgotten_is_not_noted_from_those_words(
     with db.begin() as session:
         assert texts(session, user) == left
         assert session.get(Note, note).end_quote == forget
+
+
+def test_what_counts_as_forgotten(db, user):
+    turn, at = uuid4(), clock.now()
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈", None)
+        for text, day in (("不吃香菜", None), ("去看牙", date(2027, 1, 8))):
+            note = session.get(Note, add(session, user, text, until=day).before["id"])
+            notes.end(session, user, turn, note)
+        asked = notes.forgotten(session, user, {turn: at})
+        assert asked("我不吃香菜", None, None, at)
+        assert not asked("不吃香菜", "妈妈", None, at)
+        assert not asked("不吃香菜", "小顾", None, at)
+        assert not asked("不吃香菜", None, None, at + timedelta(seconds=1))
+        assert asked("去看牙", None, date(2027, 1, 8), at)
+        assert not asked("去看牙", None, date(2027, 1, 15), at)
 
 
 async def test_a_model_that_is_away_loses_nothing(serve, db, quickly, monkeypatch):

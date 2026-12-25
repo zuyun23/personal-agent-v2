@@ -17,7 +17,7 @@ from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
 from app.domains.memory import notes, people, portrait
-from app.domains.memory.models import Note, OtherName, Person, PersonDay
+from app.domains.memory.models import REMOVED, Note, OtherName, Person, PersonDay
 from app.kernel import changes
 from app.kernel.changes import Change
 
@@ -94,7 +94,7 @@ def _write(me: Me, db: Database, hub: News, do: Callable[[Session], Change]) -> 
 def end_note(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
     def do(session: Session) -> Change:
         note = notes.by_ref(session, me.user_id, ref)
-        return notes.end(session, me.user_id, None, note, by_hand=True)
+        return notes.end(session, me.user_id, None, note, how=REMOVED)
 
     return _write(me, db, hub, do)
 

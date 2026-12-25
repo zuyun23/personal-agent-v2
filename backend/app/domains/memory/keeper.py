@@ -203,15 +203,10 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
 
     # “忘掉我对花生过敏” says that they are allergic, too: it must not be noted from there again.
     # Said once more after that, it is.
-    ats = {turn_id: at for turn_id, at in unread.said.values()}
-    ended_in = [
-        (notes.same(text), ats[turn_id])
-        for turn_id, text in notes.ended_in(session, unread.user_id, tuple(ats))
-    ]
+    asked = notes.forgotten(session, unread.user_id, dict(unread.said.values()))
 
     def forgotten(new: NewNote) -> bool:
-        said = unread.source(new.ref)[1]
-        return any(notes.same(new.text) == what and said <= at for what, at in ended_in)
+        return asked(new.text, new.about, new.until, unread.source(new.ref)[1])
 
     # Only notes that still say what the model saw.
     known = {
@@ -232,12 +227,16 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
     fresh = [new for new in outcome.add if not refused(new.text) and not forgotten(new)]
+    # Nothing says of these that they changed, but a new note that is not to be.
+    dropped = {new.replaces for new in outcome.add if forgotten(new)}
     ending = [
         e
         for e in settled(outcome.end, fresh)
-        if e.note in known and unread.source(e.ref)[1] > known[e.note].said_at
+        if not (e.implied and e.note in dropped)
+        and e.note in known
+        and unread.source(e.ref)[1] > known[e.note].said_at
     ]
-    ended = {e.note for e in ending if e.state == "ended"}
+    ended = {e.note: e for e in ending if e.state == "ended"}
     for new in fresh:
         turn_id, at = unread.source(new.ref)
         # What is replaced has passed the check on endings; if not, both stay.
@@ -254,6 +253,7 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 until=new.until,
                 stays=new.stays,
                 replaces=old,
+                end_quote=(ended[new.replaces].quote or None) if old else None,
             )
     for e in ending:
         note = known.pop(e.note, None)
