@@ -12,7 +12,8 @@ stopped, both ways of one question next to each other, so that wherever it stops
 the same. Looking in old talks finds the notes, also ended ones, for there are no talks. Nothing
 is stored and nothing looked up on the web.
 
-What words alone cannot tell is left open: `sheet` writes it, without the way, for a judge."""
+`sheet` writes what nobody has judged yet, without the way it came from, for judges, who write
+a1.json for sheet1.json. A row with "void" does not count and is asked again."""
 
 import argparse
 import asyncio
@@ -103,7 +104,7 @@ async def run(options: argparse.Namespace) -> None:
     domains = [replace(d, brief=None) for d in areas.everything(settings)]
     db = Database(conftest.database_url.__wrapped__())
     told = {life.id: briefs(db, life, options.more) for life in lives}
-    done = {(r["person"], r["question"], r["way"], r["n"]) for r in old}
+    done = {(r["person"], r["question"], r["way"], r["n"]) for r in old if not r.get("void")}
     only = set(filter(None, options.only.split(",")))
     spent, room = sum(r["cost"] for r in old), asyncio.Semaphore(AT_ONCE)
     stopped = ""
@@ -117,7 +118,7 @@ async def run(options: argparse.Namespace) -> None:
         def pretend(tool: str, arguments: Any) -> Any:
             if tool == "search_chat":
                 return {"found": looked(life, arguments.words)}
-            return {"error": "现在用不了"} if tool.startswith(("web", "search")) else {"done": True}
+            return {"done": True}
 
         at, began = noon(life.asked_at), monotonic()
         try:
@@ -165,14 +166,18 @@ async def run(options: argparse.Namespace) -> None:
 
 def paired(rows: list[Row]) -> list[Row]:
     """Only what was asked both ways."""
+    rows = [r for r in rows if not r.get("void")]
     both = Counter((r["person"], r["question"], r["n"]) for r in rows)
     return [r for r in rows if both[r["person"], r["question"], r["n"]] == len(WAYS)]
 
 
+def verdicts_in(folder: Path) -> dict[int, str]:
+    files = sorted(folder.glob("a*.json"))
+    return {one["n"]: one["verdict"] for f in files for one in json.loads(f.read_text())}
+
+
 def judged(path: Path, rows: list[Row], questions: dict[tuple[str, str], Asked]) -> Iterator[Row]:
-    verdicts: dict[int, str] = {}
-    for file in sorted(path.with_suffix("").glob("a*.json")):
-        verdicts |= {one["n"]: one["verdict"] for one in json.loads(file.read_text())}
+    verdicts = verdicts_in(path.with_suffix(""))
     for i, row in enumerate(rows):
         words = guess(questions[row["person"], row["question"]], row["answer"])  # type: ignore[arg-type]
         yield row | {"i": i, "words": words, "verdict": verdicts.get(i) or words}
@@ -222,6 +227,7 @@ def sheet(options: argparse.Namespace) -> None:
     questions = {(life.id, q.id): q for life in _lives(options) for q in life.questions}
     to = path.with_suffix("")
     to.mkdir(exist_ok=True)
+    known, there = verdicts_in(to), len(list(to.glob("a*.json")))
     rows = [
         {
             "n": i,
@@ -230,13 +236,14 @@ def sheet(options: argparse.Namespace) -> None:
             "answer": r["answer"],
         }
         for i, r in enumerate(rows_of(path))
+        if i not in known and not r.get("void")
         for q in (questions[r["person"], r["question"]],)
     ]
     random.Random(1).shuffle(rows)
     (to / "how.txt").write_text(HOW)
     for k in range(options.parts):
         text = json.dumps(rows[k :: options.parts], ensure_ascii=False, indent=1)
-        (to / f"sheet{k + 1}.json").write_text(text)
+        (to / f"sheet{there + k + 1}.json").write_text(text)
     print(len(rows), "answers in", to)
 
 

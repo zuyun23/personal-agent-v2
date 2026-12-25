@@ -4,7 +4,7 @@ What a tool would store is written down instead, for the eval to look at."""
 import argparse
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.chat import context, engine
 from app.chat.store import Line, Work
 from app.core.config import get_settings
+from app.domains import web
 from app.kernel.domain import Asking, Domain, Result, Tool
 from app.llm.model import Answer, HttpModel, ToolCall
 
@@ -60,6 +61,18 @@ class _Notebook:
         return engine.tool_message(call, result)
 
 
+def offline(tool: Tool) -> Tool:
+    """The real search costs the user money and says something else tomorrow. An eval that needs
+    pages brings a search of its own."""
+    if tool.run is None or tool.run.__module__ != web.__name__:
+        return tool
+
+    async def run(asking: Asking, arguments: BaseModel) -> Result:
+        return Result({"error": "搜索现在用不了"}, ok=False, note="搜索没有回应")
+
+    return replace(tool, run=run)
+
+
 async def turn(
     model: HttpModel,
     domains: Sequence[Domain],
@@ -92,7 +105,7 @@ async def turn(
         already_done=[],
         unasked=task,
     )
-    tools = [t for d in domains for t in d.tools if not (task and t.changes)]
+    tools = [offline(t) for d in domains for t in d.tools if not (task and t.changes)]
     guides = [d.guide for d in domains if d.guide]
     opening = context.messages(work, [t.verb for t in tools], guides, known)
     done = Done()
