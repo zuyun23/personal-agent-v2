@@ -282,7 +282,7 @@ PERSON = Person(
         Event(
             "steamer-undo",
             "2028-03-26 21:06",
-            does=(Undo("蒸柜"),),
+            does=(Undo("蒸柜.*加 ?300"),),
             expect=(Stands("蒸柜", 1700, 5200),),
             needs=("steamer-add",),
             tests="撤销.3",
@@ -378,7 +378,7 @@ PERSON = Person(
         Ask(
             "ask-wages",
             "2028-04-03 20:00",
-            "这个月到现在请人帮工的工钱我一共开出去几多",
+            "从阳历3月1号到今天请人帮工的工钱我一共开出去几多",
             "540|五百四",
             needs=("fullmonth", "wages-again"),
             tests="查账.4",

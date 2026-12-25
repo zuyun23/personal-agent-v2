@@ -299,7 +299,7 @@ PERSON = Person(
         Event(
             "tooth-undone",
             "2027-08-19 15:06",
-            does=(Undo(TOOTH),),
+            does=(Undo(f"^改了提醒.*({TOOTH})"),),
             expect=(
                 Due(TOOTH, "2027-08-25 08:30"),
                 Rings(TOOTH, "2027-08-25 08:30"),
