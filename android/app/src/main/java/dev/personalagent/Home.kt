@@ -185,9 +185,10 @@ class Home(
     private suspend fun pair(code: String): String? {
         // It may be resting for long: the key was refused until just now.
         if (!link.on) link.poke()
-        withTimeoutOrNull(CONNECT) { link.state.dropWhile { it is Link.State.Broken }.first { it == Link.State.On || it is Link.State.Broken && it.why.stays } }
+        val met = withTimeoutOrNull(CONNECT) { link.state.dropWhile { it is Link.State.Broken }.first { it == Link.State.On || it is Link.State.Broken && it.why.stays } }
         if (!link.on) {
-            val why = (link.state.value as? Link.State.Broken)?.why ?: Link.Why.AWAY
+            // Not what it is by now: it may be trying again already, and that says nothing.
+            val why = ((met ?: link.state.value) as? Link.State.Broken)?.why ?: Link.Why.AWAY
             return why.words + if (why == Link.Why.KEY_REFUSED) "。点“上一步”回到第 1 步，把那行命令在服务器上运行一次" else ""
         }
         // The code works once. What comes back for it has to be kept, so that is tried first.
