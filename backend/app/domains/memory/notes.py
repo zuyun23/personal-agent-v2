@@ -120,7 +120,13 @@ def add(
     text = " ".join(text.split()).rstrip("。")
     if not text or len(text) > NOTE:
         raise NotDone("一条笔记要在 200 字以内")
+    if stays and until and until < said_at.astimezone(_zone(session, user_id)).date():
+        until = None  # When it happened, and nothing is due any more.
     who = people.tidy(about)
+    if replaces is not None and not who:
+        # “老板：周一要汇报” is still about 老板 when it is Tuesday.
+        lead, _, _ = replaces.text.partition("：")
+        who = lead if lead in people.SOMEBODY else ""
     if who in people.SOMEBODY and who not in text and len(f"{who}：{text}") <= NOTE:
         text = f"{who}：{text}"
     person = people.find(session, user_id, who)
@@ -136,10 +142,8 @@ def add(
         if other is not replaces:
             confirmed = _confirm(session, turn_id, other, until, stays)
             return end(session, user_id, turn_id, replaces) if replaces else confirmed
-        if until in (None, other.until):
+        if until == other.until:
             return _confirm(session, turn_id, other, until, stays)
-    if stays and until and until < said_at.astimezone(_zone(session, user_id)).date():
-        until = None  # When it happened, and nothing is due any more.
     person = person or people.someone(session, user_id, about)
     note = Note(
         user_id=user_id,
@@ -148,7 +152,7 @@ def add(
         quote=quote[:QUOTE],
         said_at=said_at,
         until=until,
-        stays=bool(stays),
+        stays=bool(stays and until),
     )
     session.add(note)
     session.flush()
@@ -159,7 +163,10 @@ def add(
     else:
         replaces.ended_at = now()
         words = f"改了：{replaces.text} → {text}"
-        if replaces.text == text:
+        if replaces.text == text and replaces.person_id != note.person_id:
+            was = session.get(Person, replaces.person_id) if replaces.person_id else None
+            words = f"改了：{text}，说的不是{_name(was)}，是{_name(person)}"
+        elif replaces.text == text:
             words = f"改了：{text}，{_by_when(replaces.until)} → {_by_when(until)}"
         before = {"id": note.id, "replaced": replaces.id}
     return record(session, user_id, turn_id, "memory.note", _subject(note), words, before)
@@ -169,7 +176,8 @@ def _says(session: Session, user_id: UUID) -> Callable[[str, Person | UUID | Non
     """For telling whether two notes say the same of the same person: “妈妈对花生过敏” with nobody
     beside it is “对花生过敏” of 妈妈, and neither is “对花生过敏” of the user."""
     everyone = session.scalars(select(Person).where(Person.user_id == user_id)).all()
-    words = {person.id: people.words_for(session, person) for person in everyone}
+    # 朋友 is what 小高 is, and may be another one all the same.
+    words = {person.id: people.words_for(session, person) - people.SOMEBODY for person in everyone}
 
     def says(text: str, person: Person | UUID | None) -> tuple[UUID | None, str]:
         id = person.id if isinstance(person, Person) else person
@@ -187,6 +195,10 @@ def _says(session: Session, user_id: UUID) -> Callable[[str, Person | UUID | Non
         return id, same(text)
 
     return says
+
+
+def _name(person: Person | None) -> str:
+    return person.name if person else "你"
 
 
 def _by_when(until: date | None) -> str:

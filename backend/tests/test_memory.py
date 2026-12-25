@@ -370,6 +370,7 @@ def test_the_days_of_the_user_are_nobody_elses(db, user):
         assert "身边的人" not in text and "关于对方：\n- 生日3月6日（" in text
         [day] = people.agenda(session, user, date(2027, 3, 1), date(2027, 3, 9))
         assert (day.text, day.title, day.body) == ("对方的生日", "今天是你的生日", "生日快乐！")
+        assert people.known(session, user, TODAY, set()) == ["我（用户自己）生日3月6日"]
         with pytest.raises(NotDone, match="update_notes"):
             tools.save_person(session, asking, tools.SavePerson(name="对方", relation="本人"))
         with pytest.raises(NotDone, match="没有记过你的结婚纪念日"):
@@ -420,6 +421,12 @@ def test_somebody_without_a_name_is_named_in_the_words(db, user):
         old = session.get(Note, add(session, user, "爱喝酒", about="妈妈").before["id"])
         assert add(session, user, "周一要汇报", about="老板").text == "记下：老板：周一要汇报"
         assert add(session, user, "爸妈住在老家", about="爸妈").text == "记下：爸妈住在老家"
+        boss = notes.current(session, user, TODAY)[1]
+        assert add(session, user, "周二要汇报", replaces=boss).text.endswith("→ 老板：周二要汇报")
+        # A friend on record is not every friend.
+        people.introduce(session, user, None, "小高", "朋友")
+        add(session, user, "对虾过敏", about="小高")
+        assert add(session, user, "对虾过敏", about="朋友").text == "记下：朋友：对虾过敏"
         # What takes the place of a note is about the same person, unless it says otherwise.
         changed = add(session, user, "爱喝茶", replaces=old)
         new = session.get(Note, changed.before["id"])
@@ -470,10 +477,13 @@ def test_only_the_day_of_a_note_changes(db, user):
     until = (clock.now() + timedelta(days=9)).date()
     with db.begin() as session:
         note = session.get(Note, add(session, user, "学画画", until=until).before["id"])
-        assert add(session, user, "学画画", replaces=note) is None
+        assert add(session, user, "学画画", until=until, replaces=note) is None
         later = until + timedelta(days=1)
         changed = add(session, user, "学画画", until=later, replaces=note)
         assert changed.text == f"改了：学画画，到{written(until)} → 到{written(later)}"
+        note = session.get(Note, changed.before["id"])
+        changed = add(session, user, "学画画", replaces=note)
+        assert changed.text == f"改了：学画画，到{written(later)} → 没有期限"
         assert texts(session, user) == ["学画画"]
 
 
@@ -484,6 +494,8 @@ def test_what_was_long_over_when_it_was_told(db, user):
         add(session, user, "2015年做过阑尾手术", until=date(2015, 6, 1), stays=True)
         add(session, user, "上周去了大理", until=(at - timedelta(days=5)).date())
         assert texts(session, user) == ["2015年做过阑尾手术", "上周去了大理"]
+        # Told once more, it is the same.
+        assert add(session, user, "2015年做过阑尾手术", until=date(2015, 6, 1), stays=True) is None
         text = brief(session, user, at + timedelta(days=400))
         assert "阑尾" in text and "已经过了" not in text and "大理" not in text
 
@@ -866,6 +878,33 @@ async def test_nothing_goes_for_something_that_does_not_come(db, user, new, list
         keeper.write(session, unread, outcome)
         rows = notes.current(session, user, today)
         assert [n.text + ("？" if n.doubted_at else "") for n in rows] == left
+
+
+@pytest.mark.parametrize("sure", [True, False])
+async def test_it_was_about_someone_else(db, user, sure):
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈")
+        ref = f"n{add(session, user, '对花生过敏').before['id']}"
+    today, said = clock.now().date(), "不是我，是我妈对花生过敏"
+    model = FakeModel()
+    note = {"text": "对花生过敏", "about": "妈妈", "ref": "u1", "quote": said, "replaces": ref}
+    model.finds["read notes"] = [{"add": [note]}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True}]}]
+    found = fine()
+    found["notes"][0]["fits"] = sure
+    model.finds["check new notes"] = [found]
+    kept = (Kept(ref, "对花生过敏", today),)
+    material = Material(today, (Passage("u1", said, today),), kept)
+    outcome = await read(model, material)
+    sources = {"u1": (None, clock.now() + timedelta(minutes=1))}
+    unread = keeper._Unread(user, material, (0, 0), (5, 0), sources, {ref: "对花生过敏"})
+    with db.begin() as session:
+        keeper.write(session, unread, outcome)
+        [note] = notes.current(session, user, today)
+        assert bool(note.person_id) is sure and bool(note.doubted_at) is not sure
+        if sure:
+            done = session.scalars(select(Change).order_by(Change.id.desc())).first()
+            assert done.text == "改了：对花生过敏，说的不是你，是妈妈"
 
 
 async def test_nor_for_something_the_user_took_back(db, user):

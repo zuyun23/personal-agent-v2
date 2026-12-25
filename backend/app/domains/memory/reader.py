@@ -24,6 +24,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from app.core.dates import WEEKDAYS, Yearly
 from app.domains.memory.models import NOTE
+from app.domains.memory.people import is_user, tidy
 from app.domains.memory.prompts import CHECK_END, CHECK_NEW, READ
 from app.llm.ask import ask_json
 from app.llm.model import Model
@@ -242,9 +243,13 @@ def _plain(text: str) -> str:
     return re.sub(r"[\W_]+", "", text).lower()
 
 
+def _whom(about: str | None) -> str | None:
+    return None if is_user(about) else tidy(about) or None
+
+
 def _with_real_quotes(material: Material, found: Read) -> Read:
     said = {p.ref: _plain(p.text) for p in material.passages if p.by_user}
-    kept = {n.ref: _plain(n.text) for n in material.notes}
+    kept = {n.ref: (_whom(n.about), _plain(n.text)) for n in material.notes}
 
     def real(item) -> bool:
         quote = _plain(item.quote or "")
@@ -260,11 +265,14 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
     for note in add:
         if note.replaces not in kept:
             note.replaces = None
-        elif _plain(note.text) != kept[note.replaces] and note.replaces not in {
-            e.note for e in end
-        }:
+            continue
+        whom, text = kept[note.replaces]
+        # “不是我，是我妈”: the same words, and it is not the same.
+        other = _plain(note.text) != text or (note.about and _whom(note.about) != whom)
+        if other and note.replaces not in {e.note for e in end}:
             # What it replaces has to pass the check on endings like any other.
-            there = _plain(note.text) in kept.values()
+            this = (_whom(note.about), _plain(note.text))
+            there = any(ref != note.replaces and one == this for ref, one in kept.items())
             ending = Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote)
             end.append(ending.model_copy(update={"implied": not there}))
     people = [p for p in found.people if p.in_words() and real(p)]

@@ -378,15 +378,16 @@ def _occasion(key: str, when: date, what: str, person: Person | None) -> Occasio
 
 def known(session: Session, user_id: UUID, today: date, noted: Collection[UUID]) -> list[str]:
     """小禾（老婆，也叫媳妇）生日1月1日. Only people something is known about; `noted` are those
-    with notes."""
-    dated: dict[UUID, list[str]] = {}
+    with notes. The user is among them if they have days of their own."""
+    dated: dict[UUID | None, list[str]] = {}
     for _, day, person in coming(session, user_id, today):
-        if person is not None:
-            dated.setdefault(person.id, []).append(f"{day.what}{day.yearly}")
+        whose = person.id if person else None
+        dated.setdefault(whose, []).append(f"{day.what}{day.yearly}")
     everyone = session.scalars(
         select(Person).where(Person.user_id == user_id).order_by(Person.created_at)
     )
-    return [
+    own = ["我（用户自己）" + "，".join(dated[None])] if None in dated else []
+    return own + [
         called(session, person) + "，".join(dated.get(person.id, []))
         for person in everyone
         if person.relation or person.id in dated or person.id in noted

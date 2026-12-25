@@ -49,6 +49,7 @@ def test_the_bills_can_be_taken_out_of_the_tables_again(db, database_url):
 
 
 def test_a_day_of_the_user_goes_to_somebody_in_the_tables_of_before(db, database_url):
+    """And comes back, also when it was told once more in the meantime."""
     with db.begin() as session:
         user = accounts.add_user(session, "小林").id
         people.set_day(session, user, None, None, "生日", Yearly(3, 5))
@@ -56,6 +57,14 @@ def test_a_day_of_the_user_goes_to_somebody_in_the_tables_of_before(db, database
     config.attributes["url"] = database_url
     command.downgrade(config, "0013")
     try:
+        command.upgrade(config, "head")
+        with db.begin() as session:
+            [(_, day, person)] = people.coming(session, user, NOON.date())
+            assert (str(day.yearly), person) == ("3月5日", None)
+            people.set_day(session, user, None, None, "生日", Yearly(3, 6))
+            [(_, day, _)] = people.coming(session, user, NOON.date())
+            assert str(day.yearly) == "3月6日"
+        command.downgrade(config, "0013")
         with db.begin() as session:
             query = "SELECT p.name, d.month FROM person_days d JOIN people p ON p.id = d.person_id"
             assert session.execute(text(query)).all() == [("本人", 3)]
