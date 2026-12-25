@@ -262,7 +262,8 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
             # A part of it goes on, and the new one is another note.
             about = about or notes.whom(session, old)
             with _refusals():
-                notes.cut(session, unread.user_id, turn_id, old, left)
+                words = ended[new.replaces].quote or ""
+                notes.cut(session, unread.user_id, turn_id, old, left, quote=words)
             old = None
         with _refusals():
             notes.add(

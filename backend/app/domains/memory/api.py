@@ -37,6 +37,7 @@ def known(me: Me, db: Db) -> dict[str, Any]:
             "said": note.said_at.astimezone(zone).date().isoformat(),
             "until": note.until.isoformat() if note.until else None,
             "doubted": note.doubted_at is not None,
+            "idea": note.idea,
             "quote": note.quote,
         }
 

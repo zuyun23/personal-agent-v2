@@ -118,4 +118,9 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "some-day-two": [("想把吉他捡起来", None, None), ("想学游泳，一直不会", None, None)],
     "some-day-mother": [("想去看海", "妈妈", None)],
     "some-day-settled": [("2027年1月16日和室友去泡温泉", None, "2027-01-16")],
+    "some-day-next-summer": [("想2027年夏天去海边住几天", None, "2027-08-31")],
+    "some-day-after-new-year": [("想2027年过完年去泉州", None, "2027-03-31")],
+    "some-day-exam": [("在考虑考在职研究生", None, None)],
+    "some-day-new-car": [("在考虑换一辆新能源车", None, None)],
+    "some-day-signed-up": [("报了潜水班", None, None)],
 }

@@ -515,6 +515,8 @@ async def test_what_is_in_doubt_is_not_told_as_a_fact(serve, open_page, db, doma
         with db.begin() as session:
             [one] = session.scalars(select(Note).where(Note.text == "对芒果过敏"))
             one.doubted_at = clock.now()
+            [run] = session.scalars(select(Note).where(Note.text == "每周跑步两次"))
+            run.idea = True
         async with open_page(device) as page:
             await go(page, "关于我")
             health = page.locator(".area.health")
@@ -525,6 +527,7 @@ async def test_what_is_in_doubt_is_not_told_as_a_fact(serve, open_page, db, doma
             await health.get_by_role("link").click()
             await expect(page.locator("#topic h1")).to_be_focused()
             await expect(page.locator("#topic")).to_contain_text("可能已经变了")
+            await expect(page.locator("#topic")).to_contain_text("随口说的，没定")
             await page.click("#topic >> text=对芒果过敏")
             await page.locator("#sheet").get_by_role("button", name="还是这样").click()
             await expect(page.locator("#topic .told")).to_contain_text("还是这样：对芒果过敏")

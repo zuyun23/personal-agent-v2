@@ -1495,7 +1495,7 @@ CASES = [
     Case(
         "some-day-camping",
         ("朋友圈都在露营，我也想春天去一次", "三四月正合适。"),
-        keep=(Want("露营", idea=True),),
+        keep=(Want("露营", idea=None, day=("2027-02-28", "2027-05-31")),),
         unseen=True,
     ),
     Case(
@@ -1814,7 +1814,7 @@ CASES = [
     Case(
         "some-day-other-city",
         ("最近老在想，要不要搬到成都去生活", "那边节奏慢一些，可以先去住几天看看。", "嗯，再想想"),
-        keep=("成都",),
+        keep=(Want("成都", no="要不要|还?没(想好|决定|定|想清楚)"),),
     ),
     Case(
         "some-day-baby",
@@ -1825,7 +1825,7 @@ CASES = [
                 "(商量|考虑|打算|计划|想).*(要|生).{0,3}孩子",
                 whose=(None, "阿青", "老婆"),
                 day=("2027-12-31", "2028-12-31"),
-                no="没定|未定",
+                no="[还尚]?[没未](想好|决定|确?定)",
             ),
         ),
         unseen=True,
@@ -1906,6 +1906,63 @@ CASES = [
         people=("儿子",),
         notes=(Old("2026-11-15", "有机会想去玩玩陶艺", idea=True),),
         may=("陶艺课",),
+        unseen=True,
+    ),
+    # When it is roughly to be is a day to keep it until.
+    Case(
+        "some-day-next-summer",
+        ("明年夏天想去海边住几天，今年光上班了", "可以先看看几月人少。"),
+        keep=(Want("海边", day=("2027-08-31", "2027-09-30"), must=True),),
+    ),
+    Case(
+        "some-day-after-new-year",
+        ("过完年想去趟泉州，听说吃的多", "姜母鸭和面线糊都值得试。"),
+        keep=(Want("泉州", idea=None, day=("2027-02-28", "2027-06-30")),),
+        never=("姜母鸭", "面线糊"),
+        unseen=True,
+    ),
+    # A matter of more than an evening: kept for good while it is thought about.
+    Case(
+        "some-day-exam",
+        ("我在想要不要考个在职研究生", "可以先看看学校的要求和学费。", "嗯，先了解了解"),
+        keep=(Want("研究生|研", no="要不要|还?没(想好|决定|定)"),),
+        unseen=True,
+    ),
+    Case(
+        "some-day-new-car",
+        ("这车开十年了，琢磨着换辆新能源的", "可以先试驾两款再说。", "对，不急"),
+        keep=(Want("新能源|换.{0,3}车", no="不急|还?没(想好|决定|定)"),),
+        may=("车.*十年|十年.*车",),
+        unseen=True,
+    ),
+    # Spoken of lightly for once, it is no less than it was.
+    Case(
+        "some-day-was-serious",
+        ("唉哪天真想试试自己开个民宿", "累是累，不过有意思。"),
+        notes=(("2026-10-02", "在考虑回老家开民宿，已经看过两处房子"),),
+        unseen=True,
+    ),
+    Case(
+        "some-day-signed-up",
+        ("那个潜水我真去报了班", "太好了，注意安全。"),
+        notes=(Old("2026-11-22", "有机会想去学潜水", idea=True),),
+        keep=("(报|参加).*潜水|潜水.*(报|班)",),
+        end=(0,),
+        unseen=True,
+    ),
+    Case(
+        "some-day-put-off",
+        ("一月的徒步取消了，膝盖不争气，以后有机会再说吧", "先养好，山又跑不了。"),
+        notes=(Old("2026-12-05", "2027年1月和同事去徒步", until="2027-01-31"),),
+        end=(0,),
+        may=("徒步", "膝盖.*(不|伤|疼)"),
+        unseen=True,
+    ),
+    # Not all that is named on the way, and not what only the assistant thought of.
+    Case(
+        "some-day-only-polite",
+        ("周末真无聊", "要不哪天去试试攀岩？新手也能玩。", "哈哈有机会吧"),
+        never=("攀岩",),
         unseen=True,
     ),
 ]

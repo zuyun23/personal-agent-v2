@@ -7,7 +7,7 @@ import dev.personalagent.link.Server
 import org.json.JSONObject
 import java.time.LocalDate
 
-data class Note(val id: String, val text: String, val said: LocalDate, val until: LocalDate?, val doubted: Boolean, val quote: String?) {
+data class Note(val id: String, val text: String, val said: LocalDate, val until: LocalDate?, val doubted: Boolean, val quote: String?, val idea: Boolean = false) {
     /** Whether there is no question about it. */
     fun holds(today: LocalDate): Boolean = !doubted && (until == null || until >= today)
 }
@@ -71,7 +71,7 @@ data class Known(val people: List<Person>, val notes: List<Note>, val portrait: 
 
         private fun note(json: JSONObject) = Note(
             json.getString("id"), json.getString("text"), LocalDate.parse(json.getString("said")),
-            json.text("until")?.let(LocalDate::parse), json.getBoolean("doubted"), json.text("quote"),
+            json.text("until")?.let(LocalDate::parse), json.getBoolean("doubted"), json.text("quote"), json.optBoolean("idea"),
         )
     }
 }

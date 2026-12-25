@@ -150,6 +150,8 @@ def add(
         stays = replaces.stays
     if idea is None:
         idea = replaces is not None and replaces.idea
+    if replaces is not None and not replaces.idea and replaces.until is None:
+        idea = False  # What was kept for good is, though they speak of it lightly for once.
     idea = idea and until is None
     says = _says(session, user_id)
     this = says(text if person or who in text or who in people.NOBODY else who + text, person)
@@ -333,6 +335,8 @@ def _close(note: Note, how: str | None = None, quote: str = "", by: Note | None 
 
 def _reopen(note: Note) -> None:
     note.ended_at = note.ended_as = note.replaced_by = None
+    if note.idea:  # It may be long ago by now, and they want it back.
+        came_up(note, now())
     note.end_quote = ""
 
 

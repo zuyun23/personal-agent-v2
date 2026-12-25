@@ -898,11 +898,35 @@ def test_an_idea_that_is_settled_is_none_any_more(db, user):
         assert add(session, user, "想学陶艺", idea=True) is None and not note.idea
         notes.undo_confirm(session, change)
         assert note.idea
+        # Nor when it is said in other words.
+        search = session.get(Note, add(session, user, "在考虑换工作").before["id"])
+        new = add(session, user, "想试试换个工作", idea=True, replaces=search)
+        assert not session.get(Note, new.before["id"]).idea
         more = add(session, user, "想学陶艺和版画", replaces=note)
         more = session.get(Note, more.before["id"])
         assert more.idea
         told = add(session, user, "去学陶艺", replaces=more, until=day)
         assert not session.get(Note, told.before["id"]).idea
+
+
+def test_what_they_have_noted_themselves_is_no_idea(db, user):
+    with db.begin() as session:
+        note = session.get(Note, add(session, user, "想学陶艺", idea=True).before["id"])
+        asking = Asking(user, "Asia/Shanghai", clock.now(), None, "记一下，我报了陶艺班")
+        fact = {"text": "报了陶艺班", "replaces": f"n{note.id}"}
+        tools.update_notes(session, asking, tools.UpdateNotes.model_validate({"add": [fact]}))
+        assert not session.get(Note, note.replaced_by).idea
+
+
+def test_an_idea_they_want_back_is_there_again(db, user):
+    at = clock.now()
+    with db.begin() as session:
+        old = add(session, user, "想去泡温泉", said_at=at - timedelta(days=95), idea=True)
+        note = session.get(Note, old.before["id"])
+        change = add(session, user, "去泡温泉", replaces=note, until=at.date() + timedelta(days=9))
+        assert note not in notes.current(session, user, at.date())
+        notes.undo_add(session, change)
+        assert note in notes.current(session, user, at.date())
 
 
 async def test_what_is_said_in_passing_is_kept_as_an_idea(serve, db, quickly):

@@ -23,8 +23,8 @@ export const notesIn = (known, sides, key) => allNotes(known).filter(({ note }) 
 /** Whether there is no question about it. */
 export const holds = ({ until, doubted }) => !doubted && !(until && until < today());
 
-const stateOf = ({ until, doubted }) =>
-  [doubted && "可能已经变了", until && (until < today() ? `${sayDay(until)}已经过了` : `到${sayDay(until)}`)].filter(Boolean).join("，");
+const stateOf = ({ until, doubted, idea }) =>
+  [idea && "随口说的，没定", doubted && "可能已经变了", until && (until < today() ? `${sayDay(until)}已经过了` : `到${sayDay(until)}`)].filter(Boolean).join("，");
 
 export const source = ({ said, quote }) => `${sayDay(said)}说的${quote ? `：“${quote}”` : ""}`;
 

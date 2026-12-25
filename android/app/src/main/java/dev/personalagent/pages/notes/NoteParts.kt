@@ -34,6 +34,7 @@ import java.time.LocalDate
 fun source(note: Note, today: LocalDate): String = Days.day(note.said, today) + "说的" + (note.quote?.let { "：“$it”" } ?: "")
 
 private fun stateOf(note: Note, today: LocalDate) = listOfNotNull(
+    "随口说的，没定".takeIf { note.idea },
     "可能已经变了".takeIf { note.doubted },
     note.until?.let { if (it < today) "${Days.day(it, today)}已经过了" else "到${Days.day(it, today)}" },
 ).joinToString("，")

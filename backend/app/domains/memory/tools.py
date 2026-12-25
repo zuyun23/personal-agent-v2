@@ -86,6 +86,7 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
             quote=asking.question,
             about=fact.about,
             until=fact.until,
+            idea=False,  # They had it noted themselves.
             replaces=old,
         )
         done.append(change.text if change else f"已经记着：{fact.text}")
