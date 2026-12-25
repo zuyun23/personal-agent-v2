@@ -27,7 +27,12 @@ def upgrade() -> None:
         "UPDATE person_days SET person_id = NULL WHERE id IN ("
         "SELECT DISTINCT ON (d.user_id, d.what) d.id FROM person_days d "
         f"JOIN people p ON p.id = d.person_id WHERE p.name IN {USER} "
-        "ORDER BY d.user_id, d.what, d.ended_at IS NOT NULL, p.created_at DESC)"
+        "ORDER BY d.user_id, d.what, d.ended_at IS NOT NULL, d.created_at DESC)"
+    )
+    # The others would go on telling of the birthday of somebody called 对方.
+    op.execute(
+        "UPDATE person_days d SET ended_at = now() FROM people p "
+        f"WHERE p.id = d.person_id AND p.name IN {USER} AND d.ended_at IS NULL"
     )
     op.execute(
         f"UPDATE notes n SET person_id = NULL FROM people p "

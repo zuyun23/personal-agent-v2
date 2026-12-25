@@ -70,3 +70,33 @@ def test_a_day_of_the_user_goes_to_somebody_in_the_tables_of_before(db, database
             assert session.execute(text(query)).all() == [("本人", 3)]
     finally:
         command.upgrade(config, "head")
+
+
+def test_those_who_were_the_user_become_the_user(db, database_url):
+    config = Config("alembic.ini")
+    config.attributes["url"] = database_url
+    with db.begin() as session:
+        user = accounts.add_user(session, "小林").id
+        people.introduce(session, user, None, "阿青", "老婆")
+    command.downgrade(config, "0013")
+    with db.begin() as session:
+        for name, day, at in (("对方本人", 5, "2026-01-01"), ("对方", 6, "2026-02-01")):
+            values = {"user": user, "name": name, "day": day, "at": at}
+            session.execute(
+                text(
+                    "WITH p AS (INSERT INTO people (id, user_id, name, relation, created_at) "
+                    "VALUES (gen_random_uuid(), :user, :name, '本人', :at) RETURNING id) "
+                    "INSERT INTO person_days "
+                    "(id, user_id, person_id, what, month, day, lunar, created_at) "
+                    "SELECT gen_random_uuid(), :user, id, '生日', 3, :day, false, :at FROM p"
+                ),
+                values,
+            )
+    command.upgrade(config, "head")
+    with db.begin() as session:
+        [(_, day, person)] = people.coming(session, user, NOON.date())
+        assert (str(day.yearly), person) == ("3月6日", None)
+        assert people.known(session, user, NOON.date(), set()) == [
+            "我（用户自己）生日3月6日",
+            "阿青（老婆）",
+        ]
