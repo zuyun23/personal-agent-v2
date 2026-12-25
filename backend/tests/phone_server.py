@@ -33,6 +33,9 @@ class Stage:
 
     def __init__(self, settings: Settings) -> None:
         self.model = FakeModel()
+        # What is asked in the background finds nothing. Without an answer it would be asked again
+        # and again, and a new block would go on looking for what belongs to it.
+        self.model.finds |= {"sort things": [{"things": []}], "read notes": [{}]}
         self.holds: list[asyncio.Event] = []
         self.releases = settings.phone_releases
         self.app = create_app(settings, self.model, areas.everything(settings))
