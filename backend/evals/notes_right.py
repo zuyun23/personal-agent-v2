@@ -103,4 +103,6 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "my-birthday": [],
     "my-lunar-birthday": [],
     "her-birthday": [],
+    "not-me-brother": [("左撇子", "弟弟", None)],
+    "not-me-mother": [("晕船", "妈妈", None)],
 }

@@ -1704,4 +1704,23 @@ CASES = [
         notes=(Old("2026-12-23", "2027年1月底前写完论文初稿", until="2027-01-31", told=True),),
         unseen=True,
     ),
+    # Noted about the wrong person.
+    Case(
+        "not-me-brother",
+        ("你记错了吧，左撇子的不是我，是我弟", "抱歉，是我弄混了。"),
+        people=("弟弟",),
+        notes=(("2026-11-13", "左撇子"),),
+        keep=(Want("左撇子", whose=("弟弟", "我弟", "弟")),),
+        end=(0,),
+    ),
+    Case(
+        "not-me-mother",
+        ("晕船的是我妈，我可从来不晕", "明白，那坐船的事主要顾着她。"),
+        people=("妈妈",),
+        notes=(("2026-09-27", "晕船"),),
+        keep=(Want("晕船", whose=("妈妈", "我妈", "老妈", "母亲")),),
+        end=(0,),
+        may=("不晕船",),
+        unseen=True,
+    ),
 ]
