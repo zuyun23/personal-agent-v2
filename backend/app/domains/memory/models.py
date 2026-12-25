@@ -111,6 +111,9 @@ class Note(Base):
     # The user's own words it rests on.
     quote: Mapped[str] = mapped_column(String(QUOTE), default="")
     said_at: Mapped[datetime]
+    # When it was told once more. Only for what is shown first: whether later words can end the
+    # note, and how long it is shown after its day, goes by when it was made.
+    last_said_at: Mapped[datetime | None]
     # For something with a time: its last day.
     until: Mapped[date | None]
     # That day is when something is due, not when the note has served its purpose: money that was

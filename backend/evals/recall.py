@@ -10,14 +10,14 @@ says nothing about how well they are noted, and nothing about other ways to reme
 
 import argparse
 import json
-import math
 import random
-import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter
+from uuid import UUID
 
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
@@ -25,13 +25,14 @@ from sqlalchemy.orm import Session
 from app.accounts import service
 from app.core.db import Database
 from app.domains.memory import notes
+from app.domains.memory.finding import Index
 from app.domains.memory.models import Note
 from app.kernel.domain import Asking
 from tests import conftest
 
 NOW = datetime(2026, 12, 25, 4, tzinfo=UTC)
 SIZES = (50, 150, 300, 1000, 3000)
-SEEDS = 5
+SEEDS = 3
 KINDS = ("plain", "other", "hidden")
 LINE = 18  # What stands around a note in the brief: its number and when it was said.
 
@@ -151,45 +152,9 @@ def life(cases: Sequence[dict], size: int, seed: int) -> list[Kept]:
     return all_
 
 
-def pieces(text: str) -> list[str]:
-    """Single characters say little in Chinese, but 糖 or 猫 may be all there is in common."""
-    found = []
-    for run in re.findall(r"[一-鿿]+|[a-z0-9.]+", text.lower()):
-        if "一" <= run[0] <= "鿿":
-            found += [*run, *(run[i : i + 2] for i in range(len(run) - 1))]
-        else:
-            found.append(run)
-    return found
-
-
-class Index:
-    """BM25 over pieces of words."""
-
-    def __init__(self, texts: Sequence[str]) -> None:
-        self.rows = [Counter(pieces(text)) for text in texts]
-        self.lengths = [sum(row.values()) for row in self.rows]
-        self.usual = sum(self.lengths) / len(self.lengths)
-        there = Counter(piece for row in self.rows for piece in row)
-        self.worth = {p: math.log(1 + (len(texts) - n + 0.5) / (n + 0.5)) for p, n in there.items()}
-
-    def best(self, asked: str) -> list[int]:
-        """Only those with something in common; of equal ones the newest first."""
-        words = set(pieces(asked)) & self.worth.keys()
-        scores = []
-        for i, row in enumerate(self.rows):
-            long = 0.25 + 0.75 * self.lengths[i] / self.usual
-            score = sum(
-                self.worth[w] * 2.2 * row[w] / (row[w] + 1.2 * long) for w in words if w in row
-            )
-            if score:
-                scores.append((score, i))
-        return [i for _, i in sorted(scores, reverse=True)]
-
-
-def shown_now(session: Session, size: int, seed: int, all_: Sequence[Kept]) -> set[str]:
-    """The cases whose note is in what the model gets today, by the code that makes it."""
-    user = service.add_user(session, f"{size}-{seed}").id
-    first = NOW - timedelta(days=1 + size // 8)
+def store(session: Session, name: str, all_: Sequence[Kept]) -> tuple[UUID, list[Note]]:
+    user = service.add_user(session, name).id
+    first = NOW - timedelta(days=1 + len(all_) // 8)
     session.execute(
         insert(Note),
         [
@@ -202,57 +167,54 @@ def shown_now(session: Session, size: int, seed: int, all_: Sequence[Kept]) -> s
             for i, one in enumerate(all_)
         ],
     )
-    brief = notes.brief(session, Asking(user, "Asia/Shanghai", NOW))
-    return {one.case for one in all_ if one.case and one.text in brief}
-
-
-def newest(all_: Sequence[Kept], room: int) -> set[int]:
-    found = set()
-    for i in range(len(all_) - 1, -1, -1):
-        room -= len(all_[i].text) + LINE
-        if room < 0:
-            break
-        found.add(i)
-    return found
+    return user, notes.current(session, user, NOW.date())
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--final", action="store_true")
     parser.add_argument(
-        "--missed", action="store_true", help="show what 20 do not hold at the largest size"
+        "--missed", action="store_true", help="show what is not there at the largest size"
     )
     wanted = parser.parse_args()
     name = "final" if wanted.final else "tuning"
     cases = json.loads((Path(__file__).parent / f"recall_{name}.json").read_text())
     db = Database(conftest.database_url.__wrapped__())
-    ways = ["today", *(f"{kind} {most}" for kind in KINDS for most in (5, 10, 20, 40))]
-    ways += [f"{kind} 20+new" for kind in KINDS]
-    print(f"{len(cases)} notes, {SEEDS} lives of each size; how many of 100 get to the model")
-    print(f"{'notes':>6}" + "".join(f"{way:>14}" for way in ways))
+    ways = [*(f"{kind} {most}" for kind in KINDS for most in (20, 40)), *KINDS, "chars"]
+    print(f"{len(cases)} notes, {SEEDS} lives of each size. How many of 100 are among the 20 or 40")
+    print("found by words, and how many are in what the model gets, by the code that makes it")
+    print(f"{'notes':>6}" + "".join(f"{way:>11}" for way in ways) + "   ms")
     missed: Counter[tuple[str, str]] = Counter()
     for size in SIZES:
         got: Counter[str] = Counter()
+        took = 0.0
         for seed in range(SEEDS):
             all_ = life(cases, size, seed)
-            with db.begin() as session:
-                now = shown_now(session, size, seed, all_)
-                session.rollback()
-            index = Index([one.text for one in all_])
             place = {one.case: i for i, one in enumerate(all_) if one.case}
-            for case in cases:
-                got["today"] += case["id"] in now
-                for kind in KINDS:
-                    best = index.best(case["ask"][kind])
-                    for most in (5, 10, 20, 40):
-                        got[f"{kind} {most}"] += place[case["id"]] in best[:most]
-                    top = best[:20]
-                    room = notes.BRIEF_CHARS - sum(len(all_[i].text) + LINE for i in top)
-                    held = place[case["id"]] in {*top, *newest(all_, room)}
-                    got[f"{kind} 20+new"] += held
-                    if place[case["id"]] not in top and size == SIZES[-1]:
-                        missed[case["id"], kind] += 1
-        print(f"{size:>6}" + "".join(f"{100 * got[w] / SEEDS / len(cases):>14.0f}" for w in ways))
+            index = Index([one.text for one in all_])
+            with db.begin() as session:
+                user, rows = store(session, f"{size}-{seed}", all_)
+                texts = {one.case: one.text for one in all_ if one.case}
+                for case in cases:
+                    for kind in KINDS:
+                        asked = case["ask"][kind]
+                        best = index.closest(asked, 40)
+                        for most in (20, 40):
+                            got[f"{kind} {most}"] += place[case["id"]] in best[:most]
+                        began = perf_counter()
+                        asking = Asking(user, "Asia/Shanghai", NOW, question=asked)
+                        there = notes.shown(session, asking, rows)
+                        took += perf_counter() - began
+                        held = texts[case["id"]] in {note.text for note in there}
+                        got[kind] += held
+                        got["chars"] += sum(len(note.text) + LINE for note in there)
+                        if not held and size == SIZES[-1]:
+                            missed[case["id"], kind] += 1
+                session.rollback()
+        each = SEEDS * len(cases)
+        row = "".join(f"{100 * got[w] / each:>11.0f}" for w in ways[:-1])
+        chars = got["chars"] / each / len(KINDS)
+        print(f"{size:>6}{row}{chars:>11.0f}{1000 * took / each / len(KINDS):>5.0f}", flush=True)
     if wanted.missed:
         by_id = {case["id"]: case for case in cases}
         for (id, kind), times in missed.most_common():

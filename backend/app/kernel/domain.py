@@ -35,6 +35,8 @@ class Asking:
     at: datetime
     turn_id: UUID | None = None
     question: str = ""
+    # What the user said just before it: “那他呢” alone says nothing.
+    before: str = ""
 
 
 @dataclass(frozen=True)

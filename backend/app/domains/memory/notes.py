@@ -1,7 +1,7 @@
 """The notes themselves: keeping, changing and ending them, each with a receipt."""
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -14,6 +14,7 @@ from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
+from app.domains.memory.finding import VITAL, Index, alike
 from app.domains.memory.models import (
     MERGED,
     NOTE,
@@ -30,6 +31,10 @@ from app.kernel.things import Thing
 # long as it was about the future, within these limits.
 AFTER_AT_LEAST, AFTER_AT_MOST = timedelta(days=30), timedelta(days=180)
 BRIEF_CHARS = 6000
+# When not all fit: at most this much for what does harm when forgotten, and for what the
+# message seems to be about. The newest get the rest.
+VITAL_CHARS, FOUND_CHARS = BRIEF_CHARS // 2, BRIEF_CHARS // 3
+FOUND, FOUND_BEFORE = 20, 5
 
 
 def ref(note: Note) -> str:
@@ -148,6 +153,7 @@ def add(
     for other in current(session, user_id, _today(session, user_id)):
         if says(other.text, other.person_id) != this:
             continue
+        other.last_said_at = max(said_at, _heard(other))
         if other is not replaces:
             confirmed = _confirm(session, turn_id, other, until, stays)
             if replaces is None:
@@ -388,19 +394,76 @@ def line(note: Note, zone: ZoneInfo, today: date) -> str:
     return f"{ref(note)} {note.text}（{more}）"
 
 
+def _heard(note: Note) -> datetime:
+    return note.last_said_at or note.said_at
+
+
+def shown(session: Session, asking: Asking, rows: Sequence[Note]) -> list[Note]:
+    """Of these what the model gets to see, in the same order. All of it as long as it fits."""
+    zone = ZoneInfo(asking.timezone)
+    today = asking.at.astimezone(zone).date()
+    size = {note.id: len(line(note, zone, today)) for note in rows}
+    if sum(size.values()) <= BRIEF_CHARS:
+        return list(rows)
+    newest = sorted(rows, key=lambda note: (_heard(note), note.id), reverse=True)
+    texts = _with_names(session, asking.user_id, newest)
+    index = Index(texts)
+    found = [
+        *index.closest(asking.question, FOUND),
+        *index.closest(asking.before, FOUND_BEFORE),
+    ]
+    vital = [note for note, text in zip(newest, texts, strict=True) if VITAL.search(text)]
+    kept: set[int] = set()
+    room = BRIEF_CHARS
+    for some, most in (
+        ([newest[i] for i in found], FOUND_CHARS),
+        (vital, VITAL_CHARS),
+        (newest, BRIEF_CHARS),
+    ):
+        for note in some:
+            if note.id in kept:
+                continue
+            if size[note.id] > min(most, room):
+                break
+            most -= size[note.id]
+            room -= size[note.id]
+            kept.add(note.id)
+    return [note for note in rows if note.id in kept]
+
+
+def _with_names(session: Session, user_id: UUID, rows: Sequence[Note]) -> list[str]:
+    everyone = session.scalars(select(Person).where(Person.user_id == user_id)).all()
+    called = {person.id: " ".join(sorted(people.words_for(session, person))) for person in everyone}
+    return [f"{called.get(note.person_id, '')} {note.text}".strip() for note in rows]
+
+
+def unseen(session: Session, asking: Asking, change: Change) -> list[str]:
+    """Older notes that may be about the same as the one just made, which the model was not shown:
+    without this the two would stand side by side, saying opposite things."""
+    note = session.get_one(Note, change.before["id"])
+    zone = ZoneInfo(asking.timezone)
+    today = asking.at.astimezone(zone).date()
+    rows = [n for n in current(session, asking.user_id, today) if n.id != note.id]
+    seen = {n.id for n in shown(session, asking, rows)}
+    rest = [
+        n
+        for n in rows
+        if n.id not in seen and n.person_id == note.person_id and alike(n.text, note.text)
+    ]
+    best = Index([n.text for n in rest]).closest(note.text, 3)
+    return [line(rest[i], zone, today) for i in best]
+
+
 def brief(session: Session, asking: Asking) -> str:
     """Everything known about the user and the people around them."""
     zone = ZoneInfo(asking.timezone)
     today = asking.at.astimezone(zone).date()
     about: dict[UUID | None, list[str]] = {}
-    room, left_out = BRIEF_CHARS, 0
-    for note in reversed(current(session, asking.user_id, today)):
-        text = line(note, zone, today)
-        room -= len(text)
-        if room < 0:
-            left_out += 1
-            continue
-        about.setdefault(note.person_id, []).insert(0, text)
+    rows = current(session, asking.user_id, today)
+    fit = shown(session, asking, rows)
+    left_out = len(rows) - len(fit)
+    for note in fit:
+        about.setdefault(note.person_id, []).append(line(note, zone, today))
     lines = ["［记忆］"]
     dated: dict[UUID | None, list[str]] = {}
     for when, day, _ in people.coming(session, asking.user_id, today):
@@ -423,5 +486,7 @@ def brief(session: Session, asking: Asking) -> str:
     if not known and not own:
         lines.append("还没有记下什么。")
     if left_out:
-        lines.append(f"还有 {left_out} 条更早的没有列出。")
+        lines.append(
+            f"还有 {left_out} 条没有列出。对方问起、这里又没有的，先查以前的对话，不要说没提过。"
+        )
     return "\n".join(lines)

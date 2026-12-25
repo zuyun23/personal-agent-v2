@@ -72,7 +72,7 @@ class SavePerson(BaseModel):
 def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Result:
     if not wanted.add and not wanted.end:
         raise NotDone("没有写要记什么或忘掉什么")
-    done = []
+    done, older = [], []
     for fact in wanted.add:
         old = notes.by_ref(session, asking.user_id, fact.replaces) if fact.replaces else None
         change = notes.add(
@@ -87,6 +87,8 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
             replaces=old,
         )
         done.append(change.text if change else f"已经记着：{fact.text}")
+        if change and change.kind == "memory.note" and old is None:
+            older += notes.unseen(session, asking, change)
     changed = {notes.number(fact.replaces) for fact in wanted.add if fact.replaces}
     for ref in wanted.end:
         if notes.number(ref) in changed:
@@ -94,7 +96,14 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
         note = notes.by_ref(session, asking.user_id, ref)
         change = notes.end(session, asking.user_id, asking.turn_id, note, quote=asking.question)
         done.append(change.text)
-    return Result({"done": done}, note=f"{len(done)} 条")
+    result: dict[str, Any] = {"done": done}
+    if older:
+        result["older"] = list(dict.fromkeys(older))
+        result["notice"] = (
+            "older 是以前记的、没有列在［记忆］里的。哪一条因为刚才这句不再成立了，"
+            "就再用一次 update_notes，把它的编号写进 end；只是相像的不要动"
+        )
+    return Result(result, note=f"{len(done)} 条")
 
 
 def save_person(session: Session, asking: Asking, wanted: SavePerson) -> Result:

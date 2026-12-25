@@ -36,8 +36,14 @@ class Turn:
         self._db, self._model, self._work, self._domains = db, model, work, domains
         self._tools = [tool for domain in domains for tool in domain.tools]
         self._tools.append(pictures.tool(db, model))
+        said = [line.text for line in work.earlier if line.role == "user"]
         self._asking = Asking(
-            work.user_id, work.timezone, work.question.at, work.turn_id, work.question.text
+            work.user_id,
+            work.timezone,
+            work.question.at,
+            work.turn_id,
+            work.question.text,
+            said[-1] if said else "",
         )
         self._tell = Teller(db, hub, work.turn_id, work.last_event)
         self._transcript = list(work.transcript)

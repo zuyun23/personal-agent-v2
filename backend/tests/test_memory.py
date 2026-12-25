@@ -531,6 +531,68 @@ def test_nothing_changes_without_a_receipt(db, user):
         assert note.doubted_at is not None and note.until is None
 
 
+def crowd(session, user, many=300):
+    """So many everyday notes that not all fit."""
+    at = clock.now() - timedelta(days=20)
+    session.add_all(
+        Note(user_id=user, text=f"在第{i}家小店买过一只蓝色的杯子", said_at=at) for i in range(many)
+    )
+    session.flush()
+
+
+def test_what_matters_is_seen_among_many(db, user):
+    def seen(question="", before=""):
+        asking = Asking(user, "Asia/Shanghai", clock.now(), None, question, before)
+        return notes.brief(session, asking)
+
+    long_ago = clock.now() - timedelta(days=30)
+    with db.begin() as session:
+        for text in ("对花生过敏", "尤克里里会四个和弦", "常去城西的泳池"):
+            add(session, user, text, said_at=long_ago)
+        few = seen()
+        assert "没有列出" not in few and seen("尤克里里怎么调音") == few
+        crowd(session, user)
+        assert "对花生过敏" in seen() and "尤克里里" not in seen()
+        assert "尤克里里会四个和弦" in seen("尤克里里怎么调音")
+        assert "尤克里里会四个和弦" in seen("那弦呢", "尤克里里怎么调音")
+        assert "条没有列出" in seen() and len(seen()) < notes.BRIEF_CHARS * 1.1
+        # Told once more it is among the newest, without a receipt, and as old as it was.
+        assert "城西的泳池" not in seen()
+        assert add(session, user, "常去城西的泳池") is None
+        assert "城西的泳池" in seen()
+        pool = session.scalars(select(Note).where(Note.text == "常去城西的泳池")).one()
+        assert pool.said_at == long_ago
+
+
+def test_so_much_that_matters_leaves_room_for_the_rest(db, user):
+    with db.begin() as session:
+        at = clock.now() - timedelta(days=9)
+        rows = [Note(user_id=user, text=f"对第{i}种花粉过敏", said_at=at) for i in range(400)]
+        session.add_all(rows)
+        add(session, user, "养了一只乌龟", said_at=at - timedelta(days=1))
+        add(session, user, "周末常去钓鱼")
+        asking = Asking(user, "Asia/Shanghai", clock.now(), None, "乌龟吃什么")
+        text = notes.brief(session, asking)
+        assert "乌龟" in text and "钓鱼" in text
+
+
+def test_a_new_note_brings_up_the_old_one_that_was_not_seen(db, user):
+    def remember(text, **more):
+        asking = Asking(user, "Asia/Shanghai", clock.now(), None, "记一下")
+        wanted = tools.UpdateNotes.model_validate({"add": [{"text": text} | more]})
+        return tools.update_notes(session, asking, wanted).data
+
+    with db.begin() as session:
+        people.introduce(session, user, None, "妈妈", None)
+        add(session, user, "每天早上去晨跑", said_at=clock.now() - timedelta(days=40))
+        add(session, user, "每天早上去晨跑", about="妈妈", said_at=clock.now() - timedelta(days=40))
+        assert "older" not in remember("在学做木工")
+        crowd(session, user)
+        [older] = remember("改成晚上跑了，不晨跑了")["older"]
+        assert "每天早上去晨跑" in older
+        assert "older" not in remember("养了一只乌龟")
+
+
 def ending(session, change, which="id"):
     note = session.get(Note, change.before[which])
     return note.ended_as, note.replaced_by, note.end_quote
