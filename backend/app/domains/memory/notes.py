@@ -179,7 +179,9 @@ def cut(
     session: Session, user_id: UUID, turn_id: UUID | None, note: Note, left: str
 ) -> Change | None:
     """Of all it said only this still holds."""
-    until = note.until if note.until and f"{note.until.month}月" in left else None
+    # 1月 is in 11月 as well.
+    named = note.until and re.search(rf"(?<!\d){note.until.month}月", left)
+    until = note.until if named else None
     return add(
         session,
         user_id,

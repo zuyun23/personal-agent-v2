@@ -35,8 +35,15 @@ UNDATED = timedelta(days=60)
 # More than this at once is more likely a misreading than news.
 MOST_ENDED = 5
 # Where a note can be taken apart, and what ties a part to the others.
-PARTS = re.compile("[，,；;。]")
+PARTS = re.compile(r"[，；;。]|(?<!\d),|,(?!\d)")
 BOUND = re.compile("如果|要是|除|只要|的话")
+LEANS = re.compile("^(但|不过|所以|因为|而|否则|不然|其他|其余|还|就|才|并)|也")
+# Somebody a part begins with, who need not be on record.
+SUBJECT = re.compile(
+    r"^[小老阿]\w|儿子|孩子|娃|宝宝|室友|舍友|[表堂][哥姐弟妹]|侄|外甥|岳|婆|公公|嫂|姑|姨|舅|叔|伯"
+    "|师傅|徒弟|搭档|前任|前夫|前妻|他|她"
+)
+NOTHING = {"", "null", "none", "无", "没有", "空"}
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,24 @@ def _day(value: object) -> object:
 def _text(value: object) -> object:
     # Now and then a note comes back whole where only its words were asked for.
     return value.get("text") if isinstance(value, dict) else value
+
+
+def _left(value: object) -> object:
+    """Asked for several things it answers with a list now and then, and says 无 for nothing."""
+    if isinstance(value, list):
+        value = "，".join(str(_text(one)) for one in value)
+    value = _text(value)
+    return None if not isinstance(value, str) or _plain(value) in NOTHING else value
+
+
+def _wellmade(value: object) -> object:
+    """This only takes away a doubt: an odd one is let go, rather than all that was found."""
+    items = value if isinstance(value, list) else []
+    return [
+        one | {key: one.get(key) or "" for key in ("ref", "quote")}
+        for one in items
+        if isinstance(one, dict) and isinstance(one.get("note"), str)
+    ]
 
 
 Day = Annotated[date | None, BeforeValidator(_day)]
@@ -161,7 +186,7 @@ class Still(BaseModel):
 
 class Read(BaseModel):
     end: list[Ending] = Field(default_factory=list)
-    still: list[Still] = Field(default_factory=list)
+    still: Annotated[list[Still], BeforeValidator(_wellmade)] = Field(default_factory=list)
     add: list[NewNote] = Field(default_factory=list)
     people: list[NewPerson] = Field(default_factory=list)
     over: list[Over] = Field(default_factory=list)
@@ -189,7 +214,7 @@ class _Findings(BaseModel):
 class _Claim(BaseModel):
     id: int
     shows: bool = False
-    left: Annotated[str | None, BeforeValidator(_text)] = None
+    left: Annotated[str | None, BeforeValidator(_left)] = None
 
 
 class _Claims(BaseModel):
@@ -215,10 +240,31 @@ async def read(model: Model, material: Material) -> Outcome:
     end, (add, people, stays) = await asyncio.gather(
         _check_endings(model, material, sound), _check_new(model, material, sound)
     )
+    end = _nothing_lost(material, sound.add, add, end)
     # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
     # to be there, and the user can undo it.
     over = tuple(sound.over)
     return Outcome(settled(end, add), tuple(sound.still), add, people, over, stays, found)
+
+
+def _nothing_lost(
+    material: Material, found: Sequence[NewNote], add: Sequence[NewNote], end: Sequence[Ending]
+) -> tuple[Ending, ...]:
+    """The new note may have been to say a part of the old one again, and then have been cut down
+    to what is new. Then the old one is in doubt, not over."""
+    texts = {n.ref: n.text for n in material.notes}
+    before = {n.replaces: _plain(n.text) for n in found if n.replaces}
+    after = {n.replaces: _plain(n.text) for n in add if n.replaces}
+
+    def one(ending: Ending) -> Ending:
+        first, last = before.get(ending.note, ""), after.get(ending.note)
+        if ending.state != "ended" or ending.left or last is None or last == first:
+            return ending
+        parts = [_plain(part) for part in PARTS.split(texts[ending.note])]
+        lost = any(part and part in first and part not in last for part in parts)
+        return ending.model_copy(update={"state": "doubtful"}) if lost else ending
+
+    return tuple(map(one, end))
 
 
 def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
@@ -305,7 +351,10 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
     for person in found.people:
         if is_user(person.name) or is_user(person.relation):
             person.name, person.relation = "我", None
-            person.days = [day for day in person.days if day.what in ("生日", "我的生日")]
+        for day in person.days:
+            if re.fullmatch("(我的)?([农阴公阳新]历)?生日", day.what):
+                day.lunar = day.lunar or bool(re.search("[农阴]历", day.what))
+                day.what = "生日"
     people = [p for p in found.people if p.in_words() and real(p)]
     doubted = {n.ref for n in material.notes if n.doubted} - {e.note for e in end}
     return Read(
@@ -363,17 +412,30 @@ def _rest(note: Kept, left: str, material: Material) -> str | None:
             stay.append(part)
         else:
             go.append(part)
-    if wanted or not stay or not go or any(BOUND.search(part) for part in go):
+    if wanted or not stay or not go:
+        return None
+    if any(BOUND.search(part) for part in go) or any(LEANS.search(part) for part in stay):
         return None
     if note.about is None:
         # “妈妈膝盖不好，爱吃甜的”: without the first, it would be the user who does.
-        names = {re.split("（|生日|结婚|纪念", line)[0] for line in material.people}
-        names = (names | set(SAME) | SOMEBODY) - {""}
-        if any(n in part for n in names for part in go) and not any(
-            n in part for n in names for part in stay
-        ):
+        names = {name for line in material.people for name in _names(line)}
+        names |= set(SAME) | SOMEBODY
+
+        def somebody(part: str) -> bool:
+            return bool(SUBJECT.search(part)) or any(name in part for name in names)
+
+        if any(map(somebody, go)) and not all(map(somebody, stay)):
             return None
     return "，".join(stay)
+
+
+def _names(line: str) -> set[str]:
+    """Of 阿青（老婆，也叫青青、小青）生日3月8日 all but the day."""
+    name, _, more = line.partition("（")
+    if not more:
+        name = re.split("生日|结婚|纪念", line)[0]
+    others = re.split("，|、", more.partition("）")[0].replace("也叫", ""))
+    return {one.strip() for one in (name, *others)} - {""}
 
 
 async def _check_new(
@@ -392,6 +454,8 @@ async def _check_new(
             *(
                 f"{n.said} 记的{f'（{n.about}）' if n.about else ''}：{n.text}"
                 for n in material.notes
+                # What is only asked about itself is no record of it.
+                if not n.told or found.add or found.people
             ),
         ],
         "notes": [

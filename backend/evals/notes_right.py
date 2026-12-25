@@ -102,7 +102,7 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "fencing": [("2027年下学期改学打鼓", "儿子", None)],
     "my-birthday": [],
     "my-lunar-birthday": [],
-    "her-birthday": [],
+    "cousin-birthday": [],
     "not-me-brother": [("左撇子", "弟弟", None)],
     "not-me-mother": [("晕船", "妈妈", None)],
 }

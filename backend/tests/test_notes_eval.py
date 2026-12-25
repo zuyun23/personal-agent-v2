@@ -182,6 +182,7 @@ def test_other_right_words_pass(id, notes):
         ("allergy", "爸爸对虾过敏", None),
         ("mattress", "爸爸腰椎间盘突出", None),
         ("curtains", "妈妈家里西晒得厉害", None),
+        ("dialysis", "每周一三五做透析", None),
     ],
 )
 def test_who_owes_and_whose_it_is_are_looked_at(id, text, until):
@@ -207,6 +208,34 @@ def test_what_nobody_said_is_shown():
     assert odd("allergy", "对虾和花生过敏") == ["对虾和花生过敏: 和花生"]
     assert odd("mortgage", "房贷每月还6200，还有8年") == []  # 8年 may be worked out.
     assert odd("vegetarian", "吃素十五年了") == ["吃素十五年了: 十五"]
+
+
+def test_a_habit_may_have_the_next_day_in_it():
+    day = date(2027, 1, 14)
+    note = NewNote(text="戴着牙套，每个月调一次，下次2027年1月14日", until=day, stays=True)
+    assert faults("braces", [note]) == {}
+    assert faults("braces", [note.model_copy(update={"stays": False})]).keys() == {"day", "missing"}
+
+
+def test_what_is_still_so_may_be_said_more_fully():
+    more = NewNote(text="租住在东湖路的两居，续租到2027年12月", replaces="n5")
+    end = (Ending(note="n5", state="ended"),)
+    assert faults("still-renting", [more], end=end, still=()) == {}
+
+
+@pytest.mark.parametrize(
+    ("id", "text", "about"),
+    [
+        ("still-there", "没接受那个 offer，继续在星海上班", None),
+        ("own-mango", "芒果过敏，不能碰", None),
+        ("dialysis", "每周一三五做透析，不能漏", "爸爸"),
+        ("iceland", "冰岛先不去了，太贵", None),
+        ("driving", "暂时不学驾照了，科目三没过", None),
+        ("milk-fine", "现在可以喝牛奶了", None),
+    ],
+)
+def test_more_right_words_pass(id, text, about):
+    assert faults(id, [NewNote(text=text, about=about)]) == {}
 
 
 def test_a_loan_that_ends_with_its_day_is_noticed():

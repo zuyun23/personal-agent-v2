@@ -115,7 +115,11 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     bad["lost"] = [texts[ref] for ref in sorted(touched - may)]
     bad["stale"] = [texts[ref] for ref in sorted(must - ended)]
     still = {ref for ref, n in names.items() if n in case.still}
-    bad["still"] = [texts[ref] for ref in sorted(still ^ {s.note for s in outcome.still})]
+    # Said more fully it is still so as well.
+    more = {note.replaces for note in outcome.add} & still & ended
+    said = {s.note for s in outcome.still} | more
+    bad["still"] = [texts[ref] for ref in sorted(still ^ said)]
+    bad["lost"] = [text for text in bad["lost"] if text not in {texts[ref] for ref in more}]
     stays = {ref for ref, n in names.items() if n in case.stays}
     bad["stays"] = [texts[ref] for ref in sorted(stays ^ set(outcome.stays))]
     for end in outcome.end:
@@ -165,6 +169,9 @@ def _faults(want: Want, note: NewNote) -> list[str]:
     else:
         day = want.day is not None and want.day[0] <= str(note.until) <= want.day[1]
         day = day and (note.stays or not want.stays)
+        # “每个月调一次，下次1月14日”, and kept after that day.
+        named = f"{note.until.month}月{note.until.day}日" in note.text
+        day = day or (want.day is None and note.stays and named)
     return [
         kind for kind, bad in (("whose", not whose), ("turned", turned), ("day", not day)) if bad
     ]
