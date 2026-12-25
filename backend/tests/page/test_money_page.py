@@ -146,7 +146,8 @@ async def test_into_the_book_and_back(serve, open_page, db, domains):
             await expect(book.locator(".big")).to_have_text("3,700元")
             await expect(book.locator("[aria-current]")).to_be_focused()
             await book.get_by_role("link", name="总览").click()
-            # Where it was left.
+            # Where it was left. It says so while it is hidden as well, and is nowhere then.
+            await expect(page.locator("#money")).to_be_visible()
             await expect(page.locator("#money .readout").last).to_contain_text("9月")
             where = "e => e.scrollTop"
             assert await page.locator("#money .content").evaluate(where) > 0
@@ -159,6 +160,7 @@ async def test_into_the_book_and_back(serve, open_page, db, domains):
             await book.locator(".content").evaluate("e => e.scrollTo(0, 60)")
             await book.get_by_role("link", name="总览").click()
             await page.locator("#money").get_by_role("button", name="9月的账目").click()
+            await expect(book).to_be_visible()
             await expect(book.locator(".months strong")).to_have_text("9月")
             assert await book.locator(".content").evaluate(where) == 0
             # And who leaves and comes back begins at the top, too.

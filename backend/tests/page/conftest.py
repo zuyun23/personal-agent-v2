@@ -37,6 +37,9 @@ def open_page(browser, db):
             service.set_password(session, user.id, service.new_password(PASSWORD))
         context = await browser.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **screen)
         page = await context.new_page()
+        if slower := float(os.environ.get("AGENT_TEST_SLOWER") or 0):  # Only in chromium.
+            devtools = await context.new_cdp_session(page)
+            await devtools.send("Emulation.setCPUThrottlingRate", {"rate": slower})
         await page.clock.set_fixed_time(clock.now())
         page.set_default_timeout(8000)
         problems = []

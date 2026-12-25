@@ -149,6 +149,27 @@ async def test_a_double_click_only_opens(serve, open_page, db, domains):
             assert "DELETE" not in sent
 
 
+async def test_closed_and_opened_at_once_it_is_not_empty(serve, open_page, db, domains):
+    """That it was closed is told a moment later, and then it is open again."""
+    async with serve(FakeModel(), domains) as device:
+        life.memory(db)
+        async with open_page(device, viewport=NARROW) as page:
+            await go(page, "关于我", "全部记忆")
+            row = page.locator("#memory .open", has_text="不吃香菜")
+            await row.click()
+            await expect(forget(page)).to_be_visible()
+            at_once = """e => new Promise((told) => {
+                const sheet = document.getElementById("sheet");
+                sheet.addEventListener("close", () => setTimeout(told), { once: true });
+                sheet.close();
+                e.click();
+            })"""
+            await row.evaluate(at_once)
+            await expect(forget(page)).to_be_visible()
+            await page.keyboard.press("Escape")
+            await expect(page.locator("#sheet > *")).to_have_count(0)
+
+
 async def test_a_slow_change_leaves_the_next_sheet_alone(serve, open_page, db, domains):
     async with serve(FakeModel(), domains) as device:
         life.memory(db)

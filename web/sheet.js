@@ -49,6 +49,8 @@ export function open(title, contentOf, late) {
 export const close = () => dialog.close();
 
 dialog.addEventListener("close", () => {
+  // It is told a moment later. Opened again by then, what is in it is new.
+  if (dialog.open) return;
   dialog.replaceChildren();
   // The line it was opened from may be gone.
   if (!from?.isConnected) $("side").focus();
