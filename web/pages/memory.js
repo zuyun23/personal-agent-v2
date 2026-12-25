@@ -45,6 +45,7 @@ export function memory(ask) {
       return [
         make("p", "note", "聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。"),
         own,
+        own && make("h2", "", "记着的事"),
         filled.length > 1 && make("div", "picks", ...choices),
         make("ul", "lines", ...shown.map(({ note, person }) => noteLine(page, sides, note, person, only === ALL || Boolean(person)))),
       ];

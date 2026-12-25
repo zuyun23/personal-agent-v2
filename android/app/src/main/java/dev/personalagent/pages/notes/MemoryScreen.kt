@@ -40,17 +40,18 @@ fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways) {
     // What it showed may have been taken away.
     val chosen = only?.takeIf { key -> filled.any { it.first == key } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 72.dp)) {
+        if (known.all.isNotEmpty()) item {
+            Faint("聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        }
         if (known.days.isNotEmpty()) {
             item { Part("你的日子") }
             lines(known.days, { "day ${it.id}" }) { DayLine(it, ways) }
+            if (known.all.isNotEmpty()) item { Part("记着的事") }
         }
-        if (known.all.isNotEmpty()) item {
-            Faint("聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-            if (filled.size > 1) {
-                Choices(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Choice("全部", chosen == null) { only = null }
-                    filled.forEach { (key, name) -> Choice(name, chosen == key) { only = key } }
-                }
+        if (filled.size > 1) item {
+            Choices(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Choice("全部", chosen == null) { only = null }
+                filled.forEach { (key, name) -> Choice(name, chosen == key) { only = key } }
             }
         }
         lines(placed.filter { chosen == null || chosen in it.second }.map { it.first }, { it.note.id }) {

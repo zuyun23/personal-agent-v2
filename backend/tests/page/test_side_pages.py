@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.core import clock
 from app.core.dates import Yearly
+from app.domains.memory import notes
 from app.domains.memory.models import Note
 from app.domains.money import book
 from tests.conftest import FakeModel, Says, call
@@ -406,6 +407,10 @@ async def test_the_days_of_the_user_are_with_what_is_known(serve, open_page, db,
             await expect(known.locator(".body")).to_contain_text("还没有记下什么")
             await known.locator(".told").get_by_role("button", name="撤销").click()
             await expect(known.locator(".lines li")).to_have_count(1)
+            with db.begin() as session:
+                notes.add(session, life.someone(session), None, "不吃香菜", said_at=clock.now())
+            await go(page, "关于我", "全部记忆")
+            await expect(known.locator("h2")).to_have_text(["你的日子", "记着的事"])
 
 
 @pytest.mark.parametrize("viewport", [NARROW, {"width": 1280, "height": 720}])
