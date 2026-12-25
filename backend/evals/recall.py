@@ -4,9 +4,9 @@ Costs nothing: no model is asked. From backend/, with a database of its own:
     AGENT_TEST_DATABASE=agent_recall_test uv run python -m evals.recall
     ... --final       the questions kept back; look at them once, when nothing is tuned any more
 
-Each of the invented notes lies somewhere among N others: three that look like it for each, and
-made-up ones of every day. This measures only the finding. The notes are stored directly, so it
-says nothing about how well they are noted, and nothing about other ways to remember."""
+Each of the invented notes lies somewhere among N others: up to three that look like it (all
+three from 300 on), and made-up ones of every day. This measures only the finding. The notes are
+stored directly, so it says nothing about how well they are noted, and nothing about other ways to remember."""
 
 import argparse
 import json

@@ -14,7 +14,7 @@ from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
-from app.domains.memory.finding import VITAL, Index, alike
+from app.domains.memory.finding import Index, alike, weight
 from app.domains.memory.models import (
     MERGED,
     NOTE,
@@ -274,6 +274,7 @@ def still(session: Session, turn_id: UUID | None, note: Note) -> Change:
     """The user says that what was in doubt is as it was."""
     if note.doubted_at is None or (change := _confirm(session, turn_id, note)) is None:
         raise NotDone("这条没有标着“可能已经变了”")
+    note.last_said_at = now()
     return change
 
 
@@ -412,7 +413,8 @@ def shown(session: Session, asking: Asking, rows: Sequence[Note]) -> list[Note]:
         *index.closest(asking.question, FOUND),
         *index.closest(asking.before, FOUND_BEFORE),
     ]
-    vital = [note for note, text in zip(newest, texts, strict=True) if VITAL.search(text)]
+    heavy = [weight(text) for text in texts]
+    vital = [newest[i] for level in (2, 1) for i in range(len(newest)) if heavy[i] == level]
     kept: set[int] = set()
     room = BRIEF_CHARS
     for some, most in (

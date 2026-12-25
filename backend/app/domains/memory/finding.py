@@ -6,19 +6,33 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 
-# What does harm when it is forgotten: health, what somebody must not have, and what is owed.
-# Better one too many than one too few; it only decides what stays when not all of it fits.
-VITAL = re.compile(
-    "过敏|哮喘|癫痫|血压|血糖|血脂|糖尿|心脏|肝炎|肝硬化|肾|怀孕|孕期|手术|慢性|确诊|[有得]病|的病|病[史了]"
-    "|吃药|服药|用药|的药|处方|药片|胶囊|胰岛素|医生|忌口|忌讳|不能[吃喝碰用]|不吃|不喝|吃不了|喝不了|不耐"
-    "|清真|回民|吃素|素食|千万|绝对不"
-    "|[借欠](?!口|条件|鉴|此)|贷款?|还款|还清|信用卡|押金|担保"
-    "|去世|过世|不在了|离婚"
+# What does harm when it is forgotten. First the body: illness, medicine, what somebody must not
+# have. Then what is owed, and what hurts when it is mentioned. Only for what stays when not all
+# of it fits: one too many takes the place of another, so an everyday word is not enough.
+BODY = re.compile(
+    "过敏|起疹|哮喘|癫痫|血压|降压|血糖|血脂|糖尿|痛风|心脏|心梗|支架|脑梗|中风|肝炎|肝硬化|肾"
+    "|癌|肿瘤|抑郁|焦虑症|怀孕|孕期|手术|慢性|确诊|[有得]病|的病|病[史了]"
+    "|吃药|服药|用药|的药|处方|药片|胶囊|胰岛素|医生[^，。；]{0,4}[说让叮嘱要]"
+    "|忌口|不能[吃喝碰用]|吃不了|喝不了|不耐|清真|回民|吃素|素食"
 )
+CARE = re.compile(
+    "[借欠][^，。；]{0,12}[钱块元万千百]|欠款|借款|贷款|[房车]贷|还款|还清|还钱|信用卡|押金|担保"
+    "|去世|过世|人不在了|离婚|忌讳|不吃|不喝|千万[别不要记小]|绝对不"
+)
+
+
+def weight(text: str) -> int:
+    """How bad it is not to see this: 2 for the body, 1 for the rest that matters, else 0."""
+    return 2 if BODY.search(text) else 1 if CARE.search(text) else 0
 
 
 # A pair with one of these is no word of its own, as 一只 in 养了一只乌龟.
 SMALL = set("一二两三几个只的了着过是在有和不很就都也还我你他她它这那")
+# What notes of all kinds have in them: 喜欢吃辣 has nothing to do with 喜欢看电影.
+COMMON = re.compile(
+    "喜欢|讨厌|每[天周月年]|最近|现在|以前|平时|经常|常去|习惯|已经|开始|打算|准备|计划|时候"
+    "|早上|上午|中午|下午|晚上|周末|今年|明年|去年"
+)
 
 
 def pieces(text: str) -> list[str]:
@@ -65,6 +79,7 @@ class Index:
 
 
 def alike(one: str, other: str) -> bool:
-    """Whether they share a word, which is two characters at least."""
+    """Whether they share a word that says something, which is two characters at least."""
+    one, other = COMMON.sub(" ", one), COMMON.sub(" ", other)
     both = set(pieces(one)) & set(pieces(other))
     return any(len(piece) > 1 and not SMALL & set(piece) for piece in both)

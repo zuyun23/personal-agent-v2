@@ -17,7 +17,7 @@ from app.core import clock
 from app.core.dates import Yearly, written
 from app.core.db import lock_user
 from app.core.errors import NotDone
-from app.domains.memory import keeper, notes, people, tools
+from app.domains.memory import finding, keeper, notes, people, tools
 from app.domains.memory.domain import domain
 from app.domains.memory.models import Note, Person, PersonDay, Portrait, Reading
 from app.domains.memory.reader import (
@@ -576,6 +576,59 @@ def test_so_much_that_matters_leaves_room_for_the_rest(db, user):
         assert "乌龟" in text and "钓鱼" in text
 
 
+def test_an_illness_is_seen_before_debts_and_lent_books(db, user):
+    with db.begin() as session:
+        add(session, user, "爸爸有痛风", said_at=clock.now() - timedelta(days=300))
+        at = clock.now() - timedelta(days=9)
+        for text in ("把第{}本书借给了小周", "借给第{}个朋友三百块"):
+            session.add_all(Note(user_id=user, text=text.format(i), said_at=at) for i in range(300))
+        session.flush()
+        text = notes.brief(session, Asking(user, "Asia/Shanghai", clock.now()))
+        assert "痛风" in text and "三百块" in text
+
+
+def test_what_was_confirmed_is_as_new(db, user):
+    with db.begin() as session:
+        add(session, user, "常去城西的泳池", said_at=clock.now() - timedelta(days=60))
+        note = session.scalars(select(Note).where(Note.user_id == user)).one()
+        note.doubted_at = clock.now()
+        crowd(session, user)
+        asking = Asking(user, "Asia/Shanghai", clock.now())
+        assert "泳池" not in notes.brief(session, asking)
+        notes.still(session, None, note)
+        assert "泳池" in notes.brief(session, asking)
+
+
+@pytest.mark.parametrize(
+    "one, other, are",
+    [
+        ("喜欢吃辣", "喜欢看电影", False),
+        ("最近在看房", "最近在学吉他", False),
+        ("养了一只乌龟", "买过一只杯子", False),
+        ("改成晚上跑了，不晨跑了", "每天早上去晨跑", True),
+        ("不喝咖啡了", "每天下午喝咖啡", True),
+    ],
+)
+def test_a_common_word_makes_nothing_alike(one, other, are):
+    assert finding.alike(one, other) is are
+
+
+@pytest.mark.parametrize(
+    "text, level",
+    [
+        ("对花生过敏", 2),
+        ("医生不让跑步", 2),
+        ("欠姐姐八千块", 1),
+        ("把台灯借给了小周", 0),
+        ("打哈欠会流眼泪", 0),
+        ("那家店花了两千万，后来不在了", 0),
+        ("表哥是医生", 0),
+    ],
+)
+def test_how_bad_it_is_to_forget(text, level):
+    assert finding.weight(text) == level
+
+
 def test_a_new_note_brings_up_the_old_one_that_was_not_seen(db, user):
     def remember(text, **more):
         asking = Asking(user, "Asia/Shanghai", clock.now(), None, "记一下")
@@ -590,6 +643,11 @@ def test_a_new_note_brings_up_the_old_one_that_was_not_seen(db, user):
         crowd(session, user)
         [older] = remember("改成晚上跑了，不晨跑了")["older"]
         assert "每天早上去晨跑" in older
+        # As the notice says to: the new one stays, and the old one ends because of it.
+        number = older.split()[0]
+        remember("改成晚上跑了，不晨跑了", replaces=number)
+        old = session.get(Note, int(number[1:]))
+        assert old.ended_at and session.get(Note, old.replaced_by).text == "改成晚上跑了，不晨跑了"
         assert "older" not in remember("养了一只乌龟")
 
 
