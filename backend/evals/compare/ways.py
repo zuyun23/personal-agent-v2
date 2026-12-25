@@ -19,6 +19,7 @@ from app.core.config import Settings
 from app.core.db import Database
 from app.core.hub import Hub
 from app.domains.memory import keeper, notes
+from app.domains.memory.finding import Finder, by_words
 from app.domains.memory.models import Reading
 from app.kernel.domain import Asking, Kit, agenda, briefs
 from app.llm.model import Model, ModelError
@@ -147,11 +148,17 @@ class Ours:
     Only the talks themselves are given, so that all ways remember the same ones."""
 
     def __init__(
-        self, db: Database, model: Model, settings: Settings, person: Person, chat: bool
+        self,
+        db: Database,
+        model: Model,
+        settings: Settings,
+        person: Person,
+        chat: bool,
+        find: Finder = by_words,
     ) -> None:
         # With the search in old talks, as in the app; or the notes alone, to see what they do.
         self.name, self.searches = ("ours", True) if chat else ("notes", False)
-        self._db, self._person = db, person
+        self._db, self._person, self._find = db, person, find
         domains = areas.everything(settings)
         kit = Kit(db, Hub(), model, partial(briefs, domains), partial(agenda, domains))
         self._keep_notes = keeper.chores(kit)[0]
@@ -245,7 +252,7 @@ class Ours:
 
     async def brief(self, question: Question, at: datetime) -> str:
         with self._db.begin() as session, clock.moved_to(at):
-            text = notes.brief(session, self._asking(at, question.ask))
+            text = notes.brief(session, self._asking(at, question.ask), self._find)
         return text if self.searches else text.replace(LOOK, "")
 
     async def find(self, words: str, at: datetime) -> str:

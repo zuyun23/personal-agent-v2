@@ -1,6 +1,6 @@
 """How well does the assistant remember, against other ways to do it? From backend/:
 
-    C="uv run --with numpy==2.5.5 --with tokenizers==1.0.1 --with mem0ai==2.2.1 python -m evals.compare"
+    C="uv run --with mem0ai==2.2.1 python -m evals.compare"
     $C check PEOPLE                     what is wrong with how they were written; asks no model
     $C run NAME PEOPLE --size 100 --ways ours,pieces --dollars 2
     $C sheet NAME                       files for two judges, who write a01.json and b01.json
@@ -31,6 +31,8 @@ from sqlalchemy.engine import make_url
 from alembic import command
 from app.core.config import Settings, get_settings
 from app.core.db import Database
+from app.domains.memory.finding import by_meaning
+from app.llm.meanings import Meanings
 from app.llm.model import HttpModel, Model, ModelError
 from evals.compare import answer, judge, ways, world
 from evals.compare.vectors import HOME as VECTORS
@@ -173,7 +175,8 @@ def made(
             return Mem0(model, Bge(), person, home, plain=name == "mem0-plain")
         case "notes" | "ours":
             db = database(settings, f"agent_compare_{run}_{person.id}_{size}")
-            return ways.Ours(db, model, settings, person, chat=name == "ours")
+            find = by_meaning(Meanings(VECTORS, at_once=True).nearest)
+            return ways.Ours(db, model, settings, person, chat=name == "ours", find=find)
     raise SystemExit(f"no such way: {name}")
 
 

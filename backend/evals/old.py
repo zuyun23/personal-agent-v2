@@ -15,7 +15,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-# What a question is, and how many of each a person has.
+# What a question is, and how many of each a person has. Besides, as many as there are of
+LOOSE = "loose"  # how people really write: “那他呢”, three things at once, a complaint first.
 KINDS = {
     "plain": 6,  # In the words of the note.
     "other": 8,  # In other words.
@@ -53,6 +54,7 @@ class Asked:
     must: tuple[tuple[str, ...], ...] = ()
     wrong: tuple[str, ...] = ()
     absent: tuple[str, ...] = ()
+    before: str = ""  # What the user said just before it.
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,8 @@ def faults(life: Life) -> list[str]:
     for what, some, right in (("hold", len(hold), HOLD), ("ended", len(notes) - len(hold), ENDED)):
         if some not in right:
             found.append(f"{some} notes {what}, not {right[0]} to {right[-1]}")
-    if (count := Counter(q.kind for q in life.questions)) != KINDS:
+    count = Counter(q.kind for q in life.questions if q.kind != LOOSE)
+    if count != KINDS:
         found.append(f"questions of each kind: {dict(count)}")
     ids = [note.id for note in life.notes] + [q.id for q in life.questions]
     found += [f"{id} twice" for id, n in Counter(ids).items() if n > 1]

@@ -2,6 +2,7 @@
 Costs nothing: no model is asked. From backend/, with a database of its own:
 
     AGENT_TEST_DATABASE=agent_recall_test uv run python -m evals.recall
+    ... --meanings    also by what they mean, and which of the two finds what the other does not
     ... --final       the questions kept back; look at them once, when nothing is tuned any more
 
 Each of the invented notes lies somewhere among N others: up to three that look like it (all
@@ -25,13 +26,15 @@ from sqlalchemy.orm import Session
 from app.accounts import service
 from app.core.db import Database
 from app.domains.memory import notes
-from app.domains.memory.finding import Index
+from app.domains.memory.finding import Index, by_meaning, by_words
 from app.domains.memory.models import Note
 from app.kernel.domain import Asking
+from app.llm.meanings import Meanings
+from evals.compare.vectors import HOME
 from tests import conftest
 
 NOW = datetime(2026, 12, 25, 4, tzinfo=UTC)
-SIZES = (50, 150, 300, 1000, 3000)
+SIZES = "50,300,1000,3000"
 SEEDS = 3
 KINDS = ("plain", "other", "hidden")
 LINE = 18  # What stands around a note in the brief: its number and when it was said.
@@ -176,16 +179,29 @@ def main() -> None:
     parser.add_argument(
         "--missed", action="store_true", help="show what is not there at the largest size"
     )
+    parser.add_argument("--meanings", action="store_true")
+    parser.add_argument("--sizes", default=SIZES)
     wanted = parser.parse_args()
+    sizes = [int(size) for size in wanted.sizes.split(",")]
+    finders = {"": by_words}
+    if wanted.meanings:
+        finders["~"] = by_meaning(Meanings(HOME, at_once=True).nearest)
     name = "final" if wanted.final else "tuning"
     cases = json.loads((Path(__file__).parent / f"recall_{name}.json").read_text())
     db = Database(conftest.database_url.__wrapped__())
-    ways = [*(f"{kind} {most}" for kind in KINDS for most in (20, 40)), *KINDS, "chars"]
+    ways = [
+        *(f"{kind} {most}" for kind in KINDS for most in (20, 40)),
+        *(f"{way}{kind}" for way in finders for kind in KINDS),
+        "chars",
+    ]
     print(f"{len(cases)} notes, {SEEDS} lives of each size. How many of 100 are among the 20 or 40")
-    print("found by words, and how many are in what the model gets, by the code that makes it")
+    print("found by words, and how many are in what the model gets, by the code that makes it;")
+    print("after ~ with those found by what they mean")
     print(f"{'notes':>6}" + "".join(f"{way:>11}" for way in ways) + "   ms")
     missed: Counter[tuple[str, str]] = Counter()
-    for size in SIZES:
+    for size in sizes:
+        # Of each note and kind of question, how much more often it is there by meaning.
+        better: Counter[tuple[str, str]] = Counter()
         got: Counter[str] = Counter()
         took = 0.0
         for seed in range(SEEDS):
@@ -203,18 +219,28 @@ def main() -> None:
                             got[f"{kind} {most}"] += place[case["id"]] in best[:most]
                         began = perf_counter()
                         asking = Asking(user, "Asia/Shanghai", NOW, question=asked)
-                        there = notes.shown(session, asking, rows)
+                        for way, find in finders.items():
+                            there = notes.shown(session, asking, rows, find)
+                            held = texts[case["id"]] in {note.text for note in there}
+                            got[f"{way}{kind}"] += held
+                            better[case["id"], kind] += held if way else -held
+                            if not held and size == sizes[-1] and way == [*finders][-1]:
+                                missed[case["id"], kind] += 1
                         took += perf_counter() - began
-                        held = texts[case["id"]] in {note.text for note in there}
-                        got[kind] += held
                         got["chars"] += sum(len(note.text) + LINE for note in there)
-                        if not held and size == SIZES[-1]:
-                            missed[case["id"], kind] += 1
                 session.rollback()
         each = SEEDS * len(cases)
         row = "".join(f"{100 * got[w] / each:>11.0f}" for w in ways[:-1])
         chars = got["chars"] / each / len(KINDS)
         print(f"{size:>6}{row}{chars:>11.0f}{1000 * took / each / len(KINDS):>5.0f}", flush=True)
+        if wanted.meanings:
+            # By notes: three ways to ask for the same one are not three trials.
+            for kind in (*KINDS, "all"):
+                sums = Counter()
+                for (id, asked), more in better.items():
+                    sums[id] += more if kind in (asked, "all") else 0
+                up, down = sum(n > 0 for n in sums.values()), sum(n < 0 for n in sums.values())
+                print(f"       {kind}: of {len(cases)} notes better {up}, worse {down}")
     if wanted.missed:
         by_id = {case["id"]: case for case in cases}
         for (id, kind), times in missed.most_common():

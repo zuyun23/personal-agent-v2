@@ -7,8 +7,7 @@ from datetime import date
 import pytest
 
 from app.domains.memory import notes
-from app.domains.memory.finding import Index
-from evals.finding import Nothing, by, look, newest
+from evals.finding import look, newest
 from evals.old import KINDS, Asked, Life, Old, faults
 
 BEFORE = Old("a", date(2024, 5, 1), "在南京租房", ended=date(2025, 8, 1), by="b")
@@ -76,15 +75,14 @@ def test_what_a_question_needs_is_there_or_not(db):
     both = replace(ask, id="r", needs=("nuts", "a"))
     never = replace(ask, id="s", kind="never", needs=())
     life = replace(LIFE, notes=(old, *LIFE.notes), questions=(ask, both, never))
-    index = notes.Index
+    weight = notes.weight
     with db.begin() as session:
-        ways = {"newest": newest, "words": by(Index), "nothing": by(Nothing)}
-        seen = {(way, q.id): there for way, q, there in look(session, life, ways, 300, 0)}
+        ways = {"newest": newest, "words": notes.shown}
+        seen = {(way, q.id): there for way, q, there in look(session, life, ways, 600, 0)}
     assert seen == {
         ("newest", "q"): False,
         ("words", "q"): True,
-        ("nothing", "q"): False,
         # What has ended is never shown.
         **{(way, "r"): False for way in ways},
     }
-    assert notes.Index is index
+    assert notes.weight is weight

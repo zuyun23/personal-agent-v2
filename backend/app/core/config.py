@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # Without a key the assistant has no web search and says so.
     search_api_key: SecretStr = SecretStr("")
 
+    # The folder of the small model that finds notes by what they mean (scripts/get-meanings.sh).
+    # Without it they are found by the words they share.
+    meanings: Path | None = None
+
     # Where new versions of the Android app are put for the phones to find. See android/.
     phone_releases: Path | None = None
 

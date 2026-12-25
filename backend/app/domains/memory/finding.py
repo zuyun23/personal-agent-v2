@@ -1,10 +1,11 @@
-"""Which of many notes have to do with something. By the words they share, for now: whoever finds
-a better way puts it in `closest`, and nothing else has to know."""
+"""Which of many notes have to do with something: by the words they share, and by what they mean
+if there is a model for it."""
 
 import math
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from itertools import zip_longest
 
 # What does harm when it is forgotten. First the body: illness, medicine, what somebody must not
 # have. Then what is owed, and what hurts when it is mentioned. Only for what stays when not all
@@ -79,6 +80,40 @@ class Index:
             if score:
                 scores.append((score, i))
         return [i for _, i in sorted(scores, reverse=True)[:most]]
+
+
+# From the texts, what the user says now, and what they said just before it, to the places of the
+# texts these are about, best first. Nothing said, nothing found.
+type Finder = Callable[[Sequence[str], str, str], list[int]]
+# The places of the texts nearest to each question, or None if there is no telling now.
+type Nearest = Callable[[Sequence[str], Sequence[str], int], list[list[int]] | None]
+WORDS, WORDS_BEFORE = 20, 5
+MEANT, MEANT_TOGETHER, WORDS_BESIDE = 30, 10, 10
+
+
+def by_words(texts: Sequence[str], asked: str, before: str) -> list[int]:
+    index = Index(texts)
+    return [*index.closest(asked, WORDS), *index.closest(before, WORDS_BEFORE)]
+
+
+def by_meaning(nearest: Nearest) -> Finder:
+    """And a few by words: a number or a rare name is found better by itself. What was said before
+    is only read together with this: “那他呢” means nothing alone, and with something else before
+    it the two together mean neither."""
+
+    def find(texts: Sequence[str], asked: str, before: str) -> list[int]:
+        if not asked.strip():
+            return by_words(texts, asked, before)
+        questions = [asked, f"{before}\n{asked}"] if before.strip() else [asked]
+        found = nearest(texts, questions, MEANT)
+        if found is None:
+            return by_words(texts, asked, before)
+        ways = [found[0], Index(texts).closest(asked, WORDS_BESIDE)]
+        ways += [row[:MEANT_TOGETHER] for row in found[1:]]
+        # In turns, so that none is left out when there is little room.
+        return [i for turn in zip_longest(*ways) for i in turn if i is not None]
+
+    return find
 
 
 def telling(text: str) -> set[str]:

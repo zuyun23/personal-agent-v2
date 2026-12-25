@@ -4,11 +4,11 @@ database of its own:
 
     export AGENT_TEST_DATABASE=agent_recall_test
     uv run python -m evals.finding ../data/old/tuning --missed
-    uv run --with numpy --with tokenizers python -m evals.finding ../data/old/tuning --vectors
+    OPENBLAS_NUM_THREADS=1 uv run python -m evals.finding ../data/old/tuning --meanings
     ... ../data/old/final      once, when nothing is tuned any more; it shows numbers only
 
 What is shown is picked by the code of the product. The ways differ in how it finds what the
-message is about: by words, as now, by a small model of meanings on this machine, or by both.
+message is about: by words, or by what they mean with the small model on this machine.
 `newest` is what fits without finding anything. In evals.recall every note is a case of its own
 among others that a program made up; here they are those of one life (see evals.old)."""
 
@@ -16,11 +16,10 @@ import argparse
 import random
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -28,17 +27,18 @@ from sqlalchemy.orm import Session
 from app.accounts import service
 from app.core.db import Database
 from app.domains.memory import notes
-from app.domains.memory.finding import Index
+from app.domains.memory.finding import by_meaning
 from app.domains.memory.models import Note, Person
 from app.kernel.domain import Asking
-from evals.old import KINDS, Asked, Life, load
+from app.llm.meanings import Meanings
+from evals.compare.vectors import HOME
+from evals.old import KINDS, LOOSE, Asked, Life, load
 from evals.recall import WAYS as MADE_UP
 from tests import conftest
 
 ZONE = "Asia/Shanghai"
 SEEDS = 3
-ASKED = [kind for kind in KINDS if kind != "never"]
-Finder = Callable[[Sequence[str]], Index]
+ASKED = [*(kind for kind in KINDS if kind != "never"), LOOSE]
 
 
 def noon(day: date) -> datetime:
@@ -81,74 +81,14 @@ def store(session: Session, name: str, life: Life, more: int = 0) -> tuple[UUID,
     return user, {id: note.id for id, note in rows if id}
 
 
-@contextmanager
-def finding(by: Finder) -> Iterator[None]:
-    before = notes.Index
-    notes.Index = by  # type: ignore[misc]
-    try:
-        yield
-    finally:
-        notes.Index = before  # type: ignore[misc]
-
-
-class Nothing(Index):
-    def closest(self, asked: str, most: int) -> list[int]:
-        return []
-
-
 def newest(session: Session, asking: Asking, rows: Sequence[Note]) -> list[Note]:
     """As many of the last ones as fit."""
     before = notes.weight
     notes.weight = lambda text: 0
     try:
-        with finding(Nothing):
-            return notes.shown(session, asking, rows)
+        return notes.shown(session, asking, rows, lambda texts, asked, before: [])
     finally:
         notes.weight = before
-
-
-class Meanings:
-    """By a model of meanings, alone or together with the words."""
-
-    def __init__(self) -> None:
-        from evals.compare.vectors import Bge
-
-        self._model = Bge()
-        self._known: dict[str, Any] = {}
-
-    def of(self, texts: Sequence[str]) -> Any:
-        import numpy
-
-        if new := [text for text in dict.fromkeys(texts) if text not in self._known]:
-            self._known.update(zip(new, map(numpy.array, self._model(new)), strict=True))
-        return numpy.array([self._known[text] for text in texts])
-
-    def alone(self, texts: Sequence[str]) -> Index:
-        import numpy
-
-        vectors = self.of(texts)
-
-        class ByMeaning(Index):
-            def closest(index, asked: str, most: int) -> list[int]:  # noqa: N805
-                if not asked:
-                    return []
-                near = vectors @ self.of([asked])[0]
-                return [int(i) for i in numpy.argsort(-near, kind="stable")[:most]]
-
-        return ByMeaning(texts)
-
-    def both(self, texts: Sequence[str]) -> Index:
-        meaning, words = self.alone(texts), Index(texts)
-
-        class ByBoth(Index):
-            def closest(index, asked: str, most: int) -> list[int]:  # noqa: N805
-                worth: Counter[int] = Counter()
-                for way in (words, meaning):
-                    for place, i in enumerate(way.closest(asked, 100)):
-                        worth[i] += 1 / (60 + place)
-                return [i for i, _ in worth.most_common(most)]
-
-        return ByBoth(texts)
 
 
 @dataclass
@@ -174,24 +114,6 @@ class Told:
 Shown = Callable[[Session, Asking, Sequence[Note]], list[Note]]
 
 
-def by(finder: Finder) -> Shown:
-    made: dict[int, Index] = {}
-
-    def once(texts: Sequence[str]) -> Index:
-        """The notes of one life are the same for every question."""
-        key = hash(tuple(texts))
-        if key not in made:
-            made.clear()
-            made[key] = finder(texts)
-        return made[key]
-
-    def shown(session: Session, asking: Asking, rows: Sequence[Note]) -> list[Note]:
-        with finding(once):
-            return notes.shown(session, asking, rows)
-
-    return shown
-
-
 def look(
     session: Session, life: Life, ways: dict[str, Shown], more: int, seed: int
 ) -> Iterator[tuple[str, Asked, bool]]:
@@ -200,7 +122,7 @@ def look(
     for q in life.questions:
         if q.kind == "never":
             continue
-        asking = Asking(user, ZONE, noon(life.asked_at), question=q.ask)
+        asking = Asking(user, ZONE, noon(life.asked_at), question=q.ask, before=q.before)
         for name, way in ways.items():
             there = {note.id for note in way(session, asking, rows)}
             yield name, q, all(number[id] in there for id in q.needs)
@@ -209,16 +131,18 @@ def look(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("people", type=Path)
-    parser.add_argument("--vectors", action="store_true", help="also by meaning")
+    parser.add_argument("--meanings", action="store_true", help="also by what they mean")
     parser.add_argument("--missed", action="store_true", help="show what is not there")
+    parser.add_argument("--room", type=int, default=notes.BRIEF_CHARS, help="characters")
     parser.add_argument("--more", default="0,700", help="how many made-up notes besides")
     wanted = parser.parse_args()
     if wanted.missed and "final" in wanted.people.resolve().parts:
         raise SystemExit("whoever changes the program is not to see these")
-    ways: dict[str, Shown] = {"newest": newest, "words": by(Index)}
-    if wanted.vectors:
-        meanings = Meanings()
-        ways |= {"meaning": by(meanings.alone), "both": by(meanings.both)}
+    notes.BRIEF_CHARS = wanted.room
+    ways: dict[str, Shown] = {"newest": newest, "words": notes.shown}
+    if wanted.meanings:
+        nearest = Meanings(HOME, at_once=True).nearest
+        ways["meaning"] = partial(notes.shown, find=by_meaning(nearest))
     lives = [load(path) for path in sorted(wanted.people.glob("*.json"))]
     db = Database(conftest.database_url.__wrapped__())
     print("Everything the message needs is there:")

@@ -28,9 +28,12 @@ services:
     environment:
       AGENT_DATABASE_URL: postgresql+psycopg://agent:${AGENT_DB_PASSWORD}@db:5432/agent
       AGENT_PHONE_RELEASES: /srv/phone
+      AGENT_MEANINGS: /srv/models/bge-small-zh-v1.5
     volumes:
       # 手机 app 的新版本放在这里，手机自己会来取。
       - ./data/phone:/srv/phone:ro
+      # 按意思找笔记的小模型，用 scripts/get-meanings.sh 下载。没有就按字面找。
+      - ./data/models:/srv/models:ro
     ports:
       - "127.0.0.1:${AGENT_PORT:-8100}:8000"
 

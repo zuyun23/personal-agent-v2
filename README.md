@@ -68,6 +68,12 @@ docker compose exec app python -m app.cli password 用户名
 ssh -N -L 8100:127.0.0.1:8100 用户名@服务器
 ```
 
+**可选：按意思找笔记。** 笔记有四百来条以后放不下，要挑和这句话有关的。默认按字面挑；下载一个 92 MB 的小模型后按意思挑，“我娘”也能找到写着“妈”的那条。它在本机跑，不联网、不花钱，用到时约多占 110 MB 内存：
+
+```bash
+scripts/get-meanings.sh && docker compose up -d --force-recreate app
+```
+
 不要直接把端口开到公网。用 HTTPS 反向代理时，在 `.env` 里设 `AGENT_ALLOWED_HOSTS=["你的域名","127.0.0.1"]` 和 `AGENT_COOKIE_SECURE=true`。这样设以后就不再开放注册，账号用命令建：`docker compose exec app python -m app.cli add 用户名`。
 
 更新时拉下新代码再启动一次，数据库会自己升级：

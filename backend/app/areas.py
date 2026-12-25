@@ -14,12 +14,14 @@ from app.domains.plans import domain as plans
 from app.domains.reminders import domain as reminders
 from app.domains.topics import domain as topics
 from app.kernel.domain import Domain
+from app.llm.meanings import meanings
 
 
 def everything(settings: Settings) -> list[Domain]:
+    model = meanings(settings.meanings)
     return checked(
         [
-            memory.domain(),
+            memory.domain(model and model.nearest),
             reminders.domain(),
             money.domain(),
             plans.domain({"money": money.gauges}),

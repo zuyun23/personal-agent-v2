@@ -242,7 +242,7 @@ async def test_notes_alone_are_not_told_to_search(db, settings, person):
                 text=f"第{n}件平常的小事情，说得长一点",
                 said_at=person.talks[0].at,
             )
-            for n in range(300)
+            for n in range(600)
         )
     brief = await way.brief(person.questions[0], person.asked_at)
     assert "条没有列出" in brief and "先查" not in brief

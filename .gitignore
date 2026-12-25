@@ -16,6 +16,9 @@
 !/data/phone/
 /data/phone/*
 !/data/phone/.gitkeep
+!/data/models/
+/data/models/*
+!/data/models/.gitkeep
 *.dump
 *.sql.gz
 

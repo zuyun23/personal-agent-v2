@@ -531,7 +531,7 @@ def test_nothing_changes_without_a_receipt(db, user):
         assert note.doubted_at is not None and note.until is None
 
 
-def crowd(session, user, many=300):
+def crowd(session, user, many=600):
     """So many everyday notes that not all fit."""
     at = clock.now() - timedelta(days=20)
     session.add_all(
@@ -567,7 +567,7 @@ def test_what_matters_is_seen_among_many(db, user):
 def test_so_much_that_matters_leaves_room_for_the_rest(db, user):
     with db.begin() as session:
         at = clock.now() - timedelta(days=9)
-        rows = [Note(user_id=user, text=f"对第{i}种花粉过敏", said_at=at) for i in range(400)]
+        rows = [Note(user_id=user, text=f"对第{i}种花粉过敏", said_at=at) for i in range(700)]
         session.add_all(rows)
         add(session, user, "养了一只乌龟", said_at=at - timedelta(days=1))
         add(session, user, "周末常去钓鱼")

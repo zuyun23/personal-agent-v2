@@ -107,7 +107,7 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
     if older:
         result["older"] = list(dict.fromkeys(older))
         result["notice"] = (
-            "older 是以前记的、没有列在［记忆］里的。多半只是相像，不用动。真有一条因为刚才这句"
+            "older 是以前记的，［记忆］里可能没有列出。多半只是相像，不用动。真有一条因为刚才这句"
             "不再成立了，就再用一次 update_notes：add 里写改过以后的内容，replaces 写它的编号；"
             "那一条里仍然成立的部分要留在 add 里"
         )
