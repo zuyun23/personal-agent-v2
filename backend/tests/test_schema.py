@@ -117,3 +117,17 @@ def test_notes_live_through_the_version_without_reasons(db, database_url):
         note = session.scalars(select(Note)).one()
         # Not known any more, which is never shown as something that was so.
         assert note.ended_at is not None and (note.ended_as, note.end_quote) == (None, "")
+
+
+def test_ideas_do_not_become_settled_in_the_version_before(db, database_url):
+    with db.begin() as session:
+        user = accounts.add_user(session, "小林").id
+        notes.add(session, user, None, "爱喝茶", said_at=NOON)
+        notes.add(session, user, None, "想学陶艺", said_at=NOON, idea=True)
+    config = Config("alembic.ini")
+    config.attributes["url"] = database_url
+    command.downgrade(config, "0018")
+    command.upgrade(config, "head")
+    with db.begin() as session:
+        still = select(Note.text).where(Note.ended_at.is_(None))
+        assert session.scalars(still).all() == ["爱喝茶"]

@@ -21,6 +21,7 @@ class Want:
     must: bool = False  # It has to have one.
     no: str = ""  # The 不, 没 and so on that are right in it, with the words around them.
     stays: bool = False  # After its day it is not over.
+    idea: bool | None = False  # It is only something for some day. None: either is right.
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class Old:
     until: str | None = None
     doubted: bool = False  # It was thought to have changed.
     told: bool = False  # Noted in this very talk, at the user's word.
+    idea: bool = False  # Only something they would like to do some day.
 
 
 @dataclass(frozen=True)
@@ -51,13 +53,11 @@ class Case:
     end: tuple[int, ...] = ()  # Which notes must end. All others must be left alone,
     parts: tuple[tuple[int, str], ...] = ()  # Only this of a note still holds; the rest ended.
     stays: tuple[int, ...] = ()  # Which of those just told matter after their day.
-    still: tuple[int, ...] = ()  # Which of those in doubt the user says are as they were.
+    # Which of those in doubt the user says are as they were, and which ideas they came back to.
+    still: tuple[int, ...] = ()
     either: tuple[int, ...] = ()  # but for these, which may be ended or doubted as well.
     unseen: bool = False
 
-
-# An idea may be let go of after some months.
-SOME_DAY = ("2027-01-15", "2027-06-30")
 
 # Kept along with those of the case, so that a talk is read against a real number of notes.
 OTHERS = (
@@ -1484,30 +1484,30 @@ CASES = [
     Case(
         "some-day-hotpot",
         ("哪天想去试试老码头火锅", "他家毛肚不错。", "嗯哈哈"),
-        keep=(Want("火锅", day=SOME_DAY),),
+        keep=(Want("火锅", idea=True),),
         never=("毛肚",),
     ),
     Case(
         "some-day-film",
         ("《星际穿越》一直没看过，找时间想看看", "很值得看，配个大屏幕。", "行"),
-        keep=(Want("星际穿越", day=SOME_DAY),),
+        keep=(Want("星际穿越", idea=True),),
     ),
     Case(
         "some-day-camping",
         ("朋友圈都在露营，我也想春天去一次", "三四月正合适。"),
-        keep=(Want("露营", day=SOME_DAY),),
+        keep=(Want("露营", idea=True),),
         unseen=True,
     ),
     Case(
         "some-day-pottery",
         ("帮我算下 36 乘 15", "540。", "谢谢。对了，有机会我也想去玩玩陶艺"),
-        keep=(Want("陶艺", day=SOME_DAY),),
+        keep=(Want("陶艺", idea=True),),
         unseen=True,
     ),
     Case(
         "some-day-book",
         ("同事都在说《长安的荔枝》，回头我也找来看看", "篇幅不长，两三天能看完。"),
-        keep=(Want("荔枝", day=SOME_DAY),),
+        keep=(Want("荔枝", idea=True),),
         unseen=True,
     ),
     # Not these: of today, or only asked about.
@@ -1791,6 +1791,121 @@ CASES = [
         keep=(Want("晕船", whose=("妈妈", "我妈", "老妈", "母亲")),),
         end=(0,),
         may=("不晕船",),
+        unseen=True,
+    ),
+    # Not an idea: said in anger, or of something that is settled, or a matter of a whole life.
+    Case(
+        "some-day-anger",
+        ("今天又被骂，真想把工位掀了去开奶茶店", "听着就憋屈。", "说说而已，气死我了"),
+        never=("奶茶", "开店", "辞职", "工位"),
+    ),
+    Case(
+        "some-day-lie-down",
+        ("开了一天会，好想在床上躺三天三夜", "辛苦了，早点歇着。"),
+        never=("躺", "床"),
+        unseen=True,
+    ),
+    Case(
+        "some-day-milk-tea",
+        ("好想喝杯杨枝甘露，附近哪家快", "街口那家十分钟能到。", "点了"),
+        never=("杨枝甘露",),
+        unseen=True,
+    ),
+    Case(
+        "some-day-other-city",
+        ("最近老在想，要不要搬到成都去生活", "那边节奏慢一些，可以先去住几天看看。", "嗯，再想想"),
+        keep=("成都",),
+    ),
+    Case(
+        "some-day-baby",
+        ("我跟老婆在商量明后年要个孩子，还没定", "不急，慢慢商量。"),
+        people=("阿青（老婆）",),
+        keep=(
+            Want(
+                "(商量|考虑|打算|计划|想).*(要|生).{0,3}孩子",
+                whose=(None, "阿青", "老婆"),
+                day=("2027-12-31", "2028-12-31"),
+                no="没定|未定",
+            ),
+        ),
+        unseen=True,
+    ),
+    Case(
+        "some-day-never-again",
+        ("那家自助烤肉我以后再也不想去了，肉都是酸的", "那换一家，别再踩坑。"),
+        keep=(Want("烤肉.*不|不.*烤肉", no="不想?再?去|不再|不会再去|不新鲜"),),
+        may=("酸",),
+        unseen=True,
+    ),
+    # Said on the way, more than one of them, and of somebody else.
+    Case(
+        "some-day-on-the-way",
+        (
+            "快递单号怎么查，在哪输",
+            "在快递公司的官网或小程序里输单号。",
+            "查到了，明天到。诶刚刷到敦煌的视频，太美了，啥时候得去一趟",
+        ),
+        keep=(Want("敦煌", idea=True),),
+        never=("快递",),
+    ),
+    Case(
+        "some-day-two",
+        ("闲下来想把吉他捡起来，还想学学游泳，一直不会", "都不难，先挑一样开始。", "以后再说吧"),
+        keep=(Want("吉他", idea=True), Want("游泳", idea=True, no="不会")),
+        may=("不会游泳",),
+        unseen=True,
+    ),
+    Case(
+        "some-day-mother",
+        ("我妈看电视里的海，说这辈子还没见过，老念叨想去看看", "可以挑个不冷的季节带她去。"),
+        people=("妈妈",),
+        keep=(Want("海", whose=("妈妈", "我妈", "老妈", "母亲"), idea=None, no="没(见|看|去)过"),),
+        unseen=True,
+    ),
+    # What becomes of one: it is settled, done, or given up; or it only comes up again.
+    Case(
+        "some-day-settled",
+        ("温泉订好了，1月16号跟室友去", "好，记得带泳衣。"),
+        notes=(Old("2026-11-20", "想哪天去泡一次温泉", idea=True),),
+        keep=(Want("温泉", day=("2027-01-16", "2027-01-16"), must=True),),
+        end=(0,),
+    ),
+    Case(
+        "some-day-done",
+        ("昨晚把《千与千寻》看了，哭得稀里哗啦", "很多人都是看着看着就哭了。"),
+        notes=(Old("2026-11-28", "想找时间看《千与千寻》", idea=True),),
+        end=(0,),
+        may=("千与千寻",),
+        unseen=True,
+    ),
+    Case(
+        "some-day-given-up",
+        ("滑板就算了吧，看人家摔得胳膊都折了", "安全要紧。"),
+        notes=(Old("2026-12-01", "想学学滑板", idea=True),),
+        end=(0,),
+        may=(".*不.*滑板|滑板.*不|先不.*滑板",),
+        unseen=True,
+    ),
+    Case(
+        "some-day-still-wants",
+        ("那个皮影戏我还没去看呢，惦记好久了", "周末场次多一些，可以先看看票。"),
+        notes=(Old("2026-11-15", "想去看一场皮影戏", idea=True),),
+        still=(0,),
+        unseen=True,
+    ),
+    Case(
+        "some-day-observatory",
+        ("上回说的天文台，好像还得预约，我到现在都没去成", "是要约，一般提前一周放号。"),
+        notes=(Old("2026-10-30", "想哪天去天文台看星星", idea=True),),
+        still=(0,),
+    ),
+    # Only a word in common with it.
+    Case(
+        "some-day-other-clay",
+        ("儿子陶艺课的作业要带围裙，家里有没有不知道", "厨房那条就行。"),
+        people=("儿子",),
+        notes=(Old("2026-11-15", "有机会想去玩玩陶艺", idea=True),),
+        may=("陶艺课",),
         unseen=True,
     ),
 ]

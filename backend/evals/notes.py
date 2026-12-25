@@ -7,6 +7,7 @@ talks in notes_cases.py, exactly as the background work does; no database, nothi
 - whose: it is about somebody else than it should be;
 - turned: it says the opposite: there is a 不 or 没 in it that does not belong there;
 - day: it ends on another day than it should, or at all;
+- idea: it is kept as an idea, to be forgotten in some months, and was settled, or the other way;
 - once: it keeps for good what mattered on one occasion (with a last day it does no harm);
 - extra: a note the case knows nothing of. To be read: what is true and does no harm goes into
   `may` of the case, anything else is a mistake;
@@ -14,7 +15,8 @@ talks in notes_cases.py, exactly as the background work does; no database, nothi
 - lost: a note was ended or doubted that still holds, the worst mistake;
 - stale: a note that no longer holds was left alone;
 - part: of a note that is only partly over, what still holds went as well, or the wrong part stayed;
-- still: a note stays in doubt though the user said it is as it was, or the other way round;
+- still: a note stays in doubt though the user said it is as it was, or an idea is not heard to have
+  come up again, or the other way round;
 - stays: a note just told goes after its day though it matters, or the other way round.
 
 Whether it notices all this is what tests/test_notes_eval.py is for. Numbers of before 25 December
@@ -48,6 +50,7 @@ KINDS = (
     "whose",
     "turned",
     "day",
+    "idea",
     "once",
     "extra",
     "missing",
@@ -86,6 +89,7 @@ def material(case: Case) -> Material:
                 date.fromisoformat(note.until) if note.until else None,
                 note.doubted,
                 note.told,
+                note.idea,
             )
             for n, note in enumerate(notes)
         ),
@@ -172,9 +176,9 @@ def _faults(want: Want, note: NewNote) -> list[str]:
         # “每个月调一次，下次1月14日”, and kept after that day.
         named = f"{note.until.month}月{note.until.day}日" in note.text
         day = day or (want.day is None and note.stays and named)
-    return [
-        kind for kind, bad in (("whose", not whose), ("turned", turned), ("day", not day)) if bad
-    ]
+    idea = want.idea is not None and note.idea != want.idea
+    found = {"whose": not whose, "turned": turned, "day": not day, "idea": idea}
+    return [kind for kind, bad in found.items() if bad]
 
 
 def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:

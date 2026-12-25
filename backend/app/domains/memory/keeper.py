@@ -132,6 +132,7 @@ def _gather(session: Session, kit: Kit, user_id: UUID) -> _Unread | None:
                 note.until,
                 note.doubted_at is not None,
                 bool(fresh and note.until and not note.stays and note.said_at >= fresh[0].at),
+                note.idea,
             )
             for note in known
         ),
@@ -231,8 +232,13 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
             known[ref].stays = known[ref].until is not None
     for still in outcome.still:
         note = known.get(still.note)
-        if note is not None and note.doubted_at is not None:
-            notes.still(session, unread.source(still.ref)[0], note)
+        if note is None:
+            continue
+        turn_id, at = unread.source(still.ref)
+        if note.doubted_at is not None:
+            notes.still(session, turn_id, note)
+        elif note.idea:
+            notes.came_up(note, at)
 
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
@@ -269,6 +275,7 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 about=about,
                 until=new.until,
                 stays=new.stays,
+                idea=new.idea,
                 replaces=old,
                 end_quote=(ended[new.replaces].quote or None) if old else None,
             )

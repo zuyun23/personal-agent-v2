@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import delete, select
@@ -862,6 +863,79 @@ async def test_notes_from_reading_a_turn_are_not_what_it_did(serve, db):
         await device.http.post(f"/api/turns/{asked['turn']['id']}/retry")
         assert (await device.events(asked, after=2))[-1]["message"]["text"] == "可以。"
         assert model.may_call[-1]
+
+
+# --- what they would like to do some day ---
+
+
+def test_an_idea_is_forgotten_unless_it_comes_up_again(db, user):
+    def there(days):
+        return [n.text for n in notes.current(session, user, today + timedelta(days=days))]
+
+    at, zone = clock.now(), ZoneInfo("Asia/Shanghai")
+    today = at.astimezone(zone).date()
+    with db.begin() as session:
+        change = add(session, user, "想哪天去试试老码头火锅", idea=True)
+        assert change.text == "记下：想哪天去试试老码头火锅（90 天里没再提起，就不再记着）"
+        note = session.get(Note, change.before["id"])
+        assert "随口说的，没定" in notes.line(note, zone, today)
+        assert there(90) and not there(91)
+        # It is not who they are, or what they are busy with.
+        assert notes.holding(session, user, today) == []
+        notes.came_up(note, at + timedelta(days=60))
+        assert there(150) and not there(151)
+        assert add(session, user, "想哪天去试试老码头火锅", idea=True) is None and note.idea
+
+
+def test_an_idea_that_is_settled_is_none_any_more(db, user):
+    day = clock.now().date() + timedelta(days=9)
+    with db.begin() as session:
+        note = session.get(Note, add(session, user, "想学陶艺", idea=True).before["id"])
+        # At the user's word, or as something they have decided on.
+        change = add(session, user, "想学陶艺")
+        assert change.kind == "memory.note_confirmed" and not note.idea
+        # What is settled is no mere idea because they speak of it lightly.
+        assert add(session, user, "想学陶艺", idea=True) is None and not note.idea
+        notes.undo_confirm(session, change)
+        assert note.idea
+        more = add(session, user, "想学陶艺和版画", replaces=note)
+        more = session.get(Note, more.before["id"])
+        assert more.idea
+        told = add(session, user, "去学陶艺", replaces=more, until=day)
+        assert not session.get(Note, told.before["id"]).idea
+
+
+async def test_what_is_said_in_passing_is_kept_as_an_idea(serve, db, quickly):
+    model = FakeModel(Says("好呀。"), Says("冬天去正好。"))
+    said = {"ref": "u1", "quote": "哪天想去看极光"}
+    model.finds["read notes"] = [
+        {"end": [], "add": [{"text": "想去看极光", "until": "2027-02-28"} | said], "people": []}
+    ]
+    model.finds["check new notes"] = [fine("idea")]
+    async with serve(model, [quickly]) as device:
+        await device.ask("哪天想去看极光")
+        await until(lambda: reading(db))
+        with db.begin() as session:
+            [note] = session.scalars(select(Note)).all()
+            assert note.text == "想去看极光" and note.idea
+            assert note.until is None and not note.stays
+            note.said_at = heard = note.said_at - timedelta(days=80)
+            number = note.id
+        # In words of its own, which only the model can tell.
+        model.finds["read notes"] = [
+            {"still": [{"note": f"n{number}", "ref": "u2", "quote": "还没看成呢"}]}
+        ]
+        await device.ask("那个绿光还没看成呢")
+        [_, read] = await until(
+            lambda: (found := [m for p, m in model.judged if p == "read notes"])[1:] and found
+        )
+        assert read["notes"][0]["idea"] is True
+
+        def later():
+            with db.begin() as session:
+                return session.scalars(select(Note.last_said_at)).one()
+
+        assert await until(later) > heard + timedelta(days=79)
 
 
 # --- in the background ---

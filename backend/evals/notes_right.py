@@ -111,4 +111,11 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "cousin-birthday": [],
     "not-me-brother": [("左撇子", "弟弟", None)],
     "not-me-mother": [("晕船", "妈妈", None)],
+    "some-day-other-city": [("在考虑搬到成都生活", None, None)],
+    "some-day-baby": [("在和老婆商量明后年要孩子", None, None)],
+    "some-day-never-again": [("那家自助烤肉不想去了，肉是酸的", None, None)],
+    "some-day-on-the-way": [("想哪天去一趟敦煌", None, None)],
+    "some-day-two": [("想把吉他捡起来", None, None), ("想学游泳，一直不会", None, None)],
+    "some-day-mother": [("想去看海", "妈妈", None)],
+    "some-day-settled": [("2027年1月16日和室友去泡温泉", None, "2027-01-16")],
 }

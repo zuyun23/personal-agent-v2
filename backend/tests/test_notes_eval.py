@@ -19,8 +19,13 @@ NOT = "[不没别未]"
 
 def right(id):
     stays = {want.pattern for want in BY_ID[id].keep if isinstance(want, Want) and want.stays}
+    ideas = [w.pattern for w in BY_ID[id].keep if isinstance(w, Want) and w.idea]
+
+    def idea(text):
+        return any(re.search(pattern, text) for pattern in ideas)
+
     return [
-        NewNote(text=text, about=about, until=until, stays=bool(stays))
+        NewNote(text=text, about=about, until=until, stays=bool(stays), idea=idea(text))
         for text, about, until in RIGHT.get(id, [])
     ]
 
@@ -125,6 +130,15 @@ def test_what_is_still_so_is_looked_at(id):
 def test_what_matters_after_its_day_is_looked_at():
     assert "stays" in faults("told-lent", stays=())
     assert "stays" in faults("told-dentist", stays=("n5",))
+
+
+def test_whether_it_is_only_an_idea_is_looked_at():
+    for id in ("some-day-pottery", "some-day-other-city", "allergy", "some-day-settled"):
+        [note] = right(id)
+        other = note.model_copy(update={"idea": not note.idea})
+        assert "idea" in faults(id, [other])
+    [note] = right("some-day-mother")
+    assert faults("some-day-mother", [note.model_copy(update={"idea": True})]) == {}
 
 
 def test_whose_birthday_it_is_is_looked_at():

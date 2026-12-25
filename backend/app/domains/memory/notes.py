@@ -30,6 +30,8 @@ from app.kernel.things import Thing
 # After its last day a note that does not stay is still shown, as something to ask about, for as
 # long as it was about the future, within these limits.
 AFTER_AT_LEAST, AFTER_AT_MOST = timedelta(days=30), timedelta(days=180)
+# How long something said in passing is kept, from the last time it came up.
+IDEA_LASTS = timedelta(days=90)
 # Some 430 notes, which is years.
 BRIEF_CHARS = 16_000
 # When not all fit: at most this much for what does harm when forgotten, and for what the
@@ -61,11 +63,13 @@ def current(session: Session, user_id: UUID, today: date) -> list[Note]:
     rows = session.scalars(
         select(Note).where(Note.user_id == user_id, Note.ended_at.is_(None)).order_by(Note.id)
     )
-    return [
-        note
-        for note in rows
-        if note.until is None or note.stays or today <= _last_shown(note, zone)
-    ]
+    return [note for note in rows if _lasts(note, zone, today)]
+
+
+def _lasts(note: Note, zone: ZoneInfo, today: date) -> bool:
+    if note.idea:
+        return today <= _heard(note).astimezone(zone).date() + IDEA_LASTS
+    return note.until is None or note.stays or today <= _last_shown(note, zone)
 
 
 def _zone(session: Session, user_id: UUID) -> ZoneInfo:
@@ -77,11 +81,11 @@ def _today(session: Session, user_id: UUID) -> date:
 
 
 def holding(session: Session, user_id: UUID, today: date) -> list[Note]:
-    """Those of them there is no question about."""
+    """Those of them there is no question about: that hold, and are settled."""
     return [
         note
         for note in current(session, user_id, today)
-        if note.doubted_at is None and (note.until is None or today <= note.until)
+        if note.doubted_at is None and not note.idea and (note.until is None or today <= note.until)
     ]
 
 
@@ -124,12 +128,14 @@ def add(
     about: str | None = None,
     until: date | None = None,
     stays: bool | None = None,
+    idea: bool | None = None,
     replaces: Note | None = None,
     end_quote: str | None = None,
 ) -> Change | None:
     """Keep a note, in place of another one if it changes that. None when it is kept already
     and stays as it is. `stays`: whether it is kept after its day; not said, it is as with the
-    one it replaces. `end_quote`: the words that ended that one, when they are not `quote`."""
+    one it replaces. `idea`: nothing is settled; not said, it is one as long as the one it
+    replaces is and it has no day. `end_quote`: the words that ended that one, when they are not `quote`."""
     end_quote = quote if end_quote is None else end_quote
     text = " ".join(text.split()).rstrip("。")
     if not text or len(text) > NOTE:
@@ -142,6 +148,9 @@ def add(
     person = people.find(session, user_id, who)
     if replaces is not None and stays is None:
         stays = replaces.stays
+    if idea is None:
+        idea = replaces is not None and replaces.idea
+    idea = idea and until is None
     says = _says(session, user_id)
     this = says(text if person or who in text or who in people.NOBODY else who + text, person)
     for other in current(session, user_id, _today(session, user_id)):
@@ -149,7 +158,7 @@ def add(
             continue
         other.last_said_at = max(said_at, _heard(other))
         if other is not replaces:
-            confirmed = _confirm(session, turn_id, other, until, stays)
+            confirmed = _confirm(session, turn_id, other, until, stays, idea)
             if replaces is None:
                 return confirmed
             alike = says(replaces.text, replaces.person_id) == this
@@ -163,7 +172,7 @@ def add(
                 by=other,
             )
         if until == other.until:
-            return _confirm(session, turn_id, other, until, stays)
+            return _confirm(session, turn_id, other, until, stays, idea)
     person = person or people.someone(session, user_id, about)
     note = Note(
         user_id=user_id,
@@ -173,6 +182,7 @@ def add(
         said_at=said_at,
         until=until,
         stays=bool(stays and until),
+        idea=idea,
     )
     session.add(note)
     session.flush()
@@ -189,6 +199,8 @@ def add(
         elif replaces.text == text:
             words = f"改了：{text}，{_by_when(replaces.until)} → {_by_when(until)}"
         before = {"id": note.id, "replaced": replaces.id}
+    if idea:
+        words += f"（{IDEA_LASTS.days} 天里没再提起，就不再记着）"
     return record(session, user_id, turn_id, "memory.note", _subject(note), words, before)
 
 
@@ -278,18 +290,21 @@ def _confirm(
     note: Note,
     until: date | None = None,
     stays: bool | None = None,
+    idea: bool | None = None,
 ) -> Change | None:
     until = until or note.until
     stays = bool(until) and (note.stays or bool(stays))
-    if note.doubted_at is None and (until, stays) == (note.until, note.stays):
+    idea = note.idea and idea is not False
+    if note.doubted_at is None and (until, stays, idea) == (note.until, note.stays, note.idea):
         return None
     before = {
         "id": note.id,
         "doubted_at": note.doubted_at.isoformat() if note.doubted_at else None,
         "until": note.until.isoformat() if note.until else None,
         "stays": note.stays,
+        "idea": note.idea,
     }
-    note.doubted_at, note.until, note.stays = None, until, stays
+    note.doubted_at, note.until, note.stays, note.idea = None, until, stays, idea
     on = f"（{_by_when(until)}）" if until else ""
     return record(
         session,
@@ -408,6 +423,7 @@ def undo_confirm(session: Session, change: Change) -> None:
     note.doubted_at = datetime.fromisoformat(before["doubted_at"]) if before["doubted_at"] else None
     note.until = date.fromisoformat(before["until"]) if before["until"] else None
     note.stays = before.get("stays", note.stays)
+    note.idea = before.get("idea", note.idea)
 
 
 def _noted(session: Session, change: Change, which: str) -> Note:
@@ -419,7 +435,7 @@ def _noted(session: Session, change: Change, which: str) -> Note:
 
 def line(note: Note, zone: ZoneInfo, today: date) -> str:
     said = dates.written(note.said_at.astimezone(zone).date())
-    more = f"{said}说的"
+    more = f"{said}随口说的，没定" if note.idea else f"{said}说的"
     if note.until is not None and today > note.until:
         more += f"；{dates.written(note.until)}已经过了，后来怎样不知道"
     if note.doubted_at is not None:
@@ -435,7 +451,11 @@ def heard_again(rows: Sequence[Note], said: str, at: datetime) -> None:
     """The user came back to some of these by themselves, so they count as new. Only the user's
     words do that: going by what the assistant uses, what is shown would be shown ever more."""
     for i in speaks_of(said, [note.text for note in rows]):
-        rows[i].last_said_at = max(at, _heard(rows[i]))
+        came_up(rows[i], at)
+
+
+def came_up(note: Note, at: datetime) -> None:
+    note.last_said_at = max(at, _heard(note))
 
 
 def shown(

@@ -111,14 +111,17 @@ class Note(Base):
     # The user's own words it rests on.
     quote: Mapped[str] = mapped_column(String(QUOTE), default="")
     said_at: Mapped[datetime]
-    # When it was told once more. Only for what is shown first: whether later words can end the
-    # note, and how long it is shown after its day, goes by when it was made.
+    # When it was told once more. For what is shown first, and how long an idea is kept: whether
+    # later words can end the note, and how long it is shown after its day, goes by when it was made.
     last_said_at: Mapped[datetime | None]
     # For something with a time: its last day.
     until: Mapped[date | None]
     # That day is when something is due, not when the note has served its purpose: money that was
     # lent is still lent after it.
     stays: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # Said in passing: they would like to do it some day, and nothing is settled. Forgotten when it
+    # does not come up again.
+    idea: Mapped[bool] = mapped_column(default=False, server_default=false())
     # Something happened that makes it likely, but not certain, that it no longer holds.
     doubted_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]

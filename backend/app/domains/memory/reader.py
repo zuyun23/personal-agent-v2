@@ -10,7 +10,8 @@ subject:
 - a detail only the assistant said, or nobody, is not kept;
 - a note that differs from what is on record is not kept, unless the user said it changed;
 - arrangements for one occasion are not kept, but what is settled in something that takes months
-  is, and an event only until its day.
+  is, and an event only until its day;
+- what they would like to do some day is kept, but as no more than that.
 """
 
 import asyncio
@@ -68,6 +69,7 @@ class Kept:
     # Noted in this very piece of the chat, at the user's word, with a last day. Whether it matters
     # after that day as well nobody has asked yet.
     told: bool = False
+    idea: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,8 @@ class NewNote(BaseModel):
     replaces: str | None = None
     # Whether it matters after that day as well. Found by the check, not said by the first step.
     stays: bool = False
+    # Whether it is only something they would like to do some day. Found by the check, too.
+    idea: bool = False
 
 
 class NewDay(BaseModel):
@@ -177,7 +181,7 @@ class Ending(BaseModel):
 
 
 class Still(BaseModel):
-    """What was in doubt is as it was, the user says."""
+    """What was in doubt is as it was, the user says; or they came back to an idea of theirs."""
 
     note: str
     ref: str = ""
@@ -291,6 +295,7 @@ def _as_data(material: Material) -> dict[str, Any]:
             | ({"about": n.about} if n.about else {})
             | ({"until": n.until} if n.until else {})
             | ({"doubted": True} if n.doubted else {})
+            | ({"idea": True} if n.idea else {})
             for n in material.notes
         ],
         "before": [_passage(p) for p in material.before],
@@ -356,12 +361,12 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
                 day.lunar = day.lunar or bool(re.search("[农阴]历", day.what))
                 day.what = "生日"
     people = [p for p in found.people if p.in_words() and real(p)]
-    doubted = {n.ref for n in material.notes if n.doubted} - {e.note for e in end}
+    open_ = {n.ref for n in material.notes if n.doubted or n.idea} - {e.note for e in end}
     # Not made anew: that would look at the shape of everything once more.
     return found.model_copy(
         update={
             "end": end,
-            "still": [s for s in found.still if s.note in doubted and real(s)],
+            "still": [s for s in found.still if s.note in open_ and real(s)],
             "add": add,
             "people": people,
             "over": [o for o in found.over if real(o)],
@@ -516,6 +521,8 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     if _sound(finding, material):
         if finding.use == "lasting":
             return note.model_copy(update={"stays": True})
+        if finding.use == "idea":  # A day it had would be a guess: nothing is settled.
+            return note.model_copy(update={"idea": True, "until": None})
         if finding.use in ("plan", "part"):
             return note.model_copy(update={"until": finding.until or note.until})
         if finding.use == "event":
@@ -531,5 +538,10 @@ def _allowed(note: NewNote, finding: _Finding, material: Material) -> NewNote | 
     ):
         return None
     # The day it ended may have been the very thing that was wrong.
-    more = {"until": finding.until, "stays": finding.use == "lasting"}
+    idea = finding.use == "idea"
+    more = {
+        "until": None if idea else finding.until,
+        "stays": finding.use == "lasting",
+        "idea": idea,
+    }
     return note.model_copy(update={"text": fixed} | more)
