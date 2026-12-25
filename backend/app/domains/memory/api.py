@@ -93,7 +93,8 @@ def _write(me: Me, db: Database, hub: News, do: Callable[[Session], Change]) -> 
 @router.delete("/notes/{ref}")
 def end_note(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
     def do(session: Session) -> Change:
-        return notes.end(session, me.user_id, None, notes.by_ref(session, me.user_id, ref))
+        note = notes.by_ref(session, me.user_id, ref)
+        return notes.end(session, me.user_id, None, note, by_hand=True)
 
     return _write(me, db, hub, do)
 

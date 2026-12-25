@@ -530,6 +530,39 @@ def test_nothing_changes_without_a_receipt(db, user):
         assert note.doubted_at is not None and note.until is None
 
 
+def ending(session, change, which="id"):
+    note = session.get(Note, change.before[which])
+    return note.ended_as, note.replaced_by, note.end_quote
+
+
+def test_why_a_note_ended_is_kept_when_it_is_known(db, user):
+    with db.begin() as session:
+        people.introduce(session, user, None, "阿青", "老婆")
+        home = add(session, user, "住在东湖路")
+        first = session.get(Note, home.before["id"])
+        moved = add(session, user, "住在南山", quote="我搬到南山了", replaces=first)
+        # Moved or put right: that is not known.
+        assert ending(session, home) == (None, moved.before["id"], "我搬到南山了")
+        changes.undo(session, user, moved.id, UNDO)
+        assert ending(session, home) == (None, None, "")
+        assert ending(session, moved) == ("undone", None, "")
+
+        cold = add(session, user, "怕冷")
+        hers = add(
+            session, user, "怕冷", about="阿青", replaces=session.get(Note, cold.before["id"])
+        )
+        assert ending(session, cold)[:2] == ("wrong", hers.before["id"])
+
+        tea, green = add(session, user, "爱喝茶"), add(session, user, "爱喝绿茶")
+        add(session, user, "爱喝绿茶", replaces=session.get(Note, tea.before["id"]))
+        assert ending(session, tea)[:2] == ("merged", green.before["id"])
+
+        struck = notes.end(session, user, None, session.get(Note, green.before["id"]), by_hand=True)
+        assert ending(session, green) == ("removed", None, "")
+        changes.undo(session, user, struck.id, UNDO)
+        assert ending(session, green) == (None, None, "")
+
+
 def test_the_same_again_is_kept_once_and_ends_what_it_replaces(db, user):
     with db.begin() as session:
         one = session.get(Note, add(session, user, "在星海上班").before["id"])
@@ -973,6 +1006,32 @@ async def test_what_was_undone_is_not_done_again(serve, db, monkeypatch, quickly
         assert model.judged[0][1]["taken_back"] == ["记下：不吃香菜"]
     with db.begin() as session:
         assert texts(session, session.scalar(select(User.id))) == []
+
+
+@pytest.mark.parametrize(("again", "left"), [(None, []), ("说错了，我真的不吃香菜", ["不吃香菜"])])
+async def test_what_is_to_be_forgotten_is_not_noted_from_those_words(
+    serve, db, quickly, monkeypatch, again, left
+):
+    monkeypatch.setattr(keeper, "QUIET", timedelta(seconds=30))
+    async with serve(model := FakeModel(), [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            note = add(session, user, "不吃香菜").before["id"]
+        forget = "忘掉我不吃香菜这件事"
+        model.script += [Says("", call("update_notes", {"end": [f"n{note}"]})), Says("好。")]
+        await device.ask(forget)
+        if again:
+            model.script.append(Says("明白。"))
+            await device.ask(again)
+        ref, quote = ("u2", again) if again else ("u1", forget)
+        model.finds["read notes"] = [{"add": [{"text": "不吃香菜", "ref": ref, "quote": quote}]}]
+        model.finds["check new notes"] = [fine()]
+        monkeypatch.setattr(keeper, "QUIET", timedelta(0))
+        await until(lambda: reading(db))
+    with db.begin() as session:
+        assert texts(session, user) == left
+        assert session.get(Note, note).end_quote == forget
 
 
 async def test_a_model_that_is_away_loses_nothing(serve, db, quickly, monkeypatch):

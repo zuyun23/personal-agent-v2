@@ -9,7 +9,8 @@ from alembic import command
 from app.accounts import service as accounts
 from app.core.dates import Yearly
 from app.core.db import Base
-from app.domains.memory import people
+from app.domains.memory import notes, people
+from app.domains.memory.models import Note
 from app.domains.money import bill_files, bills, book, notices
 from app.domains.money.models import CHINA, Entry
 from app.domains.money.notices import Told
@@ -100,3 +101,19 @@ def test_those_who_were_the_user_become_the_user(db, database_url):
             "我（用户自己）生日3月6日",
             "阿青（老婆）",
         ]
+
+
+def test_notes_live_through_the_version_without_reasons(db, database_url):
+    with db.begin() as session:
+        user = accounts.add_user(session, "小林").id
+        change = notes.add(session, user, None, "爱喝茶", said_at=NOON)
+        note = session.get(Note, change.before["id"])
+        notes.end(session, user, None, note, by_hand=True)
+    config = Config("alembic.ini")
+    config.attributes["url"] = database_url
+    command.downgrade(config, "0014")
+    command.upgrade(config, "head")
+    with db.begin() as session:
+        note = session.scalars(select(Note)).one()
+        # Not known any more, which is never shown as something that was so.
+        assert note.ended_at is not None and (note.ended_as, note.end_quote) == (None, "")

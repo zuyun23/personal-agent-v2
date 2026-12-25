@@ -21,6 +21,13 @@ from app.core.db import Base
 
 NAME, WHAT, NOTE, QUOTE = 40, 20, 200, 500
 
+# Why a note ended. Only what is known for sure is stored: what the user no longer wants to see
+# must not come back as something that was so once.
+REMOVED = "removed"  # The user struck it out on a page.
+UNDONE = "undone"  # The user took it back.
+WRONG = "wrong"  # It was never so: it was about somebody else.
+MERGED = "merged"  # Another note says the same.
+
 
 class Person(Base):
     """Someone in the user's life: what the user calls them and how they are related."""
@@ -113,6 +120,11 @@ class Note(Base):
     # Something happened that makes it likely, but not certain, that it no longer holds.
     doubted_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]
+    # One of the above. None: it is not known whether it changed, was wrong or is to be forgotten.
+    ended_as: Mapped[str | None] = mapped_column(String(12))
+    # The note that took its place, and the user's words that ended it.
+    replaced_by: Mapped[int | None] = mapped_column(BigInteger)
+    end_quote: Mapped[str] = mapped_column(String(QUOTE), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 

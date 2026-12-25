@@ -1,7 +1,7 @@
 """The notes themselves: keeping, changing and ending them, each with a receipt."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -14,7 +14,16 @@ from app.core import dates
 from app.core.clock import now
 from app.core.errors import NotDone
 from app.domains.memory import people
-from app.domains.memory.models import NOTE, QUOTE, Note, Person
+from app.domains.memory.models import (
+    MERGED,
+    NOTE,
+    QUOTE,
+    REMOVED,
+    UNDONE,
+    WRONG,
+    Note,
+    Person,
+)
 from app.kernel.changes import Change, record
 from app.kernel.domain import Asking
 from app.kernel.things import Thing
@@ -141,7 +150,9 @@ def add(
             continue
         if other is not replaces:
             confirmed = _confirm(session, turn_id, other, until, stays)
-            return end(session, user_id, turn_id, replaces) if replaces else confirmed
+            if replaces is None:
+                return confirmed
+            return end(session, user_id, turn_id, replaces, quote=quote, merged_into=other)
         if until == other.until:
             return _confirm(session, turn_id, other, until, stays)
     person = person or people.someone(session, user_id, about)
@@ -161,9 +172,10 @@ def add(
     if replaces is None:
         words, before = f"记下：{whose}{text}", {"id": note.id}
     else:
-        replaces.ended_at = now()
+        _close(replaces, quote=quote, by=note)
         words = f"改了：{replaces.text} → {text}"
         if replaces.text == text and replaces.person_id != note.person_id:
+            replaces.ended_as = WRONG
             was = session.get(Person, replaces.person_id) if replaces.person_id else None
             words = f"改了：{text}，说的不是{_name(was)}，是{_name(person)}"
         elif replaces.text == text:
@@ -251,8 +263,28 @@ def still(session: Session, turn_id: UUID | None, note: Note) -> Change:
     return change
 
 
-def end(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change:
+def _close(note: Note, how: str | None = None, quote: str = "", by: Note | None = None) -> None:
     note.ended_at = now()
+    note.ended_as, note.end_quote = how, quote[:QUOTE]
+    note.replaced_by = by.id if by else None
+
+
+def _reopen(note: Note) -> None:
+    note.ended_at = note.ended_as = note.replaced_by = None
+    note.end_quote = ""
+
+
+def end(
+    session: Session,
+    user_id: UUID,
+    turn_id: UUID | None,
+    note: Note,
+    *,
+    quote: str = "",
+    merged_into: Note | None = None,
+    by_hand: bool = False,
+) -> Change:
+    _close(note, MERGED if merged_into else REMOVED if by_hand else None, quote, merged_into)
     return record(
         session,
         user_id,
@@ -262,6 +294,18 @@ def end(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Ch
         f"不再记着：{note.text}",
         {"id": note.id},
     )
+
+
+def ended_in(session: Session, user_id: UUID, turn_ids: Sequence[UUID]) -> list[tuple[UUID, str]]:
+    """What was ended, and not replaced, in these turns, and still is."""
+    rows = session.execute(
+        select(Change.turn_id, Note.text)
+        .join(Note, Note.id == Change.before["id"].as_integer())
+        .where(Change.user_id == user_id, Change.turn_id.in_(turn_ids))
+        .where(Change.kind == "memory.note_ended", Change.undone_at.is_(None))
+        .where(Note.ended_as.is_(None))
+    )
+    return [(turn_id, text) for turn_id, text in rows]
 
 
 def doubt(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change | None:
@@ -281,13 +325,14 @@ def doubt(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> 
 
 def undo_add(session: Session, change: Change) -> None:
     note = _noted(session, change, "id")
-    note.ended_at = note.ended_at or now()
+    if note.ended_at is None:
+        _close(note, UNDONE)
     if "replaced" in change.before:
-        _noted(session, change, "replaced").ended_at = None
+        _reopen(_noted(session, change, "replaced"))
 
 
 def undo_end(session: Session, change: Change) -> None:
-    _noted(session, change, "id").ended_at = None
+    _reopen(_noted(session, change, "id"))
 
 
 def undo_doubt(session: Session, change: Change) -> None:

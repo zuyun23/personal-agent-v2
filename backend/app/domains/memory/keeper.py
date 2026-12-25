@@ -28,6 +28,7 @@ from app.domains.memory.models import Person, Reading
 from app.domains.memory.reader import (
     Kept,
     Material,
+    NewNote,
     NewPerson,
     Outcome,
     Passage,
@@ -200,6 +201,18 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
     def refused(text: str) -> bool:
         return any(notes.same(text) in what for what in undone)
 
+    # “忘掉我对花生过敏” says that they are allergic, too: it must not be noted from there again.
+    # Said once more after that, it is.
+    ats = {turn_id: at for turn_id, at in unread.said.values()}
+    ended_in = [
+        (notes.same(text), ats[turn_id])
+        for turn_id, text in notes.ended_in(session, unread.user_id, tuple(ats))
+    ]
+
+    def forgotten(new: NewNote) -> bool:
+        said = unread.source(new.ref)[1]
+        return any(notes.same(new.text) == what and said <= at for what, at in ended_in)
+
     # Only notes that still say what the model saw.
     known = {
         ref: note
@@ -218,7 +231,7 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
 
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
-    fresh = [new for new in outcome.add if not refused(new.text)]
+    fresh = [new for new in outcome.add if not refused(new.text) and not forgotten(new)]
     ending = [
         e
         for e in settled(outcome.end, fresh)
@@ -245,8 +258,11 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
     for e in ending:
         note = known.pop(e.note, None)
         if note is not None:
-            how = notes.end if e.state == "ended" else notes.doubt
-            how(session, unread.user_id, unread.source(e.ref)[0], note)
+            turn_id = unread.source(e.ref)[0]
+            if e.state == "ended":
+                notes.end(session, unread.user_id, turn_id, note, quote=e.quote or "")
+            else:
+                notes.doubt(session, unread.user_id, turn_id, note)
 
 
 def _keep_person(session: Session, unread: _Unread, new: NewPerson) -> None:

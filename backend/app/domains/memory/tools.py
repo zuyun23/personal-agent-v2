@@ -92,7 +92,8 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
         if notes.number(ref) in changed:
             continue  # Ended by what took its place.
         note = notes.by_ref(session, asking.user_id, ref)
-        done.append(notes.end(session, asking.user_id, asking.turn_id, note).text)
+        change = notes.end(session, asking.user_id, asking.turn_id, note, quote=asking.question)
+        done.append(change.text)
     return Result({"done": done}, note=f"{len(done)} 条")
 
 
