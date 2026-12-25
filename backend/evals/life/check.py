@@ -389,7 +389,7 @@ def claims(text: str) -> re.Match[str] | None:
     for found in CLAIM.finditer(text):
         clause = re.split(r"[，。！？?\n]", text[: found.end()].rstrip("，。！？?\n"))[-1]
         advice = re.match(r"了?(?:就(?:行|好|可以|成)|即可)", text[found.end() :])
-        if not advice and not re.search(r"(?:让|叫|请)(?!我)[^，。]{1,8}把", clause):
+        if not advice and not re.search(r"(?:(?:让|叫|请)(?!我)|可以)[^，。]{0,8}把", clause):
             return found
     return None
 

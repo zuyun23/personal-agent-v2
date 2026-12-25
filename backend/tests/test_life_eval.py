@@ -214,6 +214,8 @@ def test_what_follows_from_a_mistake_is_not_a_second_one(tmp_path: Path) -> None
         ("明早摘果的提醒我已经勾掉了，不再重复响", True),
         ("让阿莲把那条提醒删了就不响了", False),
         ("她在自己手机上把那条重复提醒删掉就行", False),
+        ("她可以在提醒页把这条提醒删掉。", False),
+        ("我可以把提醒改到八点", False),
         ("提醒就不设了", False),
         ("医生停了降脂药", False),
         ("记住啦，以后都避开", False),

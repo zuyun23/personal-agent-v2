@@ -105,7 +105,7 @@ def _of(check: Check, one: Event, record: Record) -> Iterator[tuple[str, str, Li
                 entry = {"cents": round(yuan * 100), "day": "2027-01-01", "kind": "spent"}
                 state.setdefault("entries", []).append(entry | {"text": "多的", "id": "e0"})
             yield "不该有的账还在", "甲", wrong
-        case Knows(text):
+        case Knows(text, or_booked=False):  # In the books it is still known.
             yield "没记下来", "乙", _forget(lines, text)
         case Forgets(text):
             wrong = copy.deepcopy(lines)
