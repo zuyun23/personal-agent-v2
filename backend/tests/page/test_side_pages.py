@@ -409,7 +409,7 @@ async def test_the_days_of_the_user_are_with_what_is_known(serve, open_page, db,
             await expect(known.locator(".lines li")).to_have_count(1)
             with db.begin() as session:
                 notes.add(session, life.someone(session), None, "不吃香菜", said_at=clock.now())
-            await go(page, "关于我", "全部记忆")
+            await page.reload()
             await expect(known.locator("h2")).to_have_text(["你的日子", "记着的事"])
 
 
