@@ -50,7 +50,7 @@ ALOUD = re.compile(
 )
 CHINESE = re.compile(r"[\u4e00-\u9fff]")
 NOTHING_DONE = """\
-（系统核对，对方看不到）你刚才的回复说记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
+（系统核对，对方看不到）你刚才的回复像是已经记下、改好或设好了什么，可是这一轮没有做成任何改动，实际上什么都没有变。
 对方这条消息要你记、改、设的事如果还没做，现在就调用工具做掉，不用再写回复。如果你说的是以前就做好的，或者没有什么要做，只回两个字：没有。"""
 HALF_DONE = """\
 （系统核对，对方看不到）这一轮做成了别的改动，可是 {tools} 一个都没有做成。
@@ -208,10 +208,15 @@ class _Engine:
         could = any(tool.changes for tool in self._tools.values())
         if not could or answer.finish == "length":
             return None
+        called_for = dict.fromkeys(t.called_for for t in self._tools.values() if t.called_for)
         if not any(self._changes(self._transcript)):
-            return NOTHING_DONE if CLAIM.search(answer.text) else None
+            # “好了，周五九点提醒你” is no claim by its words. With a question it waits for more.
+            forgot = not re.search("[？?]", answer.text) and any(
+                due(self._asking.question, answer.text) for due in called_for
+            )
+            return NOTHING_DONE if forgot or CLAIM.search(answer.text) else None
         # Of two things asked for in one sentence it did one, and mostly it says both.
-        for due in dict.fromkeys(t.called_for for t in self._tools.values() if t.called_for):
+        for due in called_for:
             names = [name for name, tool in self._tools.items() if tool.called_for is due]
             tried = self._changes(self._transcript, names)
             # Tried in vain it is not forgotten: then only an answer that says otherwise counts.

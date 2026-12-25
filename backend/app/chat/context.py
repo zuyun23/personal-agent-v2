@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from app.chat.pictures import named
 from app.chat.prompt import system_prompt
 from app.chat.store import Line, Work
+from app.core import moving_days
 from app.core.dates import WEEKDAYS
 
 # Messages read back from the chat, and the most text taken from them.
@@ -33,7 +34,11 @@ def messages(
         done = "\n".join(f"- {text}" for text in work.already_done)
         known += f"\n\n这条消息已经做好了这些：\n{done}\n"
         known += "现在不能再做别的，只告诉对方做好了什么、什么没做。"
-    known = f"{calendar(work.question.at.astimezone(zone).date())}\n\n{known}".strip()
+    today = work.question.at.astimezone(zone).date()
+    # “提前两天喊我” comes after the day itself.
+    asked = [line.text for line in lines if line.role != "assistant"][-2:]
+    days = [calendar(today), moving_days.told("\n".join(asked), today)]
+    known = "\n\n".join(filter(None, [*days, known]))
     return [system, *marked[:-1], {"role": "system", "content": known}, marked[-1]]
 
 

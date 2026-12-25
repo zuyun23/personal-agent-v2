@@ -37,7 +37,7 @@ class Yearly:
         """The next time. 29 February is the 28th in other years."""
         if self.lunar:
             first = Solar.fromYmd(start.year, start.month, start.day).getLunar().getYear() - 1
-            found = (_solar(year, self.month, self.day) for year in range(first, first + 4))
+            found = (lunar_date(year, self.month, self.day) for year in range(first, first + 4))
         else:
             found = (
                 date(year, self.month, min(self.day, calendar.monthrange(year, self.month)[1]))
@@ -57,10 +57,18 @@ class Yearly:
         return f"{before}农历{MONTHS[self.month - 1]}月{text}"
 
 
-def _solar(year: int, month: int, day: int) -> date:
+def lunar_date(year: int, month: int, day: int) -> date:
     days = LunarMonth.fromYm(year, month).getDayCount()
     solar = Lunar.fromYmd(year, month, min(day, days)).getSolar()
     return date(solar.getYear(), solar.getMonth(), solar.getDay())
+
+
+def solar_term(name: str, year: int) -> date:
+    """清明, 冬至 and so on: they move by a day from year to year."""
+    # The table goes from one winter to the next, and the second 冬至 has a name of its own.
+    name = "DONG_ZHI" if name == "冬至" else name
+    found = Solar.fromYmd(year, 3, 1).getLunar().getJieQiTable()[name]
+    return date(found.getYear(), found.getMonth(), found.getDay())
 
 
 def away(when: date, today: date) -> str:

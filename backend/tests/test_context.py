@@ -11,13 +11,13 @@ def line(role, text, **ago) -> Line:
     return Line(role, text, NOW - timedelta(**ago))
 
 
-def test_the_model_knows_when_each_message_was_sent():
-    work = Work(
+def work_on(question: Line, earlier: list[Line]) -> Work:
+    return Work(
         turn_id=uuid4(),
         user_id=uuid4(),
         timezone="Asia/Shanghai",
-        question=Line("user", "那明天呢", NOW),
-        earlier=[line("user", "今天冷吗", minutes=9), line("assistant", "挺冷的。", minutes=8)],
+        question=question,
+        earlier=earlier,
         transcript=[],
         steps=[],
         usage=[],
@@ -25,6 +25,11 @@ def test_the_model_knows_when_each_message_was_sent():
         last_event=0,
         already_done=[],
     )
+
+
+def test_the_model_knows_when_each_message_was_sent():
+    earlier = [line("user", "今天冷吗", minutes=9), line("assistant", "挺冷的。", minutes=8)]
+    work = work_on(Line("user", "那明天呢", NOW), earlier)
     system, *rest = context.messages(work, ["搜网页"])
     beside = rest.pop(-2)
     assert beside["role"] == "system" and beside["content"].startswith("［日历］")
@@ -45,6 +50,24 @@ def test_a_calendar_of_three_weeks():
     assert lines[4] == "今天是2026年12月23日。"
     # On a Sunday the week is not over yet.
     assert "这周：一 12月21日" in context.calendar(date(2026, 12, 27))
+
+
+def test_days_that_move_are_told_below_the_calendar():
+    """Also when the wish comes one message after the day, and not for what the model said."""
+    at = datetime(2027, 4, 2, 12, tzinfo=UTC)
+    talk = [
+        Line("user", "清明去上坟", at - timedelta(minutes=2)),
+        Line("assistant", "好的，中秋也去吗？", at - timedelta(minutes=1)),
+    ]
+
+    def known(earlier, said):
+        work = work_on(Line("user", said, at), earlier)
+        return context.messages(work, [], known="［提醒］")[-2]["content"]
+
+    told = known(talk, "提前两天喊我")
+    assert "下一次是2027年4月5日" in told and "中秋" not in told
+    assert told.index("［日历］") < told.index("清明") < told.index("［提醒］")
+    assert "［这些日子是公历哪天］" not in known([], "提前两天喊我")
 
 
 def test_only_the_end_of_an_earlier_talk_is_kept():

@@ -583,6 +583,19 @@ async def test_one_of_two_things_that_could_not_be_done(serve):
         assert text.startswith(claims) and "下面的回执里没有的，就是没有做成" in text
 
 
+async def test_said_without_a_word_of_having_done_it(serve):
+    """“好了，周五九点提醒你”, and nothing was called. A question back is no such thing."""
+    said = "好了，1月8日早上 9:00 提醒你：房租 11 日要交。"
+    wanted = {"kind": "once", "date": "2027-01-08", "time": "09:00", "text": "备好房租"}
+    back = "哪天交？"
+    model = FakeModel(Says(said), Says("", call("save_reminder", wanted)), Says(back))
+    async with serve(model, [domain()]) as device:
+        message = (await device.ask("房租11号交，提前三天提醒我"))[-1]["message"]
+        assert message["text"] == said and len(message["receipts"]) == 1
+        assert (await device.ask("到时候提醒我交水费"))[-1]["message"]["text"] == back
+        assert len(model.asked) == 3
+
+
 async def test_looked_into_an_answer_is_not_told_twice(serve):
     day = {"name": "妈妈", "days": [{"month": 1, "day": 5, "what": "生日"}]}
     said = "记下了，妈妈的生日是 1 月 5 日，那天早上会通知你。"
