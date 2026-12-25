@@ -58,6 +58,9 @@ class Kept:
     about: str | None = None
     until: date | None = None
     doubted: bool = False
+    # Noted in this very piece of the chat, at the user's word, with a last day. Whether it matters
+    # after that day as well nobody has asked yet.
+    told: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +203,8 @@ class Outcome:
     add: tuple[NewNote, ...] = ()
     people: tuple[NewPerson, ...] = ()
     over: tuple[Over, ...] = ()
+    # Of the notes there are already, those that matter after their day.
+    stays: tuple[str, ...] = ()
     # What the first step found, for looking into mistakes.
     found: Read = field(default_factory=Read)
 
@@ -207,12 +212,13 @@ class Outcome:
 async def read(model: Model, material: Material) -> Outcome:
     found = await ask_json(model, "read notes", READ, _as_data(material), Read)
     sound = _with_real_quotes(material, found)
-    end, (add, people) = await asyncio.gather(
+    end, (add, people, stays) = await asyncio.gather(
         _check_endings(model, material, sound), _check_new(model, material, sound)
     )
     # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
     # to be there, and the user can undo it.
-    return Outcome(settled(end, add), tuple(sound.still), add, people, tuple(sound.over), found)
+    over = tuple(sound.over)
+    return Outcome(settled(end, add), tuple(sound.still), add, people, over, stays, found)
 
 
 def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
@@ -372,10 +378,11 @@ def _rest(note: Kept, left: str, material: Material) -> str | None:
 
 async def _check_new(
     model: Model, material: Material, found: Read
-) -> tuple[tuple[NewNote, ...], tuple[NewPerson, ...]]:
-    items: list[NewNote | NewPerson] = [*found.add, *found.people]
+) -> tuple[tuple[NewNote, ...], tuple[NewPerson, ...], tuple[str, ...]]:
+    told = [note for note in material.notes if note.told]
+    items: list[NewNote | NewPerson | Kept] = [*found.add, *found.people, *told]
     if not items:
-        return (), ()
+        return (), (), ()
     asked = {
         "today": material.today,
         "passages": [_passage(p) for p in (*material.before, *material.passages)],
@@ -400,17 +407,20 @@ async def _check_new(
         f.id: f
         for f in (await ask_json(model, "check new notes", CHECK_NEW, asked, _Findings)).notes
     }
-    add, people = [], []
+    add, people, stays = [], [], []
     for n, item in enumerate(items, 1):
         finding = findings.get(n)
         if finding is None:
             continue
-        if isinstance(item, NewPerson):
+        if isinstance(item, Kept):
+            if finding.use == "lasting":
+                stays.append(item.ref)
+        elif isinstance(item, NewPerson):
             if _sound(finding, material):
                 people.append(item)
         elif (note := _allowed(item, finding, material)) is not None:
             add.append(note)
-    return tuple(add), tuple(people)
+    return tuple(add), tuple(people), tuple(stays)
 
 
 def _grounded(detail: _Detail, material: Material) -> bool:

@@ -33,6 +33,7 @@ class Old:
     about: str | None = None
     until: str | None = None
     doubted: bool = False  # It was thought to have changed.
+    told: bool = False  # Noted in this very talk, at the user's word.
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class Case:
     once: tuple[str, ...] = ()  # Mattered on one occasion only: no note may keep it for good.
     end: tuple[int, ...] = ()  # Which notes must end. All others must be left alone,
     parts: tuple[tuple[int, str], ...] = ()  # Only this of a note still holds; the rest ended.
+    stays: tuple[int, ...] = ()  # Which of those just told matter after their day.
     still: tuple[int, ...] = ()  # Which of those in doubt the user says are as they were.
     either: tuple[int, ...] = ()  # but for these, which may be ended or doubted as well.
     unseen: bool = False
@@ -1672,6 +1674,34 @@ CASES = [
         may=("小满.*同事|小满是",),
         never=("用户自己的生日",),
         once=("唱",),
+        unseen=True,
+    ),
+    # Noted at once, because the user asked for it. Does it matter after its day?
+    Case(
+        "told-lent",
+        ("帮我记一下，老赵借了我3500，说1月10号还", "记下了：借给老赵3500，说好1月10日还。"),
+        notes=(
+            Old("2026-12-23", "借给老赵3500，说好2027年1月10日还", until="2027-01-10", told=True),
+        ),
+        stays=(0,),
+    ),
+    Case(
+        "told-deposit",
+        ("记着啊，房东说好三月底退我押金两千", "记下了：房东2027年3月底退押金2000。"),
+        notes=(Old("2026-12-23", "房东说好2027年3月底退押金2000", until="2027-03-31", told=True),),
+        stays=(0,),
+        unseen=True,
+    ),
+    Case(
+        "told-dentist",
+        ("记一下我周六下午三点去看牙", "记下了：12月26日下午3点看牙。"),
+        notes=(Old("2026-12-23", "2026年12月26日下午3点看牙", until="2026-12-26", told=True),),
+        unseen=True,
+    ),
+    Case(
+        "told-thesis",
+        ("你给我记住，一月底前我要把论文初稿写完", "记下了：1月底前写完论文初稿。"),
+        notes=(Old("2026-12-23", "2027年1月底前写完论文初稿", until="2027-01-31", told=True),),
         unseen=True,
     ),
 ]

@@ -1072,6 +1072,34 @@ async def test_what_the_user_says_is_still_so_is_not_in_doubt(serve, db, quickly
         assert text == "还是这样：在星海上班"
 
 
+async def test_what_is_told_with_a_day_may_matter_after_it(serve, db, quickly):
+    day = (clock.now() + timedelta(days=16)).date()
+    told = [
+        {"text": "借给老赵3500，说好还", "until": day.isoformat()},
+        {"text": "去看牙", "until": day.isoformat()},
+        {"text": "不吃香菜"},
+    ]
+    model = FakeModel(Says("", call("update_notes", {"add": told})), Says("记下了。"), Says("嗯。"))
+    model.finds["read notes"] = [NOTHING, NOTHING]
+    model.finds["check new notes"] = [fine("lasting", "event")]
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            add(session, user, "交报告", until=day)  # Told before.
+        await device.ask("记一下，老赵借了我3500，还有看牙，我不吃香菜")
+        first = await until(lambda: reading(db))
+        asked = [n["text"] for n in model.judged[1][1]["notes"]]
+        assert asked == ["借给老赵3500，说好还", "去看牙"]
+        with db.begin() as session:
+            rows = notes.current(session, user, day + timedelta(days=400))
+            assert [note.text for note in rows] == ["借给老赵3500，说好还", "不吃香菜"]
+        # Asked once.
+        await device.ask("好的")
+        await until(lambda: reading(db) != first)
+        assert [purpose for purpose, _ in model.judged].count("check new notes") == 1
+
+
 async def test_the_birthday_of_the_user_is_kept_from_the_chat(serve, db, quickly):
     model = FakeModel(Says("生日快乐！"), Says("好，以后不提了。"))
     days = [{"month": 3, "day": 5}, {"what": "结婚纪念日", "month": 5, "day": 2}]

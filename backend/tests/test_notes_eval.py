@@ -36,7 +36,8 @@ def still(id):
 
 def faults(id, add=None, end=None, **more):
     add = right(id) if add is None else add
-    more = {"still": still(id)} | more
+    stays = tuple(f"n{n + 5}" for n in BY_ID[id].stays)
+    more = {"still": still(id), "stays": stays} | more
     outcome = Outcome(end=ends(id) if end is None else end, add=tuple(add), **more)
     return {kind: what for kind, what in judge(BY_ID[id], outcome).items() if what}
 
@@ -119,6 +120,11 @@ def test_what_is_still_so_is_looked_at(id):
         assert "still" in faults(id, still=())
     elif BY_ID[id].notes:
         assert "still" in faults(id, still=(Still(note=f"n{n}"),))
+
+
+def test_what_matters_after_its_day_is_looked_at():
+    assert "stays" in faults("told-lent", stays=())
+    assert "stays" in faults("told-dentist", stays=("n5",))
 
 
 def test_whose_birthday_it_is_is_looked_at():

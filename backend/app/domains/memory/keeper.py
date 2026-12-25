@@ -130,6 +130,7 @@ def _gather(session: Session, kit: Kit, user_id: UUID) -> _Unread | None:
                 names[note.person_id].name if note.person_id in names else None,
                 note.until,
                 note.doubted_at is not None,
+                bool(fresh and note.until and not note.stays and note.said_at >= fresh[0].at),
             )
             for note in known
         ),
@@ -217,6 +218,9 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
                 turn_id, _ = unread.source(over.ref)
                 people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
 
+    for ref in outcome.stays:
+        if ref in known:
+            known[ref].stays = known[ref].until is not None
     for still in outcome.still:
         note = known.get(still.note)
         if note is not None and note.doubted_at is not None:

@@ -14,7 +14,8 @@ talks in notes_cases.py, exactly as the background work does; no database, nothi
 - lost: a note was ended or doubted that still holds, the worst mistake;
 - stale: a note that no longer holds was left alone;
 - part: of a note that is only partly over, what still holds went as well, or the wrong part stayed;
-- still: a note stays in doubt though the user said it is as it was, or the other way round.
+- still: a note stays in doubt though the user said it is as it was, or the other way round;
+- stays: a note just told goes after its day though it matters, or the other way round.
 
 Whether it notices all this is what tests/test_notes_eval.py is for. Numbers of before 25 December
 2026 cannot be compared: until then only `wrong`, `once` and `missing` were looked for in what
@@ -54,6 +55,7 @@ KINDS = (
     "stale",
     "part",
     "still",
+    "stays",
 )
 NOT = re.compile("[不没别无未]")
 # No denials, though they have one of these in them.
@@ -83,6 +85,7 @@ def material(case: Case) -> Material:
                 note.about,
                 date.fromisoformat(note.until) if note.until else None,
                 note.doubted,
+                note.told,
             )
             for n, note in enumerate(notes)
         ),
@@ -113,6 +116,8 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     bad["stale"] = [texts[ref] for ref in sorted(must - ended)]
     still = {ref for ref, n in names.items() if n in case.still}
     bad["still"] = [texts[ref] for ref in sorted(still ^ {s.note for s in outcome.still})]
+    stays = {ref for ref, n in names.items() if n in case.stays}
+    bad["stays"] = [texts[ref] for ref in sorted(stays ^ set(outcome.stays))]
     for end in outcome.end:
         part = parts.get(end.note)
         told = part is not None and any(part in note.text for note in outcome.add)
@@ -264,6 +269,8 @@ async def main() -> None:
                     shown.append(f"    nobody said it in these words: {odd}")
                 still = [s.note for s in outcome.still]
                 shown.append(f"    kept {kept} people {people} end {end} still {still}")
+                if outcome.stays:
+                    shown.append(f"    stays {outcome.stays}")
         if shown:
             print(case.id, *shown, sep="\n  ")
     for unseen in (False, True):
