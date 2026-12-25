@@ -76,7 +76,7 @@ def person(folder):
 
 
 def test_a_good_person_has_no_faults(person):
-    assert world.faults(person, FILLER) == []
+    assert world.faults(person, FILLER, whole=False) == []
 
 
 @pytest.mark.parametrize(
@@ -88,13 +88,16 @@ def test_a_good_person_has_no_faults(person):
         (1, {"facts": ("f9",)}, "rests on no fact"),
         (2, {"absent": ("成都",)}, "成都 was said"),
         (2, {"absent": ()}, "never said, so"),
+        (1, {"wrong": ()}, "`wrong` is empty"),
+        (1, {"wrong": ("上海",)}, "上海, wrong, was never said"),
+        (1, {"truth": "在重庆"}, "the truth says none of 成都"),
         (2, {"kind": "odd"}, "no such kind"),
     ],
 )
 def test_faults_are_found(person, number, change, fault):
     questions = list(person.questions)
     questions[number] = replace(questions[number], **change)
-    found = world.faults(replace(person, questions=tuple(questions)), FILLER)
+    found = world.faults(replace(person, questions=tuple(questions)), FILLER, whole=False)
     assert any(fault in one for one in found) if fault else found == []
 
 
@@ -203,6 +206,47 @@ async def test_ours_reads_eight_at_once_and_each_once(db, settings, person):
     assert read == [16, 6]
 
 
+async def test_after_a_stop_it_goes_on_at_the_right_time(db, settings, person):
+    """The talks of September are stored and not read. They are read as in September."""
+    model = scripted()
+    way = ways.Ours(db, model, settings, person, chat=True)
+    await way.keep(person.talks[:1])
+    later = [
+        replace(person.talks[1], id=f"t{n}", at=person.talks[1].at + timedelta(minutes=n))
+        for n in range(8)
+    ]
+    way._store(later)
+    await ways.Ours(db, model, settings, person, chat=True).keep([person.talks[0], *later])
+    days = [m["today"] for what, m in model.judged if what == "read notes"]
+    assert [str(day)[:7] for day in days] == ["2026-03", "2026-09"]
+
+
+async def test_what_the_model_gets_wrong_does_not_end_the_run(db, settings, person):
+    model = scripted()
+    model.finds["read notes"] = [{"add": 3}, {"add": 3}, *model.finds["read notes"]]
+    way = ways.Ours(db, model, settings, person, chat=True)
+    await way.keep(person.talks)
+    assert "对花生过敏" in await way.brief(person.questions[0], person.asked_at)
+
+
+async def test_notes_alone_are_not_told_to_search(db, settings, person):
+    way = ways.Ours(db, scripted(), settings, person, chat=False)
+    await way.keep(person.talks)
+    with db.begin() as session:
+        session.add_all(
+            Note(
+                user_id=way._user,
+                text=f"第{n}件平常的小事情，说得长一点",
+                said_at=person.talks[0].at,
+            )
+            for n in range(300)
+        )
+    brief = await way.brief(person.questions[0], person.asked_at)
+    assert "条没有列出" in brief and "先查" not in brief
+    way.searches = True
+    assert "先查" in await way.brief(person.questions[0], person.asked_at)
+
+
 async def test_money_stops_it_and_nothing_is_passed_over(db, settings, person):
     model = answer.Counted(scripted(), most=1.0, before=1.0)
     with pytest.raises(answer.Enough):
@@ -233,6 +277,19 @@ async def test_all_are_asked_in_the_same_words(person):
         await answer.ask(model, way, person, person.questions[2])
         asked.append(model.asked[0][0]["content"].split("［资料］\n")[0])
     assert asked[0] == asked[1]
+
+
+async def test_nothing_spent_is_forgotten():
+    noted = []
+    broken = ModelError("empty", again=True, its_own=True)
+    model = answer.Counted(FakeModel(broken, Says("好")), note=noted.append)
+    asked = [{"role": "user", "content": "问" * 1000}]
+    with pytest.raises(ModelError):
+        await model.stream(asked, purpose="compare")
+    await model.stream(asked, purpose="compare")
+    assert [row["broke"] for row in noted] == [True, False]
+    assert all(row["cost"] >= 1000 * 0.3 / 1e6 for row in noted)
+    assert model.used["cost"] == pytest.approx(sum(row["cost"] for row in noted))
 
 
 async def test_what_is_used_up_is_not_asked_again():
@@ -273,6 +330,9 @@ def test_judges_who_differ_are_not_settled():
     found, left, sample = judge.settle(a, b, guesses, {})
     assert left == [3, 5] and set(found) == set(a) - {3, 5} and len(sample) == 2
     found, left, _ = judge.settle(a, b, guesses, {3: "wrong", 5: "right"})
+    for odd in ({3: "Right"}, {next(n for n in a if n not in (3, 5, *sample)): "wrong"}):
+        with pytest.raises(ValueError):
+            judge.settle(a, b, guesses, odd)
     assert left == [] and (found[3], found[5]) == ("wrong", "right")
 
 
@@ -301,7 +361,9 @@ async def test_from_the_talks_to_the_numbers(folder, person, tmp_path, monkeypat
     monkeypatch.setattr(command, "HOME", tmp_path / "out")
     to = tmp_path / "out/try"
     to.mkdir(parents=True)
-    (to / "print.json").write_text(json.dumps({"folder": str(folder)}))
+    (to / "print.json").write_text(
+        json.dumps({"folder": str(folder), "people": command.written(folder)})
+    )
     talks = world.filled(person, FILLER, 20)
     says = {"told": ("花生。", "成都。", "没提过。"), "recent": ("不知道。", "重庆。", "川A1")}
     for way in (ways.Told(person), ways.Recent()):
@@ -329,6 +391,8 @@ async def test_from_the_talks_to_the_numbers(folder, person, tmp_path, monkeypat
         ["told", "3", "of", "3"],
         ["recent", "0", "of", "3"],
     ]
+    with pytest.raises(ValueError, match="verdicts already"):
+        judge.sheets(command.lines(to / "answers.jsonl"), questions, to / "sheets", 4)
     (to / "sheets/b01.json").write_text("[]")
     with pytest.raises(ValueError, match="left out"):
         command.score(to)

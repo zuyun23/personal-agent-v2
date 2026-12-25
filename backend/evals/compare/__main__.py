@@ -1,6 +1,6 @@
 """How well does the assistant remember, against other ways to do it? From backend/:
 
-    C="uv run --with numpy --with tokenizers python -m evals.compare"
+    C="uv run --with numpy==2.5.5 --with tokenizers==1.0.1 python -m evals.compare"
     $C check PEOPLE                     what is wrong with how they were written; asks no model
     $C run NAME PEOPLE --size 100 --ways ours,pieces --dollars 2
     $C sheet NAME                       files for two judges, who write a01.json and b01.json
@@ -13,11 +13,14 @@ all runs of that name may cost together, by the list of the provider."""
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import subprocess
 import time
+from collections import defaultdict
 from collections.abc import Mapping
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +33,9 @@ from app.core.config import Settings, get_settings
 from app.core.db import Database
 from app.llm.model import HttpModel, Model, ModelError
 from evals.compare import answer, judge, ways, world
+from evals.compare.vectors import HOME as VECTORS
 
+PACKAGES = ("numpy", "tokenizers", "mem0ai")
 HOME = Path(__file__).resolve().parents[3] / "data/compare"
 WAYS = ("told", "recent", "all", "pieces", "notes", "ours")
 
@@ -38,29 +43,62 @@ WAYS = ("told", "recent", "all", "pieces", "notes", "ours")
 def people(folder: Path) -> tuple[list[world.Person], list[tuple[str, str]]]:
     filler = [(u, a) for u, a in json.loads((folder / "filler.json").read_text())]
     found = [world.load(p) for p in sorted(folder.glob("*.json")) if p.name != "filler.json"]
+    if len({person.id for person in found}) < len(found):
+        raise SystemExit("two people have the same id")
     return found, filler
+
+
+def written(folder: Path) -> str:
+    found = hashlib.sha256()
+    for path in sorted(folder.glob("*.json")):
+        found.update(path.name.encode() + path.read_bytes())
+    return found.hexdigest()[:16]
+
+
+def _version(name: str) -> str:
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "none"
+
+
+def folder_of(to: Path) -> Path:
+    """The people of a run, if they are still the same."""
+    was = json.loads((to / "print.json").read_text())
+    folder = Path(was["folder"])
+    if written(folder) != was["people"]:
+        raise SystemExit("the people have been changed since they were asked")
+    return folder
+
+
+def databases(settings: Settings, run: str) -> list[str]:
+    admin = create_engine(make_url(settings.database_url).set(database="postgres"))
+    with admin.connect() as connection:
+        found = connection.scalars(text("SELECT datname FROM pg_database")).all()
+    admin.dispose()
+    return [name for name in found if name.startswith(f"agent_compare_{run}_")]
 
 
 def print_of(folder: Path, settings: Settings) -> dict[str, str]:
     """What the numbers depend on."""
     here = Path(__file__).resolve().parents[2]
     code = subprocess.run(
-        ["git", "ls-files", "-s", "app", "evals/compare", "uv.lock"],
+        ["git", "ls-files", "-s", "app", "alembic", "evals/compare", "uv.lock"],
         cwd=here, capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
     changed = subprocess.run(
-        ["git", "status", "--porcelain", "app", "evals/compare", "uv.lock"],
+        ["git", "status", "--porcelain", "app", "alembic", "evals/compare", "uv.lock"],
         cwd=here, capture_output=True, text=True, check=True,
     ).stdout  # fmt: skip
     if changed.strip():
         raise SystemExit("commit first: what is measured has to be found again\n" + changed)
-    written = hashlib.sha256()
-    for path in sorted(folder.glob("*.json")):
-        written.update(path.name.encode() + path.read_bytes())
     return {
+        "packages": " ".join(f"{name} {_version(name)}" for name in PACKAGES),
         "code": hashlib.sha256(code.encode()).hexdigest()[:16],
-        "people": written.hexdigest()[:16],
-        "model": f"{settings.llm_model} {settings.llm_reasoning_effort}",
+        "people": written(folder),
+        "vectors": hashlib.sha256((VECTORS / "model.safetensors").read_bytes()).hexdigest()[:16],
+        "model": f"{settings.llm_model} {settings.llm_reasoning_effort} {settings.llm_max_tokens}",
+        "from": settings.llm_base_url,
     }
 
 
@@ -95,37 +133,21 @@ async def one(
     talks: list[world.Talk],
     to: Path,
 ) -> None:
-    """One way with one person: all talks first, then each question by itself. What was spent is
-    written down also when it breaks off."""
+    """One way with one person: all talks first, then each question by itself."""
     here = {"person": person.id, "size": len(talks), "way": way.name}
     done = {
         row["question"] for row in lines(to / "answers.jsonl") if {k: row[k] for k in here} == here
     }
     if len(done) == len(person.questions):
         return
-    seen = model.spent()
+    model.note = lambda row: add(to / "spent.jsonl", {**here, **row})
     began = time.monotonic()
-
-    def spend(what: str) -> None:
-        nonlocal seen
-        now = model.spent()
-        used = {k: round(now[k] - seen[k], 6) for k in now}
-        add(to / "spent.jsonl", {**here, "what": what, **used})
-        seen = now
-
-    try:
-        await way.keep(talks)
-        spend("keep")
-        for question in person.questions:
-            if question.id in done:
-                continue
+    await way.keep(talks)
+    for question in person.questions:
+        if question.id not in done:
             found = await answer.ask(model, way, person, question)
-            add(
-                to / "answers.jsonl",
-                {**here, "question": question.id, "kind": question.kind} | found,
-            )
-    finally:
-        spend("ask")
+            row = {**here, "question": question.id, "kind": question.kind, **found}
+            add(to / "answers.jsonl", row)
     print(f"{person.id} {len(talks)} {way.name}: {time.monotonic() - began:.0f} s", flush=True)
 
 
@@ -158,7 +180,14 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
         was = json.loads((to / "print.json").read_text())
         if was != now:
             raise SystemExit(f"something has changed since {options.name} began: {was} {now}")
+    elif left := databases(settings, options.name):
+        raise SystemExit(f"left over from an earlier {options.name}, drop them first: {left}")
     (to / "print.json").write_text(json.dumps(now))
+    lock = (to / "lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(f"{options.name} is running already") from None
     all_, filler = people(folder)
     if found := [f"{p.id}: {fault}" for p in all_ for fault in world.faults(p, filler)]:
         raise SystemExit("\n".join(found))
@@ -189,21 +218,25 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
 
 
 def score(to: Path) -> str:
-    folder = Path(json.loads((to / "print.json").read_text())["folder"])
+    folder = folder_of(to)
     questions = {(p.id, q.id): q for p in people(folder)[0] for q in p.questions}
     said = {
         (r["person"], r["size"], r["way"], r["question"]): r for r in lines(to / "answers.jsonl")
     }
-    key = json.loads((to / "sheets/key.json").read_text())
+    key = json.loads((to / "key.json").read_text())
     a, b = (judge.read(to / "sheets", who, len(key)) for who in "ab")
     at = {k["n"]: (k["person"], k["size"], k["way"], k["question"]) for k in key}
     guesses = {
         n: judge.guess(questions[one[0], one[3]], said[one]["answer"]) for n, one in at.items()
     }
-    decided = {}
+    decided, by_name = {}, {" ".join(map(str, one)): n for n, one in at.items()}
     if (to / "decided.json").exists():
-        decided = {int(n): v for n, v in json.loads((to / "decided.json").read_text()).items()}
+        decided = {by_name[k]: v for k, v in json.loads((to / "decided.json").read_text()).items()}
     found, left, sample = judge.settle(a, b, guesses, decided)
+
+    def names(numbers: list[int]) -> str:
+        return "\n".join(" ".join(map(str, at[n])) for n in numbers)
+
     rows = [
         {**k, "kind": questions[k["person"], k["question"]].kind, "verdict": found[k["n"]]}
         for k in key
@@ -211,8 +244,13 @@ def score(to: Path) -> str:
     ]
     text = judge.report(rows)
     if left:
-        text = f"NOT FINAL: {len(left)} to be decided, in decided.json: {left}\n\n{text}"
-    return f"{text}\n\nread these again although all agree: {sample}"
+        text = f"NOT FINAL: {len(left)} to be decided, in decided.json:\n{names(left)}\n\n{text}"
+    took: dict[tuple[int, str], list[int]] = defaultdict(list)
+    for row in said.values():
+        much = len(row["given"]) + sum(len(one["found"]) for one in row["looked"])
+        took[row["size"], row["way"]].append(much)
+    much = "\n".join(f"{s} {w}: {sum(m) // len(m)} characters each" for (s, w), m in took.items())
+    return f"{text}\n\n{much}\n\nread these again although all agree:\n{names(sample)}"
 
 
 def main() -> None:
@@ -242,7 +280,7 @@ def main() -> None:
         asyncio.run(run(options, options.people.resolve()))
     elif options.what == "sheet":
         to = HOME / options.name
-        folder = Path(json.loads((to / "print.json").read_text())["folder"])
+        folder = folder_of(to)
         questions = {(p.id, q.id): q for p in people(folder)[0] for q in p.questions}
         rows = lines(to / "answers.jsonl")
         print(judge.sheets(rows, questions, to / "sheets", options.each), "sheets")

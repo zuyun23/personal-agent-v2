@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +30,8 @@ TOOL = {
     },
 }
 TRIES, REST = 4, 15.0
+# Dollars for a million tokens in and out, when prices are double.
+DEAR = (0.30, 1.20)
 
 
 class Enough(ModelError):
@@ -42,11 +44,13 @@ class Enough(ModelError):
 
 @dataclass
 class Counted:
-    """The model, with what it took counted, and no more asked of it than was agreed to."""
+    """The model, with what it took counted, and no more asked of it than was agreed to. Each call
+    is told to `note` at once, so that nothing is lost however it ends."""
 
     model: Model
     most: float | None = None  # In dollars, by the list of the provider.
     before: float = 0.0  # Spent by earlier runs.
+    note: Callable[[dict[str, Any]], None] = lambda row: None
     calls: int = 0
     used: dict[str, float] = field(default_factory=lambda: dict.fromkeys(("in", "out", "cost"), 0))
 
@@ -57,19 +61,33 @@ class Counted:
             try:
                 answer = await self.model.stream(*given, **more)
                 break
-            except ModelError as error:
+            except (ModelError, asyncio.CancelledError) as error:
+                # What broke off may have been paid for all the same.
+                self._count(*given, usage={}, purpose=more.get("purpose", ""), broke=True)
+                if isinstance(error, asyncio.CancelledError):
+                    raise
                 # Used up is not a busy moment. What lies in the question is for who asked it.
                 if error.back_in or error.its_own or not error.again or last == TRIES - 1:
                     raise
                 await asyncio.sleep(REST * (last + 1))
-        self.calls += 1
-        self.used["in"] += answer.usage.get("prompt_tokens") or 0
-        self.used["out"] += answer.usage.get("completion_tokens") or 0
-        self.used["cost"] += float((answer.usage.get("opencode") or {}).get("list_cost") or 0)
+        self._count(*given, usage=answer.usage, purpose=more.get("purpose", ""))
         return answer
 
-    def spent(self) -> dict[str, float]:
-        return {"calls": self.calls, **self.used}
+    def _count(
+        self, messages: Any, *_: Any, usage: dict[str, Any], purpose: str, broke: bool = False
+    ) -> None:
+        """Where the provider says nothing of the cost, rather too much than too little."""
+        size = sum(len(str(message.get("content") or "")) for message in messages)
+        into = usage.get("prompt_tokens") or size
+        out = usage.get("completion_tokens") or 0
+        cost = (usage.get("opencode") or {}).get("list_cost")
+        if cost is None:
+            cost = (into * DEAR[0] + out * DEAR[1]) / 1e6
+        self.calls += 1
+        row = {"in": into, "out": out, "cost": float(cost)}
+        for name, much in row.items():
+            self.used[name] += much
+        self.note({"what": purpose, **row, "broke": broke})
 
 
 async def ask(model: Model, way: Way, person: Person, question: Question) -> dict[str, Any]:

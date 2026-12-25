@@ -54,6 +54,7 @@ class Question:
     must: tuple[tuple[str, ...], ...] = ()
     # What an answer says that takes how it was for how it is, or one person for another.
     wrong: tuple[str, ...] = ()
+    apart: str = ""  # Why there is no such answer, or none that words can tell.
     # Of what was never said: words that are in none of the talks.
     absent: tuple[str, ...] = ()
 
@@ -94,9 +95,14 @@ def load(path: Path) -> Person:
     )
 
 
-def faults(person: Person, filler: Sequence[tuple[str, str]] = ()) -> list[str]:
-    """What is wrong with how a person was written, as far as a program can tell."""
+def faults(
+    person: Person, filler: Sequence[tuple[str, str]] = (), *, whole: bool = True
+) -> list[str]:
+    """What is wrong with how a person was written, as far as a program can tell. `whole`: with
+    as many questions of each kind as there have to be."""
     found = []
+    if whole and (count := Counter(q.kind for q in person.questions)) != KINDS:
+        found.append(f"questions of each kind: {dict(count)}")
     ids = [talk.id for talk in person.talks]
     said = {talk.id: f"{talk.user}\n{talk.assistant}" for talk in person.talks}
     facts = {fact.id: fact for fact in person.facts}
@@ -115,6 +121,7 @@ def faults(person: Person, filler: Sequence[tuple[str, str]] = ()) -> list[str]:
         if not fact.talks or any(id not in said for id in fact.talks):
             found.append(f"fact {fact.id}: said in no talk")
     everything = "\n".join([*said.values(), *(f"{u}\n{a}" for u, a in filler)])
+    told = "\n".join(said.values())
     others = "\n".join(f"{u}\n{a}" for u, a in filler)
     for q in person.questions:
         if q.kind not in KINDS:
@@ -129,8 +136,13 @@ def faults(person: Person, filler: Sequence[tuple[str, str]] = ()) -> list[str]:
             continue
         if not q.must:
             found.append(f"question {q.id}: nothing it must say")
+        if q.kind in ("now", "whose") and not q.wrong and not q.apart:
+            found.append(f"question {q.id}: `wrong` is empty; say in `apart` why")
+        found += [f"question {q.id}: {w}, wrong, was never said" for w in q.wrong if w not in told]
         source = "\n".join(said[t] for id in q.facts for t in facts[id].talks if t in said)
         for group in q.must:
+            if not any(word in q.truth for word in group):
+                found.append(f"question {q.id}: the truth says none of {'/'.join(group)}")
             if not any(word in source for word in group):
                 found.append(f"question {q.id}: none of {'/'.join(group)} in its talks")
             found += [f"question {q.id}: {w} is in the filler too" for w in group if w in others]

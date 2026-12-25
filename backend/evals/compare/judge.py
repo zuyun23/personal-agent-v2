@@ -45,8 +45,12 @@ def sheets(
     to: Path,
     each: int,
 ) -> int:
-    """Files for the judges, in no order, and one that says which is which. That one is not for
-    them."""
+    """Files for the judges, in no order, in a folder of their own. What says which is which lies
+    outside of it. Not done over once somebody has judged: the numbers would be others."""
+    if any(to.glob("[ab][0-9][0-9].json")):
+        raise ValueError("there are verdicts already: move the folder away first")
+    for old in to.glob("sheet*.json"):
+        old.unlink()
     order = list(range(len(answers)))
     random.Random(len(answers)).shuffle(order)
     rows, key = [], []
@@ -56,7 +60,7 @@ def sheets(
         rows.append({"n": n, "ask": question.ask, "truth": question.truth, "answer": one["answer"]})
         key.append({"n": n, **{k: one[k] for k in ("person", "size", "way", "question")}})
     to.mkdir(parents=True, exist_ok=True)
-    (to / "key.json").write_text(json.dumps(key, ensure_ascii=False))
+    (to.parent / "key.json").write_text(json.dumps(key, ensure_ascii=False))
     (to / "how.txt").write_text(HOW)
     count = 0
     for first in range(0, len(rows), each):
@@ -93,6 +97,10 @@ def settle(
     ]
     agreed = sorted(set(a) - set(open_))
     sample = random.Random(len(a)).sample(agreed, round(len(agreed) * AGAIN))
+    if odd := set(decided.values()) - set(VERDICTS):
+        raise ValueError(f"no verdicts: {odd}")
+    if extra := set(decided) - set(open_) - set(sample):
+        raise ValueError(f"decided, though not asked for: {sorted(extra)}")
     found = {n: decided.get(n) or a[n]["verdict"] for n in a if n in decided or n not in open_}
     return found, sorted(n for n in open_ if n not in decided), sorted(sample)
 
