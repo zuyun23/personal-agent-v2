@@ -520,6 +520,15 @@ async def test_what_is_in_doubt_is_not_told_as_a_fact(serve, open_page, db, doma
             await health.get_by_role("link").click()
             await expect(page.locator("#topic h1")).to_be_focused()
             await expect(page.locator("#topic")).to_contain_text("可能已经变了")
+            await page.click("#topic >> text=对芒果过敏")
+            await page.locator("#sheet").get_by_role("button", name="还是这样").click()
+            await expect(page.locator("#topic .told")).to_contain_text("还是这样：对芒果过敏")
+            await expect(page.locator("#topic .body")).not_to_contain_text("可能已经变了")
+            await page.click("#topic >> .lines >> text=对芒果过敏")
+            await expect(forget(page)).to_be_visible()
+            await expect(
+                page.locator("#sheet").get_by_role("button", name="还是这样")
+            ).to_have_count(0)
 
 
 async def test_without_a_connection_the_pages_stay(serve, open_page, db, domains):

@@ -1018,3 +1018,22 @@ async def test_the_page_shows_it_and_strikes_out(serve, db):
         page = (await other.http.get("/api/memory")).json()
         assert page["people"] == page["notes"] == page["portrait"] == []
         assert (await other.http.delete(f"/api/memory/notes/{note['id']}")).status_code == 409
+
+
+async def test_what_is_in_doubt_can_be_said_to_be_still_so(serve, db):
+    async with serve(FakeModel(), [domain()]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            id = add(session, user, "在星海上班").before["id"]
+            notes.doubt(session, user, None, session.get(Note, id))
+        done = await device.http.post(f"/api/memory/notes/n{id}/still")
+        receipt = done.json()["receipt"]
+        assert receipt["text"] == "还是这样：在星海上班" and receipt["can_undo"]
+        [note] = (await device.http.get("/api/memory")).json()["notes"]
+        assert not note["doubted"]
+        assert (await device.http.post(f"/api/memory/notes/n{id}/still")).status_code == 409
+        await device.http.post(f"/api/changes/{receipt['id']}/undo")
+        [note] = (await device.http.get("/api/memory")).json()["notes"]
+        assert note["doubted"]
+    async with serve(FakeModel(), [domain()], name="小周") as other:
+        assert (await other.http.post(f"/api/memory/notes/n{id}/still")).status_code == 409

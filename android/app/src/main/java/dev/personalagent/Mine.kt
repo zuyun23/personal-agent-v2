@@ -259,11 +259,11 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
             On.NOTE -> {
                 sides ?: return@run wait(account.sides)
                 (known ?: return@run wait(account.known)).find(id)?.let { noted ->
-                    One(noted.note.text) { act -> NoteSheet(noted, sides, today, act, ways) { changes.make { Known.forget(it, noted.note) } } }
+                    One(noted.note.text) { act -> NoteSheet(noted, sides, today, act, ways, { changes.make { Known.still(it, noted.note) } }) { changes.make { Known.forget(it, noted.note) } } }
                 }
             }
-            On.DAY -> (known ?: return@run wait(account.known)).people.firstNotNullOfOrNull { person -> person.days.firstOrNull { it.id == id }?.let { person to it } }?.let { (person, day) ->
-                One("${person.name}的${day.what}：${day.date}") { act -> DaySheet(act) { changes.make { Known.drop(it, day) } } }
+            On.DAY -> (known ?: return@run wait(account.known)).let { all -> all.people.flatMap { person -> person.days.map { person.name to it } } + all.days.map { "你" to it } }.firstOrNull { it.second.id == id }?.let { (whose, day) ->
+                One("${whose}的${day.what}：${day.date}") { act -> DaySheet(act) { changes.make { Known.drop(it, day) } } }
             }
             On.SENTENCES -> (known ?: return@run wait(account.known)).takeIf { it.portrait.isNotEmpty() }?.let { One("这些话来自") { SentencesSheet(known, today) } }
             On.REMINDER -> (reminders ?: return@run wait(account.reminders)).firstOrNull { it.id == id }?.let { reminder ->

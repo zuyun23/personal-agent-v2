@@ -60,9 +60,10 @@ fun NotesPart(all: List<Noted>, today: LocalDate, ways: Ways, title: String = "�
 }
 
 @Composable
-fun ColumnScope.NoteSheet(noted: Noted, sides: Sides, today: LocalDate, act: Act, ways: Ways, forget: suspend () -> String?) {
+fun ColumnScope.NoteSheet(noted: Noted, sides: Sides, today: LocalDate, act: Act, ways: Ways, still: suspend () -> String?, forget: suspend () -> String?) {
     Faint(source(noted.note, today))
     PlaceRow(sides, noted.note.id, others = noted.person != null) { ways.open(On.PLACE, noted.note.id) }
+    if (noted.note.doubted) Quiet("还是这样", enabled = !act.busy, modifier = Flush) { act(still) }
     Quiet("不用记着这条", palette.problem, !act.busy, Flush) { act(forget) }
 }
 

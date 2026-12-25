@@ -98,6 +98,14 @@ def end_note(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
     return _write(me, db, hub, do)
 
 
+@router.post("/notes/{ref}/still")
+def still(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    def do(session: Session) -> Change:
+        return notes.still(session, None, notes.by_ref(session, me.user_id, ref))
+
+    return _write(me, db, hub, do)
+
+
 @router.delete("/days/{id}")
 def drop_day(id: UUID, me: Me, db: Db, hub: News) -> dict[str, Any]:
     def do(session: Session) -> Change:

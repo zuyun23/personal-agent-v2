@@ -452,16 +452,18 @@ class WholeAppTest : RealServer() {
         says(
             tool("save_person", "name" to "周敏", "relation" to "姐姐", "days" to JSONArray(listOf(json("month" to 3, "day" to 20)))),
             tool("update_notes", "add" to JSONArray(listOf(json("text" to "在成都开花店", "about" to "姐姐"), json("text" to "不吃香菜")))),
+            tool("save_person", "name" to "我", "days" to JSONArray(listOf(json("month" to 5, "day" to 9)))),
             words("记住了。"),
         )
         me.chat.show(true)
-        me.chat.say("记住，我姐周敏 3 月 20 号生日，在成都开花店。我不吃香菜")
+        me.chat.say("记住，我姐周敏 3 月 20 号生日，在成都开花店。我不吃香菜，生日 5 月 9 号")
         wait("the answer") { said.size == 2 }
         me.known.show(true)
         wait("the page") { me.known.state.value.value?.people?.isNotEmpty() == true }
         val memory = me.known.state.value.value!!
         val sister = memory.people.single()
         assertEquals("周敏 姐姐 生日 在成都开花店", "${sister.name} ${sister.relation} ${sister.days.single().what} ${sister.notes.single().text}")
+        assertEquals("生日 5月9日", memory.days.single().let { "${it.what} ${it.date}" })
         val note: Note = memory.notes.single()
         me.changes.start { it.send("DELETE", "/memory/notes/${note.id}") }
         wait("it is forgotten") { me.known.state.value.value!!.notes.isEmpty() }

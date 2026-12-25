@@ -17,6 +17,7 @@ import dev.personalagent.ui.Choice
 import dev.personalagent.ui.Choices
 import dev.personalagent.ui.Empty
 import dev.personalagent.ui.Faint
+import dev.personalagent.ui.Part
 import dev.personalagent.ui.Scroll
 import dev.personalagent.ui.lines
 import java.time.LocalDate
@@ -27,7 +28,7 @@ private const val REST = "rest"
 /** Everything that was noted, or only what is about one side of the user's life. */
 @Composable
 fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways) {
-    if (known.all.isEmpty()) {
+    if (known.all.isEmpty() && known.days.isEmpty()) {
         return Scroll {
             Empty("还没有记下什么", "聊天时说到的要紧事，比如习惯、正在忙的事，会自己记到这里。", examples = listOf("我不吃香菜", "最近在学游泳"), ask = ways.ask)
         }
@@ -39,7 +40,11 @@ fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways) {
     // What it showed may have been taken away.
     val chosen = only?.takeIf { key -> filled.any { it.first == key } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 72.dp)) {
-        item {
+        if (known.days.isNotEmpty()) {
+            item { Part("你的日子") }
+            lines(known.days, { "day ${it.id}" }) { DayLine(it, ways) }
+        }
+        if (known.all.isNotEmpty()) item {
             Faint("聊天时说到的要紧事都在这里，财务、健康这些页面里看到的也是它们。哪里不对，在对话里说一声就会改。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             if (filled.size > 1) {
                 Choices(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {

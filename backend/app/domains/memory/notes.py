@@ -232,6 +232,13 @@ def _confirm(
     )
 
 
+def still(session: Session, turn_id: UUID | None, note: Note) -> Change:
+    """The user says that what was in doubt is as it was."""
+    if note.doubted_at is None or (change := _confirm(session, turn_id, note)) is None:
+        raise NotDone("这条没有标着“可能已经变了”")
+    return change
+
+
 def end(session: Session, user_id: UUID, turn_id: UUID | None, note: Note) -> Change:
     note.ended_at = now()
     return record(

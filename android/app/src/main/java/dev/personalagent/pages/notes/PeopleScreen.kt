@@ -47,15 +47,19 @@ fun PeopleScreen(known: Known, today: LocalDate, ways: Ways) {
             // One list for the eye: first the days, then what is known.
             lines(person.days + person.notes, { if (it is PersonDay) "day ${it.id}" else (it as Note).id }) {
                 when (it) {
-                    is PersonDay -> Line({ ways.open(On.DAY, it.id) }) {
-                        Two("${it.what} ${it.date}", null)
-                        Text(it.away, style = Small, color = palette.soft)
-                    }
+                    is PersonDay -> DayLine(it, ways)
                     is Note -> NoteLine(it, today, ways)
                 }
             }
         }
     }
+}
+
+/** A day that comes back every year. */
+@Composable
+fun DayLine(day: PersonDay, ways: Ways) = Line({ ways.open(On.DAY, day.id) }) {
+    Two("${day.what} ${day.date}", null)
+    Text(day.away, style = Small, color = palette.soft)
 }
 
 @Composable

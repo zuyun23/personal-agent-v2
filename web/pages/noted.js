@@ -38,7 +38,12 @@ function opened(page, sides, note, person) {
   page.open(note.text, (act) => [
     make("p", "", source(note)),
     placeRow(page, sides, note.id, act, { others: Boolean(person) }),
-    make("div", "buttons", button("不用记着这条", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/notes/${note.id}`))))),
+    make(
+      "div",
+      "buttons",
+      note.doubted && button("还是这样", "", act(() => page.change(() => call("POST", `/memory/notes/${note.id}/still`)))),
+      button("不用记着这条", "quiet bad", act(() => page.change(() => call("DELETE", `/memory/notes/${note.id}`)))),
+    ),
   ]);
 }
 

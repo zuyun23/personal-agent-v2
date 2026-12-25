@@ -57,7 +57,8 @@ private const val PLANS = 2
 fun AboutScreen(things: Things, money: Page.State<Overview>, now: Instant, zone: ZoneId, ways: Ways) = Scroll {
     val today = now.atZone(zone).toLocalDate()
     val (sides, known, plans) = things
-    if (known.all.isEmpty() && known.people.isEmpty()) {
+    val many = known.all.size + known.days.size
+    if (many == 0 && known.people.isEmpty()) {
         Empty("我还不太了解你", "聊天时说到的要紧事，我会记下来放到这里。可以从一句话开始：", examples = listOf("我妈妈的生日是3月8日", "最近想早点睡", "午饭 25"), ask = ways.ask)
     } else if (known.portrait.isNotEmpty()) {
         Portrait(known.portrait.map { it to toneOfAll(it, things) }) { ways.open(On.SENTENCES) }
@@ -80,7 +81,7 @@ fun AboutScreen(things: Things, money: Page.State<Overview>, now: Instant, zone:
         sides.all.filter { !it.own && it.key != "money" }.forEach { SideCard(it, things, now, zone, ways) }
         Another { ways.open(On.NEW_SIDE) }
     }
-    if (known.all.isNotEmpty()) More("全部记忆 ${known.all.size} 条", more) { ways.go(At.MEMORY) }
+    if (many > 0) More("全部记忆 $many 条", more) { ways.go(At.MEMORY) }
 }
 
 /** The colour of the side of life all its notes are about, if it is one. */

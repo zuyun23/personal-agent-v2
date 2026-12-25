@@ -42,6 +42,7 @@ import dev.personalagent.pages.money.OverviewScreen
 import dev.personalagent.pages.notes.MemoryScreen
 import dev.personalagent.pages.notes.NoteSheet
 import dev.personalagent.pages.notes.PeopleScreen
+import dev.personalagent.pages.notes.PersonDay
 import dev.personalagent.pages.notes.SentencesSheet
 import dev.personalagent.pages.plans.EditPlanSheet
 import dev.personalagent.pages.plans.PlanActions
@@ -376,7 +377,27 @@ class MineTest {
 
     @Test
     fun whereANoteComesFrom() = compose.shoot("sheet-note") {
-        OnSheet("在成都开花店") { act -> NoteSheet(Made.known.find("n1")!!, Made.sides, Made.today, act, ways) { null } }
+        OnSheet("在成都开花店") { act -> NoteSheet(Made.known.find("n1")!!, Made.sides, Made.today, act, ways, { null }) { null } }
+        compose.onAllNodesWithText("还是这样").assertCountEquals(0)
+    }
+
+    @Test
+    fun whatIsInDoubtIsStillSo() {
+        compose.shoot("sheet-doubted") {
+            OnSheet("膝盖不舒服") { act -> NoteSheet(Made.known.find("n3")!!, Made.sides, Made.today, act, ways, { null.also { asked += "still" } }) { null } }
+        }
+        touch("还是这样")
+        compose.waitForIdle()
+        assertEquals(listOf("still"), asked)
+    }
+
+    @Test
+    fun theirOwnDays() {
+        val own = Made.known.copy(days = listOf(PersonDay("d9", "生日", "4月2日", Made.today.plusDays(22), "还有 22 天")))
+        compose.shoot("memory-days", tab = Tab.ABOUT) { Frame("全部记忆", back = {}) { MemoryScreen(own, Made.sides, Made.today, ways) } }
+        compose.onNodeWithText("你的日子").assertIsDisplayed()
+        touch("生日 4月2日")
+        assertEquals(listOf("open day/d9"), asked)
     }
 
     @Test
