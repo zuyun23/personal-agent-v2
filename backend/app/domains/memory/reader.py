@@ -107,9 +107,9 @@ def _wellmade(value: object) -> object:
     """This only takes away a doubt: an odd one is let go, rather than all that was found."""
     items = value if isinstance(value, list) else []
     return [
-        one | {key: one.get(key) or "" for key in ("ref", "quote")}
+        {key: str(one.get(key) or "") for key in ("note", "ref", "quote")}
         for one in items
-        if isinstance(one, dict) and isinstance(one.get("note"), str)
+        if isinstance(one, dict)
     ]
 
 
@@ -357,12 +357,15 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
                 day.what = "生日"
     people = [p for p in found.people if p.in_words() and real(p)]
     doubted = {n.ref for n in material.notes if n.doubted} - {e.note for e in end}
-    return Read(
-        end=end,
-        still=[s for s in found.still if s.note in doubted and real(s)],
-        add=add,
-        people=people,
-        over=[o for o in found.over if real(o)],
+    # Not made anew: that would look at the shape of everything once more.
+    return found.model_copy(
+        update={
+            "end": end,
+            "still": [s for s in found.still if s.note in doubted and real(s)],
+            "add": add,
+            "people": people,
+            "over": [o for o in found.over if real(o)],
+        }
     )
 
 
