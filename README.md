@@ -76,6 +76,12 @@ ssh -N -L 8100:127.0.0.1:8100 用户名@服务器
 git pull && docker compose up -d --build
 ```
 
+要退回以前的版本，先备份，再用现在这一版把数据库退回去，然后才换回旧代码：旧版不认识后来的步骤，会起不来。退到哪一步，看旧版 `backend/alembic/versions/` 里最后一个编号：
+
+```bash
+docker compose stop app && docker compose run --rm app alembic downgrade 0013
+```
+
 数据都在 Docker 卷 `personal-agent_db` 里。备份一次，存到 `~/backups/` 下和项目文件夹同名的地方，超过 14 天的自动删掉：
 
 ```bash
