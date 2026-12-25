@@ -159,9 +159,64 @@ def gap(days: Sequence[Days], first: date, last: date) -> Days | None:
     return None
 
 
+class Cover:
+    """Of which days all is told that can be."""
+
+    def __init__(self, session: Session, user_id: UUID, today: date) -> None:
+        self.present = month_of(today)
+        first = Entry.user_id == user_id, Entry.ended_at.is_(None)
+        self.beginning = session.scalar(select(func.min(Entry.day)).where(*first))
+        self.apps = known(session, user_id)
+        begins = self.present[0]
+        for _ in range(USUAL):
+            begins = (begins - DAY).replace(day=1)
+        month = func.date_trunc("month", Entry.day)
+        lately = select(month).where(*first, Entry.day >= begins, Entry.day < self.present[0])
+        self._lately = sorted(found.date() for found in session.scalars(lately.distinct()))
+        self._in_use = {app for app in self.apps if self._in_use_now(app)}
+
+    def whole(self, app: str, first: date, last: date) -> bool:
+        return gap(self.apps[app], first, last) is None
+
+    def _some(self, app: str, first: date, last: date) -> bool:
+        return any(min(e, last) - max(b, first) >= FEW for b, e in self.apps[app])
+
+    def _in_use_now(self, app: str) -> bool:
+        """Two of the last months have all of it, or one has and it still tells something."""
+        have = [first for first in self._lately if self.whole(app, *month_of(first))]
+        if len(have) != 1:
+            return len(have) > 1
+        return any(self._some(app, *month_of(f)) for f in (self._lately[-1], self.present[0]))
+
+    def of(self, first: date, last: date) -> list[str]:
+        """The apps that these days should have all of: those in use, and those that tell of
+        some of the days, for then it is not the whole that is known."""
+        return [
+            app
+            for app in APPS
+            if app in self._in_use or (app in self.apps and self._some(app, first, last))
+        ]
+
+    def lacks(self, first: date, last: date) -> tuple[str, Days] | None:
+        """The app, and the first days it says nothing of."""
+        gaps = ((app, gap(self.apps[app], first, last)) for app in self.of(first, last))
+        return next(((app, days) for app, days in gaps if days), None)
+
+    def begins_in(self, first: date, last: date) -> bool:
+        """The time in which the user began has only its end, unless a bill has all of it."""
+        if self.beginning is None:
+            return True
+        return self.beginning >= first and not any(self.whole(a, first, last) for a in self.apps)
+
+    def covered(self, first: date, last: date) -> bool:
+        """Whether these days can stand beside others."""
+        return self.lacks(first, last) is None and not self.begins_in(first, last)
+
+
 def look(session: Session, user_id: UUID, today: date) -> Months:
     """All of it from the same entries, once read."""
-    present = month_of(today)
+    cover = Cover(session, user_id, today)
+    present = cover.present
     firsts = [present[0]]
     while len(firsts) < SHOWN:
         firsts.append((firsts[-1] - DAY).replace(day=1))
@@ -172,52 +227,27 @@ def look(session: Session, user_id: UUID, today: date) -> Months:
     by_month = defaultdict(list)
     for entry in rows:
         by_month[entry.day.replace(day=1)].append(entry)
-    apps = known(session, user_id)
-    past = [first for first in sorted(by_month) if first < present[0]]
-    lately = [first for first in past if first in firsts[1 : USUAL + 1]]
-
-    def whole(app: str, first: date) -> bool:
-        return gap(apps[app], *month_of(first)) is None
-
-    def some(app: str, first: date) -> bool:
-        last = month_of(first)[1]
-        return any(min(e, last) - max(b, first) >= FEW for b, e in apps[app])
-
-    def in_use_now(app: str) -> bool:
-        """Two of the last months have all of it, or one has and it still tells something."""
-        have = [first for first in lately if whole(app, first)]
-        return len(have) > 1 or bool(have) and any(some(app, f) for f in (lately[-1], present[0]))
-
-    in_use = {app for app in apps if in_use_now(app)}
-
-    def of(first: date) -> list[str]:
-        """The apps that a month should have all of: those in use, and those that tell of some
-        of its days, for then it is not the whole month that is known."""
-        return [app for app in APPS if app in in_use or (app in apps and some(app, first))]
-
-    beginning = session.scalar(
-        select(func.min(Entry.day)).where(Entry.user_id == user_id, Entry.ended_at.is_(None))
-    )
 
     def month(first: date) -> Month:
         last, entries = month_of(first)[1], by_month.get(first, [])
         month = Month(first, last, add_up(entries, waits), _by_day(entries, waits), len(entries))
         if not entries or first == present[0]:
             return month
-        if lacks := next(((a, g) for a in of(first) if (g := gap(apps[a], first, last))), None):
+        if lacks := cover.lacks(first, last):
             return replace(month, lacks=lacks)
-        # The month in which the user began has only its end, unless a bill has all of it.
-        if beginning >= first and not any(whole(app, first) for app in apps):
-            return replace(month, begins=beginning)
+        if cover.begins_in(first, last):
+            return replace(month, begins=cover.beginning)
         return replace(month, fair=True)
 
     all_ = [month(first) for first in sorted(firsts) if first >= min(by_month)]
     looked_at = next(one for one in reversed(all_) if one.entries)
     until = min(today - DAY, looked_at.last)
-    here = of(looked_at.first)
-    ends = {app: max(ends for _, ends in apps[app]) for app in here}
+    here = cover.of(looked_at.first, looked_at.last)
+    ends = {app: max(ends for _, ends in cover.apps[app]) for app in here}
     through = min([until, *ends.values()])
-    if through < looked_at.first or any(gap(apps[a], looked_at.first, through) for a in here):
+    if through < looked_at.first or any(
+        not cover.whole(app, looked_at.first, through) for app in here
+    ):
         through = None
     late = [(app, end) for app, end in ends.items() if end < today - DAY - QUIET]
     return Months(all_, looked_at, late, through)

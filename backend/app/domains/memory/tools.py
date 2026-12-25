@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core import dates
 from app.core.dates import Yearly
 from app.core.errors import NotDone
-from app.domains.memory import notes, people
+from app.domains.memory import interests, notes, people
 from app.domains.memory.models import NAME, NOTE, WHAT
 from app.kernel.domain import Asking, Result, Tool
 
@@ -37,7 +37,9 @@ class Fact(BaseModel):
 class UpdateNotes(BaseModel):
     add: list[Fact] = Field(default_factory=list, max_length=5)
     end: list[str] = Field(
-        default_factory=list, max_length=10, description="要忘掉或不再成立的，写编号，如 n12"
+        default_factory=list,
+        max_length=10,
+        description="要忘掉或不再成立的，写编号，如 n12；［看出来的］里不要再留意的，写 i 开头的编号，如 i3；只是其中一样，写 i3 宁德时代",
     )
 
 
@@ -93,6 +95,11 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
     for ref in wanted.end:
         if notes.number(ref) in changed:
             continue  # Ended by what took its place.
+        if ref.strip().lower().startswith("i"):
+            area, _, thing = ref.strip().partition(" ")
+            change = interests.unhear(session, asking.user_id, asking.turn_id, area, thing)
+            done.append(change.text)
+            continue
         note = notes.by_ref(session, asking.user_id, ref)
         change = notes.end(session, asking.user_id, asking.turn_id, note, quote=asking.question)
         done.append(change.text)

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from app.domains.memory import keeper, notes, people, portrait, tools
+from app.domains.memory import interests, keeper, notes, people, portrait, tools
 from app.domains.memory.api import router
 from app.kernel.domain import Chore, Domain, Kit
 
@@ -8,7 +8,7 @@ things = notes.things
 
 
 def chores(kit: Kit) -> Sequence[Chore]:
-    return [*keeper.chores(kit), *portrait.chores(kit)]
+    return [*keeper.chores(kit), *portrait.chores(kit), *interests.chores(kit)]
 
 
 def domain() -> Domain:
@@ -18,6 +18,7 @@ def domain() -> Domain:
         tools=tools.tools(),
         guide=tools.GUIDE,
         brief=notes.brief,
+        noticed=interests.noticed,
         agenda=people.agenda,
         unsaid=("memory.",),  # What they took away they do not want to hear of again.
         chores=chores,
@@ -29,6 +30,7 @@ def domain() -> Domain:
             "memory.person": people.undo_person,
             "memory.day": people.undo_day,
             "memory.day_dropped": people.undo_drop_day,
+            "memory.unheard": interests.undo_unheard,
         },
         router=router,
     )

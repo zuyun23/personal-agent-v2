@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from app.domains.money import api, balances, book, imports, tools
+from app.domains.money import api, balances, book, findings, imports, tools
 from app.domains.money.same import waiting
 from app.domains.money.totals import add_up, between, month_of, yuan
 from app.kernel.domain import Asking, Domain
@@ -24,6 +24,8 @@ def brief(session: Session, asking: Asking) -> str:
     rows = between(session, asking.user_id, min(first, today - LOOK_BACK), last)
     there = tools.balances_in_words(session, asking)
     there = ["［余额］", *there] if there else []
+    if habits := findings.confirmed(session, asking):
+        there += ["［对方确认过的花钱习惯］", *habits]
     if not rows:
         return "\n".join(there)
     waits = waiting(session, rows)
@@ -52,7 +54,9 @@ def domain() -> Domain:
         tools=tools.tools(),
         guide=tools.GUIDE,
         brief=brief,
-        unsaid=("money.imported",),
+        noticed=findings.noticed,
+        chores=findings.chores,
+        unsaid=("money.imported", *findings.OWN),
         undo={
             "money.saved": book.undo_saved,
             "money.changed": book.undo_changed,
@@ -62,6 +66,8 @@ def domain() -> Domain:
             "money.imported": imports.undo_imported,
             "money.balance": balances.undo_told,
             "money.place_removed": balances.undo_removed,
+            "money.confirmed": findings.undo_confirmed,
+            "money.dropped": findings.undo_dropped,
         },
         router=api.router,
     )

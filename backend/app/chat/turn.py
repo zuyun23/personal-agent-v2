@@ -20,7 +20,7 @@ from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.hub import Hub
 from app.kernel import changes
-from app.kernel.domain import Asking, Domain, Result, Tool, briefs, by_hand
+from app.kernel.domain import Asking, Domain, Result, Tool, briefs, by_hand, noticed
 from app.llm.model import Answer, Model, ModelError, ToolCall
 
 log = logging.getLogger(__name__)
@@ -99,6 +99,8 @@ class Turn:
 
     def _known(self, session: Session) -> str:
         parts = (briefs, by_hand)
+        if not self._work.unasked:
+            parts += (noticed,)
         return "\n\n".join(filter(None, (p(self._domains, session, self._asking) for p in parts)))
 
     async def answered(self, answer: Answer, transcript: list[dict[str, Any]]) -> None:

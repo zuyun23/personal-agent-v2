@@ -6,7 +6,7 @@ amount. When the amounts are equal and the time fits, it is one payment. When th
 near, nobody can know: the later one is asked about or shown beside the total, never quietly
 added and never quietly dropped."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
@@ -65,6 +65,11 @@ def by_ref(session: Session, user_id: UUID, text: str) -> Entry:
     if entry is None or entry.user_id != user_id or entry.ended_at is not None:
         raise NotDone(f"账上没有编号是 {text} 的一笔")
     return entry
+
+
+def by_ids(session: Session, user_id: UUID, ids: Collection[int]) -> list[Entry]:
+    here = Entry.user_id == user_id, Entry.id.in_(ids), Entry.ended_at.is_(None)
+    return list(session.scalars(select(Entry).where(*here)))
 
 
 def describe(entry: Entry) -> str:

@@ -106,6 +106,7 @@ class Line:
             shop_order=self.shop_order or None,
             refund_of=self.refund_of,
             left_out=self.left_out,
+            person=self.person,
             filled=self.filled or None,
             entry_id=self.entry.id if self.entry else self.booked,
         )

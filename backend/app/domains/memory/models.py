@@ -161,3 +161,44 @@ class Reading(Base):
     change: Mapped[int] = mapped_column(BigInteger, default=0)
     # Tries at what comes next that failed. After a few it is passed over.
     failures: Mapped[int] = mapped_column(default=0)
+
+
+class Mention(Base):
+    """That the user talked about something of an area in one message, and in which words. How
+    often is counted when it is read."""
+
+    __tablename__ = "mentions"
+    __table_args__ = (Index("ix_mentions_user_id_day", "user_id", "day"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    area: Mapped[str] = mapped_column(String(10))
+    things: Mapped[list[str]] = mapped_column(JSONB)
+    quote: Mapped[str] = mapped_column(String(QUOTE))
+    # Where the user was.
+    day: Mapped[date]
+
+
+class Unheard(Base):
+    """An area, or one thing in it, that the user does not want counted."""
+
+    __tablename__ = "unheard"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    area: Mapped[str] = mapped_column(String(10))
+    # None: all of the area.
+    thing: Mapped[str | None] = mapped_column(String(20))
+
+
+class Hearing(Base):
+    """Whether what a user talks about is counted, and how far the chat was read for it."""
+
+    __tablename__ = "hearings"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    on: Mapped[bool] = mapped_column(default=False)
+    exchange: Mapped[int] = mapped_column(BigInteger, default=0)
+    failures: Mapped[int] = mapped_column(default=0)

@@ -8,6 +8,7 @@ undo each change it makes. The chat knows nothing about any one of them.
 from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from itertools import zip_longest
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -143,6 +144,10 @@ class Domain:
     # How things are now, read afresh before each answer and put next to the question. Facts
     # only, no instructions (those go in `guide`): other domains read it as a record too.
     brief: Callable[[Session, Asking], str] | None = None
+    # What it only noticed, a line each: nobody said it, so it is no fact. Only the chat reads
+    # it, to answer the user: in a brief it would be taken for a record, become a note, or a
+    # reason to speak up unasked.
+    noticed: Callable[[Session, Asking], Sequence[str]] | None = None
     # What it has on the days from one to another, both included.
     agenda: Agenda | None = None
     chores: Callable[[Kit], Sequence[Chore]] | None = None
@@ -157,6 +162,24 @@ class Domain:
 def briefs(domains: Sequence[Domain], session: Session, asking: Asking, skip: str = "") -> str:
     parts = [d.brief(session, asking) for d in domains if d.brief and d.name != skip]
     return "\n\n".join(part for part in parts if part)
+
+
+NOTICED = """\
+［看出来的］
+这些是从聊天次数和账单里看出来的，对方没有亲口说过。要举例、推荐、对比时可以优先想到；不要说成是对方说过的、喜欢的，不猜原因，没问到就不提。和对方说的不一致时，以对方说的为准。"""
+NOTICED_CHARS = 600
+
+
+def noticed(domains: Sequence[Domain], session: Session, asking: Asking) -> str:
+    """In turns, so that one domain does not crowd out another."""
+    each = [list(d.noticed(session, asking)) for d in domains if d.noticed]
+    lines, left = [], NOTICED_CHARS
+    for turn in zip_longest(*each):
+        for line in filter(None, turn):
+            left -= len(line)
+            if left >= 0:
+                lines.append(f"- {line}")
+    return "\n".join([NOTICED, *lines]) if lines else ""
 
 
 def by_hand(domains: Sequence[Domain], session: Session, asking: Asking) -> str:

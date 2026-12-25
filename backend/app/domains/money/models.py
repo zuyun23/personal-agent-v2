@@ -184,5 +184,53 @@ class PaymentNotice(Base):
     # What the bill says against it. own: from one pocket of the user to another. closed: not
     # paid, or paid back in full. Whether it is in the book is another matter, see lines.py.
     left_out: Mapped[str | None] = mapped_column(String(10))
+    # A person was paid and not a shop. None: read before this was kept.
+    person: Mapped[bool | None]
     # What it changed in an entry that was there before: the old value and the new one of each.
     filled: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class Finding(Base):
+    """Something the payments show that nobody said: a habit, or that it changed. The question
+    that shows it is kept with it, and asked again whenever the book changes."""
+
+    __tablename__ = "findings"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(String(60))
+    kind: Mapped[str] = mapped_column(String(10))
+    # The tool and what it was asked, see patterns.py. person: a sum somebody gets every month,
+    # found without the model, and told to nobody but the user until they say what it is.
+    tool: Mapped[str] = mapped_column(String(10))
+    asked: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # As of the last time it was asked.
+    figures: Mapped[str] = mapped_column(String(200))
+    entries: Mapped[list[int]] = mapped_column(JSONB)
+    until: Mapped[date]
+    holds: Mapped[bool] = mapped_column(default=True)
+    made_at: Mapped[datetime] = mapped_column(default=now)
+    # The user said that it is so, and maybe what it is. From then on it is their word.
+    confirmed_at: Mapped[datetime | None]
+    said: Mapped[str | None] = mapped_column(String(TEXT))
+    # The user does not want it noticed. Kept, so that it is not found again.
+    dropped_at: Mapped[datetime | None]
+
+
+class Looking(Base):
+    """Whether the payments of a user are looked through, and how far that is."""
+
+    __tablename__ = "lookings"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    on: Mapped[bool] = mapped_column(default=False)
+    # The last receipt and the last notice there were when the model looked, and when the
+    # findings were last checked against the book.
+    change: Mapped[int] = mapped_column(BigInteger, default=0)
+    notice: Mapped[int] = mapped_column(BigInteger, default=0)
+    checked_change: Mapped[int] = mapped_column(BigInteger, default=0)
+    checked_notice: Mapped[int] = mapped_column(BigInteger, default=0)
+    looked_at: Mapped[datetime | None]
+    failures: Mapped[int] = mapped_column(default=0)

@@ -7,6 +7,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,7 +17,7 @@ from app.core.clock import now
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
-from app.domains.memory import notes, people, portrait
+from app.domains.memory import interests, notes, people, portrait
 from app.domains.memory.models import REMOVED, Note, OtherName, Person, PersonDay
 from app.kernel import changes
 from app.kernel.changes import Change
@@ -115,5 +116,49 @@ def drop_day(id: UUID, me: Me, db: Db, hub: News) -> dict[str, Any]:
             raise NotDone("没有记过这个日子")
         person = session.get_one(Person, day.person_id) if day.person_id else None
         return people.drop_day(session, me.user_id, None, person, day.what)
+
+    return _write(me, db, hub, do)
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+@router.get("/interests")
+def talked_about(me: Me, db: Db) -> dict[str, Any]:
+    with db.begin() as session:
+        today = now().astimezone(ZoneInfo(me.timezone)).date()
+        found = interests.current(session, me.user_id, today)
+        return {
+            "on": interests.is_on(session, me.user_id),
+            "interests": [
+                {
+                    "id": one.ref,
+                    "name": one.area,
+                    "days": len(one.days),
+                    "last": one.last.isoformat(),
+                    "things": [{"name": name, "days": days} for name, days in one.in_order()],
+                    "said": [{"day": day.isoformat(), "quote": quote} for day, quote in one.said],
+                }
+                for one in found
+            ],
+        }
+
+
+@router.put("/interests")
+def turn(this: Switch, me: Me, db: Db, hub: News) -> dict[str, bool]:
+    with db.begin() as session:
+        lock_user(session, me.user_id)
+        interests.switch(session, me.user_id, this.on)
+    hub.tell(me.user_id)
+    return {"on": this.on}
+
+
+@router.delete("/interests/{ref}")
+def unhear(ref: str, me: Me, db: Db, hub: News, thing: str | None = None) -> dict[str, Any]:
+    """`thing`: only this one of it."""
+
+    def do(session: Session) -> Change:
+        return interests.unhear(session, me.user_id, None, ref, thing)
 
     return _write(me, db, hub, do)

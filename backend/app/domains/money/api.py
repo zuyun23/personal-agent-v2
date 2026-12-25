@@ -18,7 +18,7 @@ from app.core.clock import now
 from app.core.db import Database, lock_user
 from app.core.errors import NotDone
 from app.core.http import Db, News
-from app.domains.money import balances, bill_files, bills, book, imports, months, notices
+from app.domains.money import balances, bill_files, bills, book, findings, imports, months, notices
 from app.domains.money.models import APPS, TEXT, Entry
 from app.domains.money.notices import Told
 from app.domains.money.same import waiting
@@ -201,6 +201,63 @@ def _receipt(me: Me, db: Database, hub: News, do: Callable[[Session], Change | N
         raise HTTPException(409, str(reason)) from None
     hub.tell(me.user_id)
     return answer
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+class Confirming(BaseModel):
+    said: str | None = Field(None, max_length=TEXT)
+
+
+@router.get("/findings")
+def noticed(me: Me, db: Db) -> dict[str, Any]:
+    """What the payments show, each with those that show it."""
+    with db.begin() as session:
+        today = now().astimezone(book.zone_of(session, me.user_id)).date()
+        found = findings.current(session, me.user_id, today)
+        ids = {id for one in found for id in one.entries}
+        rows = {e.id: e for e in book.by_ids(session, me.user_id, ids)}
+        return {
+            "on": findings.is_on(session, me.user_id),
+            "findings": [
+                {
+                    "id": f"f{one.id}",
+                    "text": one.text,
+                    "figures": one.figures,
+                    "said": one.said,
+                    "confirmed": one.confirmed_at is not None,
+                    "entries": [_shown(rows[id], {}) for id in reversed(one.entries) if id in rows],
+                }
+                for one in found
+            ],
+        }
+
+
+@router.put("/findings")
+def turn(this: Switch, me: Me, db: Db, hub: News) -> dict[str, bool]:
+    with db.begin() as session:
+        lock_user(session, me.user_id)
+        findings.switch(session, me.user_id, this.on)
+    hub.tell(me.user_id)
+    return {"on": this.on}
+
+
+@router.post("/findings/{ref}/confirm")
+def confirm(ref: str, this: Confirming, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    def do(session: Session) -> Change:
+        return findings.confirm(session, findings.by_ref(session, me.user_id, ref), this.said)
+
+    return _receipt(me, db, hub, do)
+
+
+@router.delete("/findings/{ref}")
+def drop(ref: str, me: Me, db: Db, hub: News) -> dict[str, Any]:
+    def do(session: Session) -> Change:
+        return findings.drop(session, findings.by_ref(session, me.user_id, ref))
+
+    return _receipt(me, db, hub, do)
 
 
 @router.post("/notices")
