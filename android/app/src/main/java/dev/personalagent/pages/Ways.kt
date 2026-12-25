@@ -31,6 +31,8 @@ object On {
     const val BALANCES = "balances"
     const val BALANCE = "balance"
     const val ENTRY = "entry"
+    const val FINDING = "finding"
+    const val INTEREST = "interest"
     const val SIDE = "side"
     const val NEW_SIDE = "new-side"
 

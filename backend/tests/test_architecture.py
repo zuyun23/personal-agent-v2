@@ -172,7 +172,7 @@ WEB_LAYERS = [
 WEB_INSIDE = [
     {"markdown.js", "pictures.js", "outbox.js", "page.js", "amounts.js", "charts.js"},
     {"steps.js", "compose.js", "placed.js", "bills.js"},
-    {"live.js", "row.js", "noted.js", "planned.js", "reminded.js"},
+    {"live.js", "row.js", "noted.js", "noticed.js", "planned.js", "reminded.js"},
     {"chat.js"} | {"reminders.js", "money.js", "book.js", "people.js", "topic.js", "memory.js"},
     {"about.js"},
 ]

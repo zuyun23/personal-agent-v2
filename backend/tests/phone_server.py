@@ -36,6 +36,7 @@ class Stage:
         # What is asked in the background finds nothing. Without an answer it would be asked again
         # and again, and a new block would go on looking for what belongs to it.
         self.model.finds |= {"sort things": [{"things": []}], "read notes": [{}]}
+        self.model.finds |= {"listen for interests": [{"heard": []}]}
         self.holds: list[asyncio.Event] = []
         self.releases = settings.phone_releases
         self.app = create_app(settings, self.model, areas.everything(settings))

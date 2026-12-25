@@ -15,7 +15,7 @@ from app.domains.money import balances, book, months
 from app.domains.money.book import Said, describe, ref
 from app.domains.money.models import PLACE, TEXT, Entry
 from app.domains.money.same import waiting
-from app.domains.money.totals import Totals, add_up, between, month_of, yuan
+from app.domains.money.totals import Totals, add_up, between, items, month_of, yuan
 from app.domains.money.words import CATEGORIES
 from app.kernel.domain import Asking, Result, Tool
 
@@ -111,7 +111,7 @@ class SaveBalances(BaseModel):
 class ReadEntries(BaseModel):
     first: Day = Field(description="从哪天")
     last: Day = Field(description="到哪天，那天也算")
-    words: str | None = Field(None, max_length=20, description="说明或商户里有这个词的")
+    words: str | None = Field(None, max_length=20, description="说明、商户或买的东西里有这个词的")
     category: Category | None = None
 
 
@@ -305,12 +305,19 @@ def read_entries(session: Session, asking: Asking, wanted: ReadEntries) -> Resul
         session, asking.user_id, wanted.first, wanted.last, wanted.words, wanted.category
     )
     waits, zone = waiting(session, rows), ZoneInfo(asking.timezone)
+    # Why it was found, where the entry itself does not say so.
+    bought = items(session, rows[:LISTED]) if wanted.words else {}
+
+    def listed(entry: Entry) -> str:
+        said, item = line(entry, zone, waits), bought.get(entry.id)
+        return f"{said}（买的 {item}）" if item and item not in said else said
+
     data = {
         "单位": "元",
         **in_words(add_up(rows, waits)),
         **(_usual(session, asking) if wanted.last - wanted.first > MONTH else {}),
         "笔数": f"共 {len(rows)} 笔" + (f"，列出最近 {LISTED} 笔" if len(rows) > LISTED else ""),
-        "明细": [line(entry, zone, waits) for entry in rows[:LISTED]],
+        "明细": [listed(entry) for entry in rows[:LISTED]],
     }
     return Result(data, note=f"{len(rows)} 笔")
 

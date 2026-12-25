@@ -29,6 +29,8 @@ import dev.personalagent.pages.money.BalancesSheet
 import dev.personalagent.pages.money.BookScreen
 import dev.personalagent.pages.money.EntryActions
 import dev.personalagent.pages.money.EntrySheet
+import dev.personalagent.pages.money.FindingSheet
+import dev.personalagent.pages.money.Findings
 import dev.personalagent.pages.money.Looking
 import dev.personalagent.pages.money.MoneyTabs
 import dev.personalagent.pages.money.Month
@@ -36,6 +38,8 @@ import dev.personalagent.pages.money.MonthRow
 import dev.personalagent.pages.money.Overview
 import dev.personalagent.pages.money.OverviewScreen
 import dev.personalagent.pages.notes.DaySheet
+import dev.personalagent.pages.notes.InterestSheet
+import dev.personalagent.pages.notes.Interests
 import dev.personalagent.pages.notes.Known
 import dev.personalagent.pages.notes.MemoryScreen
 import dev.personalagent.pages.notes.NoteSheet
@@ -120,8 +124,10 @@ fun ServerPage(at: String, here: Here) {
             val money by account.overview.state.collectAsStateWithLifecycle()
             val things = things(account)
             val both = together(money, things) { money.value!! to things.value!! }
-            PageFrame(here, at, "财务", both, account.things + account.overview) { (all, rest), now ->
-                OverviewScreen(all, rest, now, here.zone, here.look, account::tick, ways)
+            // The page does not wait for what may be seen in the payments.
+            val findings by account.findings.state.collectAsStateWithLifecycle()
+            PageFrame(here, at, "财务", both, account.things + account.overview + account.findings) { (all, rest), now ->
+                OverviewScreen(all, rest, now, here.zone, here.look, account::tick, ways, findings.value) { on -> account.changes.start { Findings.turn(it, on) } }
             }
         }
         At.BOOK -> Book(here)
@@ -136,8 +142,10 @@ fun ServerPage(at: String, here: Here) {
             val sides by account.sides.state.collectAsStateWithLifecycle()
             val both = together(known, sides) { known.value!! to sides.value!! }
             val people = at == At.PEOPLE
-            PageFrame(here, at, if (people) "身边的人" else "全部记忆", both, listOf(account.known, account.sides)) { (all, where), now ->
-                if (people) PeopleScreen(all, day(now, here), ways) else MemoryScreen(all, where, day(now, here), ways)
+            val interests by account.interests.state.collectAsStateWithLifecycle()
+            PageFrame(here, at, if (people) "身边的人" else "全部记忆", both, listOfNotNull(account.known, account.sides, account.interests.takeIf { !people })) { (all, where), now ->
+                if (people) PeopleScreen(all, day(now, here), ways)
+                else MemoryScreen(all, where, day(now, here), ways, interests.value) { on -> account.changes.start { Interests.turn(it, on) } }
             }
         }
     }
@@ -249,6 +257,8 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
     val reminders = account.reminders.state.collectAsStateWithLifecycle().value.value
     val overview = account.overview.state.collectAsStateWithLifecycle().value.value
     val book = account.book.state.collectAsStateWithLifecycle().value.value
+    val findings = account.findings.state.collectAsStateWithLifecycle().value.value
+    val interests = account.interests.state.collectAsStateWithLifecycle().value.value
 
     /** It was not read yet. Said in the sheet: it covers what the page says. */
     fun wait(page: Page<*>) = page.state.value.problem.let { why -> One(if (why == null) "正在读…" else "还没有读到") { why?.let { Faint(it) } } }
@@ -315,6 +325,12 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
                     merge = { of, other -> changes.make { Month.merge(it, listOf(of.id, other.id)) } },
                 )
                 One(entry.title) { act -> EntrySheet(entry, book, today, act, actions) }
+            }
+            On.FINDING -> (findings ?: return@run wait(account.findings)).find(id)?.let { one ->
+                One(one.text) { act -> FindingSheet(one, today, act, { said -> changes.make { Findings.confirm(it, one, said) } }) { changes.make { Findings.drop(it, one) } } }
+            }
+            On.INTEREST -> (interests ?: return@run wait(account.interests)).find(id)?.let { one ->
+                One(one.name) { act -> InterestSheet(one, today, act) { thing -> changes.make { Interests.leave(it, one, thing) } } }
             }
             On.PLACE -> (sides ?: return@run wait(account.sides)).let {
                 One("放在哪里") { act -> PlaceSheet(sides, id, known?.find(id)?.person != null, act) { key -> changes.make("本来就放在这里") { Sides.put(it, id, key) } } }

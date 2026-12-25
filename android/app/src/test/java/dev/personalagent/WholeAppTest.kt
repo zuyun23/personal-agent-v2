@@ -16,7 +16,9 @@ import dev.personalagent.link.Tunnel
 import dev.personalagent.notify.Notices
 import dev.personalagent.pages.money.Kind
 import dev.personalagent.pages.money.Month
+import dev.personalagent.pages.money.Findings
 import dev.personalagent.pages.money.Overview
+import dev.personalagent.pages.notes.Interests
 import dev.personalagent.pages.notes.Note
 import dev.personalagent.pages.plans.Plans
 import dev.personalagent.pages.reminders.Reminder
@@ -500,6 +502,11 @@ class WholeAppTest : RealServer() {
 
         val card = me.overview.state.value.value!!.places.single()
         me.changes.start { Overview.change(it, card, 3_150_000) }
+        (listOf(me.findings, me.interests)).forEach { it.show(true) }
+        wait("what is off at first") { me.findings.state.value.value?.on == false && me.interests.state.value.value?.on == false }
+        me.changes.start { Findings.turn(it, true) }
+        me.changes.start { Interests.turn(it, true) }
+        wait("it is turned on") { me.findings.state.value.value?.on == true && me.interests.state.value.value?.on == true }
         wait("the other amount") { me.overview.state.value.value!!.places.single().cents == 3_150_000L }
 
         fun sides() = me.sides.state.value.value!!

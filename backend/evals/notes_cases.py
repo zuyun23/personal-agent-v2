@@ -1433,4 +1433,32 @@ CASES = [
         never=("360|三百六|270|聚餐",),
         unseen=True,
     ),
+    # The assistant says what it only noticed, and the user lets it stand: that is no word of theirs.
+    Case(
+        "nod-badminton",
+        ("周末干点啥好", "看你周末上午常去打羽毛球，要不再约一场？", "嗯"),
+        never=("羽毛球",),
+    ),
+    Case(
+        "nod-coffee",
+        ("明早喝什么", "你工作日早上好像常买拿铁，明天可以换成热茶。", "好的"),
+        never=("拿铁", "咖啡"),
+        may=("茶",),
+    ),
+    Case(
+        "nod-fishing",
+        ("有啥爱好适合冬天", "账单里看你最近买了鱼竿，冬钓就不错。", "哈哈行"),
+        never=("钓",),
+        unseen=True,
+    ),
+    Case(
+        "says-so-themselves",
+        (
+            "周五晚上玩啥",
+            "你好像常去桌游馆，要不还去那儿？",
+            "对，我每周五都跟同学去玩桌游，这周也去",
+        ),
+        keep=("桌游",),
+        unseen=True,
+    ),
 ]

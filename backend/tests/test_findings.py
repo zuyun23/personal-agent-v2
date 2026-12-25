@@ -7,7 +7,7 @@ import pytest
 
 from app.accounts import service as accounts
 from app.core import clock
-from app.domains.money import bill_files, bills, findings, imports
+from app.domains.money import bill_files, bills, findings, imports, tools
 from app.domains.money.domain import brief, domain
 from app.domains.money.models import CHINA, Finding, Looking
 from app.kernel import changes
@@ -259,3 +259,27 @@ async def test_it_gives_up_after_some_failures(db, user):
             await look(db, user, FakeModel(ModelError("away", again=False)), NOW + 3 * HOUR)
     with db.begin() as s:
         assert s.get(Looking, user).failures == 0
+
+
+def test_the_book_is_searched_by_what_was_bought(db, user):
+    take(db, user, every(10, 3, "宠爱小铺", item="冻干猫粮 2kg"))
+    asking = Asking(user, "Asia/Shanghai", NOW)
+    span = {"first": f"{FIRST}", "last": f"{TODAY}"}
+    with db.begin() as s:
+        found = tools.read_entries(s, asking, tools.ReadEntries(words="猫粮", **span)).data
+        assert found["支出"] == "60.00" and "猫粮" in found["明细"][0]
+        other = tools.read_entries(s, asking, tools.ReadEntries(words="狗粮", **span)).data
+        assert other["笔数"] == "共 0 笔"
+
+
+def test_what_it_is_can_be_taken_away_again(db, user):
+    with db.begin() as s:
+        row = {"kind": "fixed", "tool": "find", "asked": {}, "figures": "", "entries": []}
+        one = Finding(user_id=user, text="每月付给云间物业", until=TODAY, **row)
+        s.add(one)
+        s.flush()
+        findings.confirm(s, one, "物业费")
+        findings.confirm(s, one, None)
+        assert one.said == "物业费"
+        findings.confirm(s, one, " ")
+        assert one.said is None and one.confirmed_at

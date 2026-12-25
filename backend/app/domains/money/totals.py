@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import Session
 
-from app.domains.money.models import SPENDING, Entry
+from app.domains.money.models import SPENDING, Entry, PaymentNotice
 
 
 def yuan(cents: int) -> str:
@@ -50,10 +50,26 @@ def between(
     )
     if words:
         like = "%" + words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        query = query.where(or_(Entry.text.ilike(like), Entry.payee.ilike(like)))
+        query = query.where(or_(Entry.text.ilike(like), Entry.payee.ilike(like), _bought(like)))
     if category:
         query = query.where(Entry.category == category)
     return list(session.scalars(query.order_by(Entry.day.desc(), Entry.id.desc())))
+
+
+def _bought(like: str) -> ColumnElement[bool]:
+    """What was bought, as a bill has it. The entry may only say where."""
+    lines = select(PaymentNotice.id).where(
+        PaymentNotice.entry_id == Entry.id, PaymentNotice.item.ilike(like)
+    )
+    return lines.exists()
+
+
+def items(session: Session, entries: Iterable[Entry]) -> dict[int, str]:
+    lines = select(PaymentNotice.entry_id, PaymentNotice.item).where(
+        PaymentNotice.entry_id.in_([entry.id for entry in entries]),
+        PaymentNotice.item.is_not(None),
+    )
+    return {id: item for id, item in session.execute(lines) if id is not None and item}
 
 
 def add_up(entries: Iterable[Entry], waits: Collection[int]) -> Totals:

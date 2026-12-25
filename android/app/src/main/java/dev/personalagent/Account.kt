@@ -16,7 +16,9 @@ import dev.personalagent.pages.Changes
 import dev.personalagent.pages.Page
 import dev.personalagent.pages.money.Looking
 import dev.personalagent.pages.money.Month
+import dev.personalagent.pages.money.Findings
 import dev.personalagent.pages.money.Overview
+import dev.personalagent.pages.notes.Interests
 import dev.personalagent.pages.notes.Known
 import dev.personalagent.pages.plans.Plans
 import dev.personalagent.pages.reminders.Reminder
@@ -73,6 +75,8 @@ class Account(
     val plans = Page(workers) { Plans.read(server) }
     val reminders = Page(workers) { Reminder.read(server) }
     val overview = Page(workers) { Overview.read(server) }
+    val findings = Page(workers) { Findings.read(server) }
+    val interests = Page(workers) { Interests.read(server) }
 
     /** The month the user turned to. Null for the current one, whichever that is by then. */
     val month = MutableStateFlow<YearMonth?>(null)
@@ -83,7 +87,7 @@ class Account(
 
     /** What can be in a side of the user's life, and what is where. */
     val things = listOf(sides, known, plans, reminders)
-    val changes = Changes(scope, server) { (things + overview + book).forEach { it.again() } }
+    val changes = Changes(scope, server) { (things + overview + book + findings + interests).forEach { it.again() } }
 
     /** The reminders that are just being ticked off. */
     private val ending = ConcurrentHashMap.newKeySet<String>()

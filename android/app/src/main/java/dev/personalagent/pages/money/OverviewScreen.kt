@@ -89,9 +89,9 @@ private const val SOME_DAYS = 7
 private const val FEW = 6
 
 /** How money stands: what there is, this month, and the months side by side. [look] opens the
- * book at a month, and at one category. */
+ * book at a month, and at one category. [findings] may come later, or not at all. */
 @Composable
-fun OverviewScreen(all: Overview, things: Things, now: Instant, zone: ZoneId, look: (Looking) -> Unit, tick: (Reminder) -> Unit, ways: Ways) = Scroll {
+fun OverviewScreen(all: Overview, things: Things, now: Instant, zone: ZoneId, look: (Looking) -> Unit, tick: (Reminder) -> Unit, ways: Ways, findings: Findings? = null, turn: (Boolean) -> Unit = {}) = Scroll {
     val today = now.atZone(zone).toLocalDate()
     MoneyTabs(At.MONEY, ways)
     if (all.month == null && all.places.isEmpty()) {
@@ -105,6 +105,7 @@ fun OverviewScreen(all: Overview, things: Things, now: Instant, zone: ZoneId, lo
     Saving(things, ways)
     all.month?.let { ThisMonth(it, today, look) }
     SideBySide(all, today, look)
+    findings?.let { FindingsPart(it, ways, turn) }
     RemindersPart(things.reminders("money"), now, zone, tick, ways)
     NotesPart(things.notes("money"), today, ways)
 }

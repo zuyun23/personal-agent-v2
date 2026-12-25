@@ -3,12 +3,17 @@ package dev.personalagent
 import dev.personalagent.pages.money.Balance
 import dev.personalagent.pages.money.Compared
 import dev.personalagent.pages.money.Entry
+import dev.personalagent.pages.money.Finding
+import dev.personalagent.pages.money.Findings
 import dev.personalagent.pages.money.Going
 import dev.personalagent.pages.money.Kind
 import dev.personalagent.pages.money.Month
 import dev.personalagent.pages.money.Overview
+import dev.personalagent.pages.money.Paid
 import dev.personalagent.pages.money.Sum
 import dev.personalagent.pages.money.Usual
+import dev.personalagent.pages.notes.Interest
+import dev.personalagent.pages.notes.Interests
 import dev.personalagent.pages.notes.Known
 import dev.personalagent.pages.notes.Note
 import dev.personalagent.pages.notes.Person
@@ -101,6 +106,16 @@ object Made {
 
     private fun sum(month: Int, spent: Long, earned: Long, fair: Boolean = true, reason: String? = null, entries: Int = 40) =
         Sum(YearMonth.of(2026, 3).plusMonths(month.toLong()), entries, spent, earned, fair, reason)
+
+    val findings = Findings(
+        true,
+        listOf(
+            Finding("f1", "周末上午常去蓝天羽毛球馆", "11月8日到3月8日 21 次里有 21 次在星期六、日", null, false, listOf(Paid(today.minusDays(3), "蓝天羽毛球馆 场地费", 6000), Paid(today.minusDays(10), "蓝天羽毛球馆", 6000))),
+            Finding("f2", "每个月付给阿宁", "连着 4 个月都有，每次约 3,200 元", "房租", true, emptyList()),
+        ),
+    )
+
+    val interests = Interests(true, listOf(Interest("i1", "吃喝", 4, today.minusDays(1), listOf("水煮鱼" to 3, "麻婆豆腐" to 1), listOf(today.minusDays(1) to "水煮鱼怎么做才嫩", today.minusDays(6) to "麻婆豆腐要不要焯水"))))
 
     val overview = Overview(
         listOf(Balance("p1", "招商卡", false, 3_200_000, today.minusDays(3)), Balance("p2", "旅行存款", false, 1_250_000, today.minusDays(40)), Balance("p3", "花呗", true, 86_050, today.minusDays(3))),

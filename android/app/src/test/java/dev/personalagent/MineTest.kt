@@ -34,12 +34,16 @@ import dev.personalagent.pages.money.BalancesSheet
 import dev.personalagent.pages.money.BookScreen
 import dev.personalagent.pages.money.EntryActions
 import dev.personalagent.pages.money.EntrySheet
+import dev.personalagent.pages.money.FindingSheet
+import dev.personalagent.pages.money.FindingsPart
 import dev.personalagent.pages.money.Looking
 import dev.personalagent.pages.money.MoneyTabs
 import dev.personalagent.pages.money.MonthRow
 import dev.personalagent.pages.money.Overview
 import dev.personalagent.pages.money.OverviewScreen
 import dev.personalagent.pages.notes.MemoryScreen
+import dev.personalagent.pages.notes.InterestSheet
+import dev.personalagent.pages.notes.Interests
 import dev.personalagent.pages.notes.NoteSheet
 import dev.personalagent.pages.notes.PeopleScreen
 import dev.personalagent.pages.notes.PersonDay
@@ -56,6 +60,7 @@ import dev.personalagent.ui.Act
 import dev.personalagent.ui.Frame
 import dev.personalagent.ui.Receipt
 import dev.personalagent.ui.Said
+import dev.personalagent.ui.Scroll
 import dev.personalagent.ui.SheetBody
 import dev.personalagent.ui.palette
 import kotlinx.coroutines.CompletableDeferred
@@ -260,6 +265,56 @@ class MineTest {
         overview("overview-new", Overview(emptyList(), null, null, emptyList()))
         touch("工资到账 9000")
         assertEquals(listOf("ask 工资到账 9000"), asked)
+    }
+
+    @Test
+    fun whatThePaymentsShow() {
+        compose.shoot("overview-findings", tab = Tab.ABOUT) {
+            Frame("财务", back = {}) { Scroll { FindingsPart(Made.findings, ways) { asked += "turn $it" } } }
+        }
+        compose.onNodeWithText("你确认过").assertIsDisplayed()
+        touch("周末上午常去蓝天羽毛球馆")
+        touch("关掉")
+        assertEquals(listOf("open finding/f1", "turn false"), asked)
+    }
+
+    @Test
+    fun aHabitIsConfirmed() {
+        compose.shoot("sheet-finding") { OnSheet(Made.findings.all[0].text) { act -> FindingSheet(Made.findings.all[0], Made.today, act, { asked += "yes $it"; null }) { asked += "drop"; null } } }
+        compose.onNode(hasSetTextAction()).performTextReplacement("和同事打球")
+        touch("对，是这样")
+        compose.waitForIdle()
+        touch("不用留意这个")
+        compose.waitForIdle()
+        assertEquals(listOf("yes 和同事打球", "drop"), asked)
+    }
+
+    @Test
+    fun whatIsTalkedAbout() {
+        compose.shoot("memory-interests", tab = Tab.ABOUT) {
+            Frame("全部记忆", back = {}) { MemoryScreen(Made.known, Made.sides, Made.today, ways, Made.interests) { asked += "turn $it" } }
+        }
+        touch("水煮鱼、麻婆豆腐")
+        assertEquals(listOf("open interest/i1"), asked)
+    }
+
+    @Test
+    fun nothingIsCountedUntilTurnedOn() {
+        compose.shoot("memory-off", tab = Tab.ABOUT) {
+            Frame("全部记忆", back = {}) { MemoryScreen(Made.nobody.known, Made.sides, Made.today, ways, Interests(false, emptyList())) { asked += "turn $it" } }
+        }
+        touch("打开")
+        assertEquals(listOf("turn true"), asked)
+    }
+
+    @Test
+    fun oneThingOfItIsLeft() {
+        compose.shoot("sheet-interest") { OnSheet("吃喝") { act -> InterestSheet(Made.interests.all[0], Made.today, act) { asked += "leave $it"; null } } }
+        compose.onNodeWithContentDescription("不用留意麻婆豆腐").performClick()
+        compose.waitForIdle()
+        touch("吃喝都不用留意")
+        compose.waitForIdle()
+        assertEquals(listOf("leave 麻婆豆腐", "leave null"), asked)
     }
 
     @Test

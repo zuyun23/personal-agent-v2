@@ -165,7 +165,7 @@ def _sorted(looked: Looked[_Noticed], book: Book) -> tuple[list[Noted], list[tup
 
 NOT_ENOUGH = {
     "fixed": "这次查询里不是连着至少 3 个月都有、金额差不多的。条件只框住这一样了吗？",
-    "habit": "这次查询里天数太少、只集中在一段时间，或者不占多数。条件要写 words 或 category",
+    "habit": "这次查询里天数太少、只集中在一段时间，或者不占多数；时段不能超过 8 个小时。条件要写 words 或 category",
     "change": "要用 compare，两段都要有完整的账单，而且差别要大到不像是凑巧",
     "new": "查询里要写 words；它要在两个月以内才第一次出现，之前有账可查，而且不止一次",
 }

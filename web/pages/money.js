@@ -9,6 +9,7 @@ import { bars, big, cents, field, inWords, MONEY, nameOfMonth, yuan } from "./am
 import { takeIn } from "./bills.js";
 import { columns, course } from "./charts.js";
 import { notesIn, notesPart, readKnown } from "./noted.js";
+import { findingsPart, readFindings } from "./noticed.js";
 import { area, line, nothing, Page } from "./page.js";
 import { readSides } from "./placed.js";
 import { EXAMPLES, howTo, plansPart, readPlans } from "./planned.js";
@@ -30,18 +31,18 @@ export function money(ask, open, handled) {
     under: true,
     tabs: MONEY,
     read: async () => {
-      const wanted = [call("GET", "/money/overview"), readSides(), readKnown(), readPlans(), readReminders()];
-      const [all, sides, known, plans, reminders] = await Promise.all(wanted);
-      return { all, sides, known, planned: { ...plans, sides }, reminders: reminders.filter(({ id }) => sides.places[id] === "money") };
+      const wanted = [call("GET", "/money/overview"), readSides(), readKnown(), readPlans(), readReminders(), readFindings()];
+      const [all, sides, known, plans, reminders, seen] = await Promise.all(wanted);
+      return { all, seen, sides, known, planned: { ...plans, sides }, reminders: reminders.filter(({ id }) => sides.places[id] === "money") };
     },
-    draw: ({ all, sides, known, planned, reminders }) => {
+    draw: ({ all, seen, sides, known, planned, reminders }) => {
       const noted = [remindersPart(page, sides, reminders, handled), notesPart(page, sides, notesIn(known, sides, "money"))];
       if (!all.month && !all.places.length) {
         const how = "说一句就行。以前的可以用微信和支付宝的账单补上，以后的付款可以自动记，在手机 app 的设置里打开。";
         const examples = ["午饭 25", "工资到账 9000", "招商卡里有 32000"];
         return [nothing("还没有记过账", how, examples, ask), make("div", "buttons", button("导入账单", "main", bring)), saving(planned), ...noted];
       }
-      return [figures(all), saving(planned), all.month && thisMonth(all.month), sideBySide(all), ...noted];
+      return [figures(all), saving(planned), all.month && thisMonth(all.month), sideBySide(all), findingsPart(page, seen), ...noted];
     },
   });
 

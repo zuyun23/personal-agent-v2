@@ -88,4 +88,5 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "lent-friend": [("借给小高8000，说2027年过完年还", None, "2027-02-28")],
     "borrowed": [("姐姐垫了房租12000，说好2027年3月23日前还姐姐", None, "2027-03-23")],
     "part-back": [("老陈还欠2000，说元旦前还", None, "2026-12-31")],
+    "says-so-themselves": [("每周五和同学去玩桌游", None, None)],
 }

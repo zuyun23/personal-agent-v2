@@ -27,10 +27,11 @@ private const val REST = "rest"
 
 /** Everything that was noted, or only what is about one side of the user's life. */
 @Composable
-fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways) {
+fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways, interests: Interests? = null, turn: (Boolean) -> Unit = {}) {
     if (known.all.isEmpty() && known.days.isEmpty()) {
         return Scroll {
             Empty("还没有记下什么", "聊天时说到的要紧事，比如习惯、正在忙的事，会自己记到这里。", examples = listOf("我不吃香菜", "最近在学游泳"), ask = ways.ask)
+            interests?.let { InterestsPart(it, ways, turn) }
         }
     }
     var only by rememberSaveable { mutableStateOf<String?>(null) }
@@ -46,8 +47,9 @@ fun MemoryScreen(known: Known, sides: Sides, today: LocalDate, ways: Ways) {
         if (known.days.isNotEmpty()) {
             item { Part("你的日子") }
             lines(known.days, { "day ${it.id}" }) { DayLine(it, ways) }
-            if (known.all.isNotEmpty()) item { Part("记着的事") }
         }
+        interests?.let { item { InterestsPart(it, ways, turn) } }
+        if (known.all.isNotEmpty() && (known.days.isNotEmpty() || interests != null)) item { Part("记着的事") }
         if (filled.size > 1) item {
             Choices(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Choice("全部", chosen == null) { only = null }

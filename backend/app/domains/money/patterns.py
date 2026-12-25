@@ -32,7 +32,9 @@ Kind = Literal["fixed", "habit", "change", "new"]
 type Covered = Callable[[date, date], bool]
 
 # A habit: on so many days, in so many weeks, and most of what it is a part of.
+# It is not often when it is less than once in so many days, and a time of day has an end.
 DAYS, WEEKS, SHARE = 4, 3, 0.6
+SELDOM, LONG = 21, 8
 MONTHS, ALIKE = 3, 0.2
 # A change: so many times as much, out of enough to tell.
 # And so unlikely, had nothing changed. Shops are many, and one of them always has a quiet month.
@@ -169,6 +171,8 @@ def _habit(where: Where, book: Book) -> Shown | None:
     halves = {day > middle for day in days}
     if len(days) < DAYS or len(weeks) < WEEKS or len(halves) < 2:
         return None
+    if len(days) * SELDOM < (where.last - where.first).days or _hours(where) > LONG:
+        return None
     figures = f"{_said(where)} {len(found)} 次"
     if where.narrowed:
         every = _bought(book.payments, where.wide())
@@ -244,6 +248,12 @@ def _change(asked: Compare, book: Book) -> Shown | None:
         for (a, b), one in zip((before, after), sums, strict=True)
     )
     return Shown(figures, _ids([*was, *now]), after[1] + LASTS["change"])
+
+
+def _hours(where: Where) -> int:
+    if not where.timed:
+        return 0
+    return ((24 if where.to_hour is None else where.to_hour) - (where.from_hour or 0)) % 24 or 24
 
 
 def _more_than_usual(where: Where, found: Sequence, every: Sequence, book: Book) -> bool:

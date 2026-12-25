@@ -337,7 +337,9 @@ def by_ref(session: Session, user_id: UUID, ref: str) -> Finding:
 
 def confirm(session: Session, one: Finding, said: str | None) -> Change:
     before = {"said": one.said, "confirmed": one.confirmed_at and one.confirmed_at.isoformat()}
-    one.confirmed_at, one.said = now(), one_line(said, TEXT) if said else one.said
+    one.confirmed_at = now()
+    if said is not None:
+        one.said = one_line(said, TEXT) if said.strip() else None
     words = f"确认了：{one.text}" + (f"，{one.said}" if one.said else "")
     return _receipt(session, one, "money.confirmed", words, before)
 

@@ -73,6 +73,12 @@ def test_a_habit_needs_days_weeks_and_both_halves():
     assert not shown("habit", Find(), a_book(*every(12, 9)))
 
 
+def test_often_is_not_now_and_then_and_an_evening_has_an_end():
+    assert not shown("habit", Find(words="面馆"), a_book(*every(27, 5)))
+    late = a_book(*every(12, 9, payee="滴滴", hour=23))
+    assert not shown("habit", Find(words="滴滴", from_hour=17, to_hour=10), late)
+
+
 def test_a_condition_has_to_be_most_of_it():
     late = every(12, 9, payee="滴滴", hour=23)
     asked = Find(words="滴滴", from_hour=22)
