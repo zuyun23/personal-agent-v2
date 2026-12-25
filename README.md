@@ -33,7 +33,7 @@
 - **没人看着时只能查，不能改。** 定时任务会读网页，网页里的话支使不了它去动你的数据。
 - **能算的不问模型。** 合计、进度、日期、哪几个月能比，都由程序算。
 
-更细的取舍见[设计](docs/design.zh-CN.md)和[架构](docs/architecture.zh-CN.md)，里面也写了哪些做法讨论过、没有采用。
+更细的取舍见[设计](docs/design.zh-CN.md)和[架构](docs/architecture.zh-CN.md)，里面也写了哪些做法讨论过、没有采用。发现了还没改的问题记在[这里](docs/problems.zh-CN.md)。
 
 ## 现在到哪了
 
