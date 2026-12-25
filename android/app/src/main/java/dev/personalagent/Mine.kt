@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -251,6 +253,10 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
     /** It was not read yet. Said in the sheet: it covers what the page says. */
     fun wait(page: Page<*>) = page.state.value.problem.let { why -> One(if (why == null) "正在读…" else "还没有读到") { why?.let { Faint(it) } } }
 
+    // The user wants this side gone. That it is may be read before the answer comes, or the
+    // answer is lost: then the sheet ends, and with it whatever still waits in there.
+    var leaving by remember(level) { mutableStateOf(false) }
+
     // A plan leads to the balance it follows, from pages that do not show any.
     Watch(level, listOf(account.overview).filter { level.startsWith(On.BALANCE) })
 
@@ -316,6 +322,7 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
             On.SIDE -> (sides ?: return@run wait(account.sides)).find(id)?.let { side ->
                 One("改“${side.name}”") { act ->
                     SideSheet(side, act, { before, name, about -> changes.make("本来就是这样") { Sides.change(it, before, name, about) } }) {
+                        leaving = true
                         changes.make { Sides.remove(it, side) }.also { if (it == null) gone() }
                     }
                 }
@@ -330,7 +337,7 @@ fun Opened(level: String, here: Here, close: () -> Unit, back: (() -> Unit)?, ma
         }
     }
     // It has gone, perhaps on another device.
-    if (one == null) return LaunchedEffect(level) { close() }
+    if (one == null) return LaunchedEffect(level) { if (leaving) gone() else close() }
     Sheet(level, one.title, close, back) { act -> one.content(this, act) }
 }
 

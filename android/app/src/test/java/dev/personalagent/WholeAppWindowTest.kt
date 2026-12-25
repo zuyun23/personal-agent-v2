@@ -3,7 +3,9 @@ package dev.personalagent
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -69,8 +71,12 @@ class WholeAppWindowTest : RealServer() {
         return fresh.apply { begin() }
     }
 
-    private fun see(text: String, seconds: Int = 12) = compose.waitUntil(seconds * 1000L) {
-        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    private fun see(text: String, seconds: Int = 12) = try {
+        compose.waitUntil(seconds * 1000L) { compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    } catch (e: ComposeTimeoutException) {
+        val there = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes()
+            .flatMap { it.config[SemanticsProperties.Text] }.joinToString(" | ")
+        throw AssertionError("$text: not seen. link ${home.link.state.value}, there is: $there", e)
     }
 
     private fun touch(text: String) = compose.onAllNodesWithText(text).onFirst().performClick()
@@ -208,8 +214,19 @@ class WholeAppWindowTest : RealServer() {
             see("建好")
             see("考驾")
             compose.onNode(hasSetTextAction()).performTextReplacement("考驾照")
+            // Before that it would only say that there is no way to the server.
+            wait("being connected again") { home.link.on }
             touch("建好")
             see("还没有和“考驾照”有关的事")
+
+            // That it has gone is read before the answer comes: the user is led away all the same.
+            road.swallowed = "DELETE /api/topics"
+            road.swallow = 1
+            touch("改名、去掉")
+            see("不要这一块了")
+            touch("不要这一块了")
+            see("比如装修、考驾照")
+            assertEquals(0, road.swallow)
         }
     }
 
@@ -230,7 +247,9 @@ class WholeAppWindowTest : RealServer() {
         says(words("六点停。"))
         service.get().onStartCommand(typed, 0, 2)
         wait("the answer in the notification") { "回复|六点停。" in shown() }
-        Waker().onReceive(app, Intent())
+        // By way of the system: only then is there something to tell that it is done.
+        app.sendBroadcast(Intent(app, Waker::class.java))
+        shadowOf(Looper.getMainLooper()).idle()
         // Signed out meanwhile: what is pressed on an old notification is answered, and the
         // service ends.
         runBlocking { home.unpair() }
