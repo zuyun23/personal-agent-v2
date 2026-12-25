@@ -652,6 +652,22 @@ def test_a_new_note_brings_up_the_old_one_that_was_not_seen(db, user):
         assert "older" not in remember("养了一只乌龟")
 
 
+def test_what_is_made_or_ended_together_is_nothing_older(db, user):
+    def update(**wanted):
+        asking = Asking(user, "Asia/Shanghai", clock.now(), None, "记一下")
+        return tools.update_notes(session, asking, tools.UpdateNotes.model_validate(wanted)).data
+
+    with db.begin() as session:
+        run = add(session, user, "每天早上去晨跑").before["id"]
+        few = update(add=[{"text": "每天早上不去晨跑了"}])
+        assert "older" not in few  # All of them were shown.
+        crowd(session, user)
+        both = [{"text": "在学尤克里里"}, {"text": "尤克里里每周三上课"}]
+        assert "older" not in update(add=both)
+        done = update(add=[{"text": "改成晚上跑了，不晨跑了"}], end=[f"n{run}"])
+        assert not any(f"n{run} " in line for line in done.get("older", []))
+
+
 @pytest.mark.parametrize(
     "said, text, again",
     [

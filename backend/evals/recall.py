@@ -196,7 +196,8 @@ def main() -> None:
     ]
     print(f"{len(cases)} notes, {SEEDS} lives of each size. How many of 100 are among the 20 or 40")
     print("found by words, and how many are in what the model gets, by the code that makes it;")
-    print("after ~ with those found by what they mean")
+    print("after ~ with those found by what they mean. chars and ms are of the last way, and")
+    print("reading every note for the first time is in its ms")
     print(f"{'notes':>6}" + "".join(f"{way:>11}" for way in ways) + "   ms")
     missed: Counter[tuple[str, str]] = Counter()
     for size in sizes:
@@ -220,13 +221,15 @@ def main() -> None:
                         began = perf_counter()
                         asking = Asking(user, "Asia/Shanghai", NOW, question=asked)
                         for way, find in finders.items():
+                            began = perf_counter()
                             there = notes.shown(session, asking, rows, find)
+                            spent = perf_counter() - began
                             held = texts[case["id"]] in {note.text for note in there}
                             got[f"{way}{kind}"] += held
                             better[case["id"], kind] += held if way else -held
                             if not held and size == sizes[-1] and way == [*finders][-1]:
                                 missed[case["id"], kind] += 1
-                        took += perf_counter() - began
+                        took += spent
                         got["chars"] += sum(len(note.text) + LINE for note in there)
                 session.rollback()
         each = SEEDS * len(cases)

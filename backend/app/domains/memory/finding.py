@@ -89,6 +89,9 @@ type Finder = Callable[[Sequence[str], str, str], list[int]]
 type Nearest = Callable[[Sequence[str], Sequence[str], int], list[list[int]] | None]
 WORDS, WORDS_BEFORE = 20, 5
 MEANT, MEANT_TOGETHER, WORDS_BESIDE = 30, 10, 10
+# Of something long only the end is read for its meaning, where the question mostly is: all of it
+# would take a second. The words are looked for in all of it.
+ASKED_CHARS, BEFORE_CHARS = 300, 200
 
 
 def by_words(texts: Sequence[str], asked: str, before: str) -> list[int]:
@@ -104,7 +107,8 @@ def by_meaning(nearest: Nearest) -> Finder:
     def find(texts: Sequence[str], asked: str, before: str) -> list[int]:
         if not asked.strip():
             return by_words(texts, asked, before)
-        questions = [asked, f"{before}\n{asked}"] if before.strip() else [asked]
+        now, just = asked.strip()[-ASKED_CHARS:], before.strip()[-BEFORE_CHARS:]
+        questions = [now, f"{just}\n{now}"] if just else [now]
         found = nearest(texts, questions, MEANT)
         if found is None:
             return by_words(texts, asked, before)

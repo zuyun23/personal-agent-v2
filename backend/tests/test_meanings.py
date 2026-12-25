@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy
 import pytest
 
+from app import areas
 from app.core import clock
 from app.domains.memory import domain, finding, notes
 from app.domains.memory.models import Note
@@ -17,6 +18,7 @@ from tests.test_memory import crowd
 from tests.test_memory import user as user  # noqa: PLC0414
 
 HOME = Path(__file__).resolve().parents[2] / "data/models/bge-small-zh-v1.5"
+DOMAIN = domain.domain()
 ABOUT = ("猫 咪", "车 开 驾", "茶 喝")
 
 
@@ -103,8 +105,51 @@ def test_measuring_does_not_fall_back(fake, monkeypatch):
         Meanings(Path("x"), at_once=True).nearest(TEXTS, ["茶"], 1)
 
 
-def test_without_the_file_there_is_none(tmp_path):
-    assert meanings.meanings(None) is None and meanings.meanings(tmp_path) is None
+def test_no_thread_to_be_had_ends_nothing(fake, monkeypatch):
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+    them = Meanings(Path("x"))
+    with monkeypatch.context() as less:
+        less.setattr(meanings.Thread, "start", start)
+        assert them.nearest(TEXTS, ["驾照"], 1) is None
+    assert them.nearest(TEXTS, ["驾照"], 1) is None
+    settled(them)
+    assert them.nearest(TEXTS, ["驾照"], 1) == [[1]]
+
+
+def test_what_is_used_stays_longest(fake, monkeypatch):
+    monkeypatch.setattr(meanings, "KEPT", 3)
+    them = Meanings(Path("x"))
+    them.nearest(TEXTS, ["茶"], 1)
+    settled(them)
+    them.nearest(TEXTS[:1], ["茶"], 1)
+    them.nearest(["新的茶"], ["茶"], 1)
+    settled(them)
+    assert list(them._known) == [TEXTS[2], TEXTS[0], "新的茶"]
+
+
+def test_without_the_file_there_is_none(tmp_path, caplog):
+    assert meanings.meanings(None) is None and not caplog.text
+    assert meanings.meanings(tmp_path) is None and "no model in" in caplog.text
+
+
+def test_the_app_gives_the_model_to_the_memory(fake, monkeypatch, settings, tmp_path):
+    (tmp_path / "model.safetensors").touch()
+    given = []
+    monkeypatch.setattr(areas.memory, "domain", lambda nearest: given.append(nearest) or DOMAIN)
+    for home in (tmp_path, None):
+        areas.everything(settings.model_copy(update={"meanings": home}))
+    assert given[0].__self__._home == tmp_path and given[1] is None
+
+
+def test_of_something_long_the_end_is_read():
+    asked = []
+    find = finding.by_meaning(lambda texts, questions, most: asked.append(questions) or [[], []])
+    find(TEXTS, "烦" * 900 + "带啥喝的", "久" * 900)
+    [[alone, together]] = asked
+    assert alone.endswith("带啥喝的") and together.endswith("带啥喝的") and "久" in together
+    assert len(together) < 512
 
 
 def test_both_ways_and_what_was_said_before():

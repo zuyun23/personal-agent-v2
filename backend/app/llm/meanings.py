@@ -156,8 +156,11 @@ class Meanings:
                     missing += 1
                     self._waiting[text] = None
             if self._waiting and not self._reading:
-                self._reading = True
-                Thread(target=self._read_on, name="meanings", daemon=True).start()
+                try:
+                    Thread(target=self._read_on, name="meanings", daemon=True).start()
+                    self._reading = True
+                except RuntimeError:  # No more threads just now: at the next question.
+                    log.warning("could not start reading for what is meant")
             return self._model is not None and missing <= UNREAD * len(texts) < len(texts)
 
     def _read_on(self) -> None:
@@ -195,6 +198,9 @@ class Meanings:
 
 def meanings(home: Path | None) -> Meanings | None:
     """None without a model: it is not part of the program, see scripts/get-meanings.sh."""
-    if home is None or not (home / "model.safetensors").is_file():
+    if home is None:
+        return None
+    if not (home / "model.safetensors").is_file():
+        log.warning("no model in %s: notes are found by their words", home)
         return None
     return Meanings(home)

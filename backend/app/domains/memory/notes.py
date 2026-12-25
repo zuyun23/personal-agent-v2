@@ -448,14 +448,15 @@ def _with_names(session: Session, user_id: UUID, rows: Sequence[Note]) -> list[s
     return [f"{called.get(note.person_id, '')} {note.text}".strip() for note in rows]
 
 
-def unseen(session: Session, asking: Asking, change: Change) -> list[str]:
+def unseen(session: Session, asking: Asking, change: Change, new: set[int]) -> list[str]:
     """Older notes that may be about the same as the one just made, when the model was not shown
     all: without this the two would stand side by side, saying opposite things. Which ones it was
-    shown is not worked out again, for that may come out differently by now."""
+    shown is not worked out again, for that may come out differently by now. `new` are all made
+    along with it, itself too."""
     note = session.get_one(Note, change.before["id"])
     zone = ZoneInfo(asking.timezone)
     today = asking.at.astimezone(zone).date()
-    rows = [n for n in current(session, asking.user_id, today) if n.id != note.id]
+    rows = [n for n in current(session, asking.user_id, today) if n.id not in new]
     if sum(_sizes(rows, zone, today).values()) <= BRIEF_CHARS:
         return []
     rest = [n for n in rows if n.person_id == note.person_id and alike(n.text, note.text)]

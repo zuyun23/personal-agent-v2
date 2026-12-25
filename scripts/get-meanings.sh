@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAME=bge-small-zh-v1.5
-FROM=${MODELS_FROM:-https://huggingface.co}/BAAI/$NAME/resolve/main
+FROM=${MODELS_FROM:-https://huggingface.co}/BAAI/$NAME/resolve/7999e1d3359715c523056ef9478215996d62a620
 TO=data/models/$NAME
 SUMS="\
 3853a7979202c348751b753e36f579c41d8da7d36af617d3d907e1fc9b441f2a  config.json
@@ -24,16 +24,18 @@ if [ -d "$TO" ] && right "$TO"; then
     echo "already there: $TO"
     exit 0
 fi
+if [ -e "$TO" ]; then
+    echo "$TO is there but not right: move it away first" >&2
+    exit 1
+fi
 part=$(mktemp -d "data/models/.$NAME.XXXXXX")
 trap 'rm -rf "$part"' EXIT
 while read -r _ file; do
     curl --fail --location --retry 3 --proto '=https' --output "$part/$file" "$FROM/$file"
 done <<< "$SUMS"
 right "$part" || { echo "what arrived is not the version this was tried with" >&2; exit 1; }
-if [ -e "$TO" ]; then
-    echo "$TO is there but not right: move it away first" >&2
-    exit 1
-fi
+# The app reads them as somebody else.
+chmod 644 "$part"/*
 chmod 755 "$part"
 mv "$part" "$TO"
 trap - EXIT

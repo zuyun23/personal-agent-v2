@@ -74,7 +74,7 @@ class SavePerson(BaseModel):
 def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Result:
     if not wanted.add and not wanted.end:
         raise NotDone("没有写要记什么或忘掉什么")
-    done, older = [], []
+    done, made = [], []
     for fact in wanted.add:
         old = notes.by_ref(session, asking.user_id, fact.replaces) if fact.replaces else None
         change = notes.add(
@@ -90,7 +90,7 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
         )
         done.append(change.text if change else f"已经记着：{fact.text}")
         if change and change.kind == "memory.note" and old is None:
-            older += notes.unseen(session, asking, change)
+            made.append(change)
     changed = {notes.number(fact.replaces) for fact in wanted.add if fact.replaces}
     for ref in wanted.end:
         if notes.number(ref) in changed:
@@ -103,6 +103,9 @@ def update_notes(session: Session, asking: Asking, wanted: UpdateNotes) -> Resul
         note = notes.by_ref(session, asking.user_id, ref)
         change = notes.end(session, asking.user_id, asking.turn_id, note, quote=asking.question)
         done.append(change.text)
+    # Only now: what was ended just above is nothing to be told of.
+    new = {change.before["id"] for change in made}
+    older = [text for change in made for text in notes.unseen(session, asking, change, new)]
     result: dict[str, Any] = {"done": done}
     if older:
         result["older"] = list(dict.fromkeys(older))
