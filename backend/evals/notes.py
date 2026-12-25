@@ -13,7 +13,8 @@ talks in notes_cases.py, exactly as the background work does; no database, nothi
 - missing: something worth keeping was not kept;
 - lost: a note was ended or doubted that still holds, the worst mistake;
 - stale: a note that no longer holds was left alone;
-- part: of a note that is only partly over, what still holds went as well, or the wrong part stayed.
+- part: of a note that is only partly over, what still holds went as well, or the wrong part stayed;
+- still: a note stays in doubt though the user said it is as it was, or the other way round.
 
 Whether it notices all this is what tests/test_notes_eval.py is for. Numbers of before 25 December
 2026 cannot be compared: until then only `wrong`, `once` and `missing` were looked for in what
@@ -41,7 +42,19 @@ from app.llm.model import HttpModel
 from evals.notes_cases import CASES, OTHERS, Case, Old, Want
 
 TODAY = date(2026, 12, 23)
-KINDS = ("wrong", "whose", "turned", "day", "once", "extra", "missing", "lost", "stale", "part")
+KINDS = (
+    "wrong",
+    "whose",
+    "turned",
+    "day",
+    "once",
+    "extra",
+    "missing",
+    "lost",
+    "stale",
+    "part",
+    "still",
+)
 NOT = re.compile("[不没别无未]")
 # No denials, though they have one of these in them.
 HARMLESS = re.compile("特别|别人|别的|不过|不到|不少|不错|差不多|分别|无论|不超过")
@@ -69,6 +82,7 @@ def material(case: Case) -> Material:
                 date.fromisoformat(note.said),
                 note.about,
                 date.fromisoformat(note.until) if note.until else None,
+                note.doubted,
             )
             for n, note in enumerate(notes)
         ),
@@ -97,6 +111,8 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     bad["once"] = _matching([n.text for n in outcome.add if n.until is None], case.once)
     bad["lost"] = [texts[ref] for ref in sorted(touched - may)]
     bad["stale"] = [texts[ref] for ref in sorted(must - ended)]
+    still = {ref for ref, n in names.items() if n in case.still}
+    bad["still"] = [texts[ref] for ref in sorted(still ^ {s.note for s in outcome.still})]
     for end in outcome.end:
         part = parts.get(end.note)
         told = part is not None and any(part in note.text for note in outcome.add)
@@ -246,7 +262,8 @@ async def main() -> None:
                 end = [(e.note, e.state, e.left or "") for e in outcome.end]
                 if odd := from_nowhere(case, outcome):
                     shown.append(f"    nobody said it in these words: {odd}")
-                shown.append(f"    kept {kept} people {people} end {end}")
+                still = [s.note for s in outcome.still]
+                shown.append(f"    kept {kept} people {people} end {end} still {still}")
         if shown:
             print(case.id, *shown, sep="\n  ")
     for unseen in (False, True):

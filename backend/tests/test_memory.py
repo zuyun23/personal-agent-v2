@@ -1044,6 +1044,59 @@ async def test_a_note_changed_meanwhile_is_left_alone(db, user):
         assert session.get(Reading, user).exchange == 5
 
 
+async def test_what_the_user_says_is_still_so_is_not_in_doubt(serve, db, quickly):
+    model = FakeModel(Says("那挺好。"))
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+            lock_user(session, user)
+            texts_ = ("在星海上班", "住在苏州", "养猫", "在学车")
+            ids = [add(session, user, text).before["id"] for text in texts_]
+            for id in (ids[0], ids[1], ids[3]):
+                notes.doubt(session, user, None, session.get(Note, id))
+        said = {"ref": "u1", "quote": "还在星海呢"}
+        still = [{"note": f"n{id}"} | said for id in ids[:3]]
+        still.append({"note": f"n{ids[3]}", "ref": "u1", "quote": "还在学车"})  # Not their words.
+        end = {"note": f"n{ids[1]}", "state": "ended"} | said
+        model.finds["read notes"] = [{"still": still, "end": [end]}, NOTHING]
+        model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": False}]}]
+        await device.ask("我还在星海呢")
+        await until(lambda: reading(db))
+        shown = {n["text"]: n.get("doubted") for n in model.judged[0][1]["notes"]}
+        assert shown == {"在星海上班": True, "住在苏州": True, "养猫": None, "在学车": True}
+        with db.begin() as session:
+            rows = notes.current(session, user, TODAY)
+            assert [bool(n.doubted_at) for n in rows] == [False, True, False, True]
+        message = (await device.chat())["messages"][1]
+        [(text, *_)] = receipts(message)
+        assert text == "还是这样：在星海上班"
+
+
+async def test_the_birthday_of_the_user_is_kept_from_the_chat(serve, db, quickly):
+    model = FakeModel(Says("生日快乐！"), Says("好，以后不提了。"))
+    days = [{"month": 3, "day": 5}, {"what": "结婚纪念日", "month": 5, "day": 2}]
+    said = {"ref": "u1", "quote": "3月5号我生日"}
+    model.finds["read notes"] = [
+        {"people": [{"name": "我", "relation": "本人", "days": days} | said]},
+        {"over": [{"name": "我", "what": "生日", "ref": "u2", "quote": "别提我生日"}]},
+    ]
+    model.finds["check new notes"] = [fine()]
+    async with serve(model, [quickly]) as device:
+        with db.begin() as session:
+            user = session.scalar(select(User.id))
+        await device.ask("3月5号我生日")
+        first = await until(lambda: reading(db))
+        [asked] = model.judged[1][1]["notes"]
+        assert asked["text"] == "用户自己的生日是3月5日"
+        with db.begin() as session:
+            assert [str(d.yearly) for _, d, _ in people.coming(session, user, TODAY)] == ["3月5日"]
+        await device.ask("以后别提我生日了")
+        await until(lambda: reading(db) != first)
+        assert model.judged[2][1]["people"] == ["我（用户自己）生日3月5日"]
+        with db.begin() as session:
+            assert people.coming(session, user, TODAY) == []
+
+
 async def test_what_was_done_in_the_app_is_read_too(serve, db, quickly):
     model = FakeModel()
     model.finds["read notes"] = [NOTHING]

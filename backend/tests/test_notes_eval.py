@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome
+from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome, Still
 from evals.notes import from_nowhere, judge, material
 from evals.notes_cases import CASES, Want
 from evals.notes_right import RIGHT
@@ -30,8 +30,13 @@ def ends(id):
     return tuple(Ending(note=f"n{n + 5}", state="ended", left=left) for n, left in over)
 
 
+def still(id):
+    return tuple(Still(note=f"n{n + 5}") for n in BY_ID[id].still)
+
+
 def faults(id, add=None, end=None, **more):
     add = right(id) if add is None else add
+    more = {"still": still(id)} | more
     outcome = Outcome(end=ends(id) if end is None else end, add=tuple(add), **more)
     return {kind: what for kind, what in judge(BY_ID[id], outcome).items() if what}
 
@@ -105,6 +110,22 @@ def test_the_part_that_still_holds_is_looked_at(id):
     assert "stale" in faults(id, end=())
     # Said once more by itself it is there as well.
     assert not faults(id, [*right(id), NewNote(text=part)], end=(ended,))
+
+
+@pytest.mark.parametrize("id", [case.id for case in CASES if "still-" in case.id])
+def test_what_is_still_so_is_looked_at(id):
+    n = 5
+    if BY_ID[id].still:
+        assert "still" in faults(id, still=())
+    elif BY_ID[id].notes:
+        assert "still" in faults(id, still=(Still(note=f"n{n}"),))
+
+
+def test_whose_birthday_it_is_is_looked_at():
+    day = NewDay(month=12, day=25)
+    assert faults("my-birthday", people=(NewPerson(name="我", days=[day]),)) == {}
+    found = faults("my-birthday", people=(NewPerson(name="小禾", days=[day]),))
+    assert found.keys() == {"extra", "missing"}
 
 
 def test_what_is_over_leaves_nothing():

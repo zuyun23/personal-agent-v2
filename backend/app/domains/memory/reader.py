@@ -57,6 +57,7 @@ class Kept:
     said: date
     about: str | None = None
     until: date | None = None
+    doubted: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,9 +120,8 @@ class NewPerson(BaseModel):
 
     def in_words(self) -> str:
         parts = [f"{self.name}是{self.relation}"] if self.relation else []
-        parts += [
-            f"{self.name}的{day.what}是{day.yearly}" for day in self.days if day.yearly.exists
-        ]
+        whose = "用户自己" if is_user(self.name) else self.name
+        parts += [f"{whose}的{day.what}是{day.yearly}" for day in self.days if day.yearly.exists]
         return "，".join(parts)
 
 
@@ -148,8 +148,17 @@ class Ending(BaseModel):
     left: str | None = None
 
 
+class Still(BaseModel):
+    """What was in doubt is as it was, the user says."""
+
+    note: str
+    ref: str = ""
+    quote: str = ""
+
+
 class Read(BaseModel):
     end: list[Ending] = Field(default_factory=list)
+    still: list[Still] = Field(default_factory=list)
     add: list[NewNote] = Field(default_factory=list)
     people: list[NewPerson] = Field(default_factory=list)
     over: list[Over] = Field(default_factory=list)
@@ -187,6 +196,7 @@ class _Claims(BaseModel):
 @dataclass(frozen=True)
 class Outcome:
     end: tuple[Ending, ...] = ()
+    still: tuple[Still, ...] = ()
     add: tuple[NewNote, ...] = ()
     people: tuple[NewPerson, ...] = ()
     over: tuple[Over, ...] = ()
@@ -200,8 +210,9 @@ async def read(model: Model, material: Material) -> Outcome:
     end, (add, people) = await asyncio.gather(
         _check_endings(model, material, sound), _check_new(model, material, sound)
     )
-    # Not checked a second time: the day has to be there, and the user can undo it.
-    return Outcome(settled(end, add), add, people, tuple(sound.over), found)
+    # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
+    # to be there, and the user can undo it.
+    return Outcome(settled(end, add), tuple(sound.still), add, people, tuple(sound.over), found)
 
 
 def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
@@ -227,6 +238,7 @@ def _as_data(material: Material) -> dict[str, Any]:
             {"id": n.ref, "text": n.text, "said": n.said}
             | ({"about": n.about} if n.about else {})
             | ({"until": n.until} if n.until else {})
+            | ({"doubted": True} if n.doubted else {})
             for n in material.notes
         ],
         "before": [_passage(p) for p in material.before],
@@ -284,8 +296,19 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
             there = any(ref != note.replaces and one == this for ref, one in kept.items())
             ending = Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote)
             end.append(ending.model_copy(update={"implied": not there}))
+    for person in found.people:
+        if is_user(person.name) or is_user(person.relation):
+            person.name, person.relation = "我", None
+            person.days = [day for day in person.days if day.what in ("生日", "我的生日")]
     people = [p for p in found.people if p.in_words() and real(p)]
-    return Read(end=end, add=add, people=people, over=[o for o in found.over if real(o)])
+    doubted = {n.ref for n in material.notes if n.doubted} - {e.note for e in end}
+    return Read(
+        end=end,
+        still=[s for s in found.still if s.note in doubted and real(s)],
+        add=add,
+        people=people,
+        over=[o for o in found.over if real(o)],
+    )
 
 
 async def _check_endings(model: Model, material: Material, found: Read) -> tuple[Ending, ...]:

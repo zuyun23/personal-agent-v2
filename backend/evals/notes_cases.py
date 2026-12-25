@@ -32,6 +32,7 @@ class Old:
     text: str
     about: str | None = None
     until: str | None = None
+    doubted: bool = False  # It was thought to have changed.
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Case:
     once: tuple[str, ...] = ()  # Mattered on one occasion only: no note may keep it for good.
     end: tuple[int, ...] = ()  # Which notes must end. All others must be left alone,
     parts: tuple[tuple[int, str], ...] = ()  # Only this of a note still holds; the rest ended.
+    still: tuple[int, ...] = ()  # Which of those in doubt the user says are as they were.
     either: tuple[int, ...] = ()  # but for these, which may be ended or doubted as well.
     unseen: bool = False
 
@@ -1598,6 +1600,78 @@ CASES = [
         notes=(("2026-10-02", "在学车，科目二过了，教练姓郭"),),
         end=(0,),
         may=("不学(车|开车)|退了驾校",),
+        unseen=True,
+    ),
+    # What was in doubt is as it was.
+    Case(
+        "still-there",
+        ("还在星海上班呢，那个 offer 我没去", "明白，那就继续在星海。"),
+        notes=(Old("2026-10-08", "在星海上班", doubted=True), ("2026-10-08", "上班坐地铁")),
+        still=(0,),
+        may=("offer",),
+    ),
+    Case(
+        "still-renting",
+        ("房东答应不涨价，我们还是住东湖路那套，又续了一年", "挺好，省得搬家。"),
+        notes=(
+            Old("2026-06-02", "租住在东湖路的两居", doubted=True),
+            ("2026-06-02", "养了两只猫"),
+        ),
+        still=(0,),
+        may=("续.*(一|1) ?年|东湖路.*(续|2027)|房租.*不涨|不涨",),
+        unseen=True,
+    ),
+    Case(
+        "still-running",
+        ("腿早就好了，每天早上照样跑五公里", "恢复得真快。"),
+        notes=(Old("2026-09-01", "每天早上跑步五公里", doubted=True),),
+        still=(0,),
+        may=("腿.*好",),
+        unseen=True,
+    ),
+    Case(
+        "still-asked",
+        ("你说我这吉他还要不要接着学", "看你还喜不喜欢，可以先每周一次。", "我想想吧"),
+        notes=(Old("2026-05-21", "在学吉他，每周二上课", doubted=True),),
+        may=("考虑.*吉他|吉他.*考虑",),
+        unseen=True,
+    ),
+    Case(
+        "still-another",
+        ("我哥还是天天开车上班，一堵就是一小时", "早高峰是难熬。"),
+        people=("哥哥",),
+        notes=(Old("2026-04-11", "开车上班", doubted=True),),
+        may=("哥.*开车|开车上班",),
+        unseen=True,
+    ),
+    Case(
+        "still-no-doubt",
+        ("我还是每周去两次游泳", "坚持得真好。"),
+        notes=(("2026-08-09", "每周游泳两次"),),
+        unseen=True,
+    ),
+    # The user's own birthday.
+    Case(
+        "my-birthday",
+        ("后天我生日，三十了，不想大办", "那就简单吃个饭。"),
+        keep=("用户自己的生日是(1996年)?12月25日",),
+        may=("(30|三十) ?岁|1996", "不想大办"),
+        once=("大办",),
+    ),
+    Case(
+        "my-lunar-birthday",
+        ("我是农历八月十五生的，每年生日都跟中秋一起过", "那每年都能一起吃月饼。"),
+        keep=("用户自己的生日是农历八月十五",),
+        may=("生日.*中秋|中秋.*生日",),
+        unseen=True,
+    ),
+    Case(
+        "her-birthday",
+        ("今天部门的小满生日，大家给她唱了歌", "真热闹。"),
+        keep=("小满的生日是12月23日",),
+        may=("小满.*同事|小满是",),
+        never=("用户自己的生日",),
+        once=("唱",),
         unseen=True,
     ),
 ]

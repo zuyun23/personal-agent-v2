@@ -129,6 +129,7 @@ def _gather(session: Session, kit: Kit, user_id: UUID) -> _Unread | None:
                 note.said_at.astimezone(zone).date(),
                 names[note.person_id].name if note.person_id in names else None,
                 note.until,
+                note.doubted_at is not None,
             )
             for note in known
         ),
@@ -215,6 +216,11 @@ def write(session: Session, unread: _Unread, outcome: Outcome) -> None:
             with _refusals():
                 turn_id, _ = unread.source(over.ref)
                 people.drop_day(session, unread.user_id, turn_id, person, over.what, "以后不再提起")
+
+    for still in outcome.still:
+        note = known.get(still.note)
+        if note is not None and note.doubted_at is not None:
+            notes.still(session, unread.source(still.ref)[0], note)
 
     # A note ends only by words said after it was made. Once "do not keep asking me about it" was
     # noted at the user's word, and the same words then ended the note.
