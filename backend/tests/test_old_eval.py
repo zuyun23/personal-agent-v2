@@ -1,10 +1,14 @@
-"""Whether the check of an invented long life sees what is wrong with it."""
+"""Whether the check of an invented long life sees what is wrong with it, and whether what the
+assistant gets to see of it is counted right."""
 
 from dataclasses import replace
 from datetime import date
 
 import pytest
 
+from app.domains.memory import notes
+from app.domains.memory.finding import Index
+from evals.finding import Nothing, by, look, newest
 from evals.old import KINDS, Asked, Life, Old, faults
 
 BEFORE = Old("a", date(2024, 5, 1), "在南京租房", ended=date(2025, 8, 1), by="b")
@@ -64,3 +68,23 @@ def test_notes(was, now, says):
 def test_questions(now, says):
     questions = [replace(q, **now) if q.id == "now0" else q for q in LIFE.questions]
     assert any(says in fault for fault in faults(replace(LIFE, questions=tuple(questions))))
+
+
+def test_what_a_question_needs_is_there_or_not(db):
+    old = Old("nuts", date(2024, 1, 2), "在青石巷那家配的眼镜", about="妈妈")
+    ask = Asked("q", "plain", "青石巷配眼镜那家叫什么", "", ("nuts",))
+    both = replace(ask, id="r", needs=("nuts", "a"))
+    never = replace(ask, id="s", kind="never", needs=())
+    life = replace(LIFE, notes=(old, *LIFE.notes), questions=(ask, both, never))
+    index = notes.Index
+    with db.begin() as session:
+        ways = {"newest": newest, "words": by(Index), "nothing": by(Nothing)}
+        seen = {(way, q.id): there for way, q, there in look(session, life, ways, 300, 0)}
+    assert seen == {
+        ("newest", "q"): False,
+        ("words", "q"): True,
+        ("nothing", "q"): False,
+        # What has ended is never shown.
+        **{(way, "r"): False for way in ways},
+    }
+    assert notes.Index is index
