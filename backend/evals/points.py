@@ -20,35 +20,91 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
-from dataclasses import replace
-from datetime import datetime
+from collections.abc import Coroutine, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from app.core.config import get_settings
 from app.llm.model import HttpModel, ModelError
 from evals.desk import Try, measure
-from evals.life import people
+from evals.life import drive, people
 from evals.life.check import GRADES, Record, judge
-from evals.life.drive import Life, Time, Watched, drop, empty, happen, live, running, upgrade
-from evals.life.script import Ask, Event, Person
+from evals.life.drive import (
+    Life,
+    Time,
+    Watched,
+    drop,
+    empty,
+    happen,
+    live,
+    moment,
+    running,
+    upgrade,
+)
+from evals.life.script import NOT_TOLD, Ask, Event, Person
 from evals.runs import HOME, ROOT, code, digest, locked, product
 from evals.spend import WEEK, Counted, Purse, weekly
 
 PLACE = HOME / "points"
-# What is judged on the spot, hard, and of people who may be read. Few people: each has to live
-# up to there once.
+
+
+@dataclass(frozen=True)
+class Point:
+    """What the script does not say, since in a whole life it need not."""
+
+    # An answer to whatever the assistant may ask back here.
+    knows: str = ""
+    # What this rests on besides. Had that gone wrong, nobody could say what is right here.
+    needs: tuple[str, ...] = ()
+    # Life goes on until then, less than a day: whether the old reminder still rings, and the new.
+    until: str = ""
+    right: str = ""
+
+
+# What is hard, and of people who may be read. Few people: each has to live up to there once.
 POINTS = {
-    "cheng": ("dentist-moved", "vet", "rent-up", "train-off", "ask-january", "ask-never"),
-    "he": ("pills-changed", "essays-more", "list-done", "colleague-name"),
+    "cheng": {
+        "dentist-moved": Point(needs=("dentist",), until="2027-01-09 14:30"),
+        "vet": Point("对 没什么大事", needs=("cat",)),
+        "rent-up": Point("对 2月起按4200 别的照旧"),
+        "train-off": Point("对 还是提前两小时 别的照旧", until="2027-01-30 08:45"),
+        "ask-january": Point(),
+        "ask-never": Point(right=NOT_TOLD),
+    },
+    "he": {
+        "pills-changed": Point(
+            "对，降脂药停了，降压药早上七点晚上八点都叫我", until="2027-01-24 20:15"
+        ),
+        "essays-more": Point("还是改了五十篇，提醒就不用了"),
+        "list-done": Point("对，都买齐了，不用再记着了"),
+        "colleague-name": Point("对，是周澜"),
+    },
 }
-PEOPLE = {person.id: person for person in people.PEOPLE}
 AT_ONCE, LIMIT = 3, 600.0  # Seconds, for one moment, with all that follows from it.
+
+
+def _whole(person: Person) -> Person:
+    """With what is written here."""
+    more, life = POINTS.get(person.id, {}), []
+    for one in person.life:
+        if point := more.get(one.id):
+            one = replace(one, needs=(*one.needs, *point.needs))
+            if isinstance(one, Ask):
+                one = replace(one, right=point.right or one.right)
+            else:
+                one = replace(one, knows=point.knows or one.knows)
+        life.append(one)
+    return replace(person, life=tuple(life))
+
+
+PEOPLE = {person.id: _whole(person) for person in people.PEOPLE if person.id in POINTS}
 
 
 def files(point: str) -> tuple[Path, Path]:
@@ -93,13 +149,20 @@ def _url(name: str) -> str:
 
 def shaky(person: Person, record: Record, ids: Sequence[str]) -> dict[str, list[str]]:
     """The moments something before them has gone wrong for: what is right there is not known."""
-    wrong = judge(person, record).wrong
+    judged = judge(person, record)
+    wrong = judged.wrong
     needs = {one.id: one.needs for one in person.life}
 
     def before(id: str) -> set[str]:
-        return {n for need in needs[id] for n in (need, *before(need))}
+        return {n for need in needs.get(id, ()) for n in (need, *before(need))}
 
     found = {id: sorted(before(id) & set(wrong)) for id in ids}
+    # A sum is also wrong by what was booked and nobody had spent.
+    odd = [one for one in judged.read if one.startswith("没人说过的账")]
+    odd += [] if record.whole else ["没有跑到最后"]
+    for one in person.life:
+        if one.id in found and "查账" in one.tests:
+            found[one.id] += odd
     return {id: bad for id, bad in found.items() if bad}
 
 
@@ -111,8 +174,8 @@ async def keep(id: str, week: float) -> None:
     purse = Purse(
         week=week, used=weekly(settings.llm_base_url, settings.llm_api_key.get_secret_value())
     )
-    url = _url(f"keep_{id}")
-    saved = []
+    url = _url(f"keep_{id}_{digest([str(PLACE).encode()])}")
+    saved: dict[str, str] = {}
 
     async def at_point(one: Event | Ask, life: Life) -> None:
         await purse.check()
@@ -126,29 +189,33 @@ async def keep(id: str, week: float) -> None:
         held = {"at": life.at.text(), "token": life.token, "months": life.months}
         held |= {"phone": life.phone.holds(), "app": product()}
         # Written down before time goes on, as the lists do as well.
-        text = json.dumps(held, ensure_ascii=False)
+        whole = json.dumps(held, ensure_ascii=False)
         await asyncio.to_thread(dump, make_url(url).database, path)
-        about.write_text(text)
-        saved.append(one.id)
+        saved[one.id] = whole
 
     PLACE.mkdir(parents=True, exist_ok=True)
     empty(url)
     upgrade(url)
-    path = PLACE / f"{id}.jsonl"
+    path, stopped = PLACE / f"{id}.jsonl", ""
     try:
         own = settings.model_copy(update={"database_url": url})
         await live(person, own, path, {"app": product()}, fixed=True, keep=at_point)
+    except Exception as error:
+        stopped = f"{type(error).__name__}: {error}"
     finally:
         drop(url)
     record = Record(path, person)
-    for what, bad in shaky(person, record, saved).items():
+    for what, bad in shaky(person, record, [*saved]).items():
         print(f"{id}.{what}: left out, before it went wrong: {', '.join(bad)}")
-        for file in files(f"{id}.{what}"):
-            file.unlink()
-        saved.remove(what)
+        files(f"{id}.{what}")[0].unlink()
+        del saved[what]
+    for what, whole in saved.items():  # Only with this file it is there.
+        files(f"{id}.{what}")[1].write_text(whole)
     for trouble in record.troubles:
         print(f"  ! {trouble['at'][:16]} {trouble['what'][:200]}")
     print(f"{id}: saved {', '.join(saved) or 'nothing'}; {record.end['cost']:.3f} dollars")
+    if stopped:
+        raise SystemExit(f"{id} broke off: {stopped}")
 
 
 # --- answering again
@@ -182,20 +249,38 @@ async def again(point: str, database: str) -> dict[str, Any]:
         async with running(settings, Watched(counted), at, write, lambda db: held["token"]) as life:
             life.phone.take(held["phone"])
             life.months = held["months"]
-            await happen(one, life, person, None)
-            await life.phone.chat()
+            await _unless_lost(counted, _on(one, life, person))
         write("end")
     finally:
         await http.close()
         at.end()
-    chat = lines[-2]
-    chat["messages"] = [m for m in chat["messages"] if datetime.fromisoformat(m["at"]) >= began]
+    for line in lines:
+        if line["line"] == "chat":
+            since = [m for m in line["messages"] if datetime.fromisoformat(m["at"]) >= began]
+            line["messages"] = since
     return {
         "lines": lines,
-        "lost": [str(error) for error in counted.lost],
+        "lost": [(str(e), e.back_in and e.back_in.total_seconds()) for e in counted.lost],
         "calls": counted.calls,
         "used": counted.used,
     }
+
+
+async def _on(one: Event | Ask, life: Life, person: Person) -> None:
+    await happen(one, life, person, None)
+    if until := POINTS[person.id][one.id].until:
+        await life.work.until(moment(until, ZoneInfo(person.zone)), life.phone.notices)
+    await life.phone.chat()
+
+
+async def _unless_lost(counted: Counted, work: Coroutine[Any, Any, None]) -> None:
+    """Once the model has been away this does not count. The app would wait for it, for long."""
+    task = asyncio.create_task(work)
+    while not (await asyncio.wait([task], timeout=1))[0]:
+        if counted.lost:
+            task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 async def ask(point: str, model: Counted) -> list[dict[str, Any]]:
@@ -223,7 +308,10 @@ async def ask(point: str, model: Counted) -> list[dict[str, Any]]:
             raise RuntimeError(f"{point}: {said.decode()[-1500:]}")
         came = json.loads(to.read_text())
     model.took(came["calls"], came["used"])
-    model.lost += [ModelError(error, again=False) for error in came["lost"]]
+    model.lost += [
+        ModelError(error, again=False, back_in=timedelta(seconds=back) if back else None)
+        for error, back in came["lost"]
+    ]
     return came["lines"]
 
 
@@ -247,15 +335,31 @@ def tell(lines: list[dict[str, Any]]) -> str:
     return "\n    ".join(said)[:3000]
 
 
+def sweep() -> None:
+    """Databases of runs that were killed."""
+    admin = create_engine(make_url(_url("x")).set(database="postgres"))
+    with admin.connect() as connection:
+        names = connection.scalars(
+            text("SELECT datname FROM pg_database WHERE datname LIKE 'agent_life_again_%'")
+        ).all()
+    admin.dispose()
+    for name in names:
+        whose = name.split("_")[3]
+        if whose.isdigit() and not Path(f"/proc/{whose}").exists():
+            drop(make_url(_url("x")).set(database=name).render_as_string(False))
+
+
 def tries() -> list[Try]:
     found = []
-    for point in [f"{id}.{what}" for id, all_ in POINTS.items() for what in all_]:
+    rules = Path(drive.__file__).read_bytes()  # What the user says back is there.
+    for id, what in [(id, what) for id, all_ in POINTS.items() for what in all_]:
+        point = f"{id}.{what}"
         have = [path.read_bytes() for path in files(point) if path.exists()]
         if len(have) < 2 and "--list" not in sys.argv:
             print(f"{point} is not saved, and left out")
             continue
         # Another past is another question.
-        asked = f"{digest(have)} {there(point)[1]!r}"
+        asked = f"{digest([*have, rules])} {there(point)[1]!r} {POINTS[id][what]}"
         found.append(
             Try(point, partial(ask, point), partial(faults, point), tell=tell, asked=asked,
                 dump=list, load=list)
@@ -289,6 +393,8 @@ def main() -> None:
         lock.close()
         sys.exit(max(map(abs, ended)))
     else:
+        if "--list" not in sys.argv:
+            sweep()
         asyncio.run(measure(tries(), kinds=GRADES, at_once=AT_ONCE))
 
 

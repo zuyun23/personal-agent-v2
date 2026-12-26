@@ -174,7 +174,7 @@ class Chores:
     @property
     def resting(self) -> bool:
         """Whether something went wrong and is to be tried again."""
-        return bool(self._resting)
+        return any(until > clock.now() for until, _ in self._resting.values())
 
     async def until(self, to: datetime, seen: Callable[[], Any]) -> None:
         """Time goes on, and whatever falls due on the way is done at its minute."""
@@ -574,13 +574,20 @@ async def happen(one: Event | Ask, life: Life, person: Person, playing: Watched 
     await phone.pages(one.id, life.months)
 
 
+# What it asks to be sure of, and what it offers besides.
+SURE = re.compile("停|取消|删|去掉|关掉|改|记(?:到|上|下|账|一笔|进)")
+OFFER = re.compile("要|提醒|帮你|加[个上]")
+
+
 def plainly(event: Event, answer: str) -> str:
     """The same words to the same question. Of 433 replies by the models that played along, nine
-    in ten were one of these: more is not needed, or it does not matter."""
+    in ten said that more is not needed, or that it does not matter."""
     if event.knows:
         return event.knows
     asked = re.split("[。！!\n]", re.split("[?？]", answer)[-2])[-1]
-    return "不用" if re.search("要不要|需要|要我|用不用|想不想|吗$|么$", asked) else "随便"
+    if not re.search("要不要|用不用|是不是|[吗么吧]$", asked):
+        return "随便"
+    return "不用" if OFFER.search(asked) and not SURE.search(asked) else "对"
 
 
 def _taken(domain: Domain, chores: list[Chore]) -> Domain:
