@@ -25,6 +25,7 @@ from evals.spend import WEEK, Counted, Enough, Purse, weekly
 
 ZONE = "Asia/Shanghai"
 AT_ONCE = 24  # More, and the provider refuses some.
+AWAY = 5  # Not answered so often in a row, each after several tries: no use to go on.
 
 
 @dataclass
@@ -155,6 +156,7 @@ def options_of(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--save", type=Path, help="keep what comes there, and go on from it")
     parser.add_argument("--dollars", type=float, help="stop there, with what is saved counted")
     parser.add_argument("--week", type=float, default=WEEK, help="stop at this share of the week")
+    parser.add_argument("--list", action="store_true", help="only the ids")
     parser.add_argument("--quiet", action="store_true", help="only the numbers")
     return parser.parse_args(argv)
 
@@ -170,6 +172,9 @@ async def measure(
     """Runs them all at the same time, says what went wrong, and counts. Of `kinds` the faults
     begin with one, and each is counted."""
     options = options or options_of()
+    if options.list:
+        print(*(t.id for t in tries), sep="\n")
+        return []
     chosen = [
         t
         for t in tries
@@ -188,9 +193,10 @@ async def measure(
         max_tokens=settings.llm_max_tokens,
     )
     room, started, stopped = asyncio.Semaphore(at_once), monotonic(), ""
+    away = 0  # In a row.
 
     async def one(what: Try, n: int) -> None:
-        nonlocal stopped
+        nonlocal stopped, away
         async with room:
             if stopped:
                 return
@@ -208,8 +214,13 @@ async def measure(
                     row["failed"] = "stopped"
                 elif isinstance(error, ModelError) and not error.its_own:
                     row["failed"] = name  # The provider's fault: to be asked again.
+                    away += 1
+                    if away >= AWAY:
+                        stopped = stopped or f"the provider is away: {name}"
                 else:
                     row |= {"faults": [f"failed: {name}"], "told": ""}
+            if "failed" not in row:
+                away = 0
             took = {"seconds": round(monotonic() - began, 1), "calls": counted.calls}
             store.add(what, row | took | counted.used)
 

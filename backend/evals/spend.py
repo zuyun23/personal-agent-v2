@@ -12,7 +12,7 @@ from app.llm.model import Answer, Model, ModelError
 
 USAGE = "https://opencode.ai/inference/go/v1/usage"
 WEEK = 50.0  # No eval goes beyond this share of the week, unless told to.
-EVERY = 20.0
+EVERY, STALE = 20.0, 300.0
 TRIES, REST = 4, 15.0
 # Dollars for a million tokens in and out, when prices are double.
 DEAR = (0.30, 1.20)
@@ -37,6 +37,7 @@ class Purse:
     used: Callable[[], Awaitable[float | None]] | None = None
     share: float | None = None
     _next: float = 0.0
+    _known: float = 0.0
     _turn: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def check(self) -> None:
@@ -46,9 +47,12 @@ class Purse:
             return
         async with self._turn:
             if monotonic() >= self._next:
-                # Not known is as good as used up.
-                self.share = await self.used()
+                now = await self.used()
                 self._next = monotonic() + EVERY
+                if now is not None:
+                    self.share, self._known = now, monotonic()
+                elif monotonic() - self._known > STALE:
+                    self.share = None  # Not known is as good as used up.
         if self.share is None:
             raise Enough("there is no telling how much of the week is used")
         if self.share >= self.week:

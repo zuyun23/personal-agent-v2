@@ -17,6 +17,7 @@ what was learnt is to be written by hand.
 """
 
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -58,13 +59,17 @@ class Store:
     """The rows of one version: results.jsonl has all that ever came, `rows` what still counts,
     by question and number. A question that was changed since is to be asked again."""
 
-    def __init__(self, folder: Path | None, tries: Iterable[Any], model: tuple[str, ...]) -> None:
+    def __init__(self, folder: Path | None, tries: Sequence[Any], model: tuple[str, ...]) -> None:
         self.rows: dict[tuple[str, int], Row] = {}
         self.spent = 0.0
         self._folder = folder
+        by_id = {t.id: t for t in tries}
+        if len(by_id) != len(tries):
+            raise SystemExit("two questions have the same id")
         if folder is None:
             return
         folder.mkdir(parents=True, exist_ok=True)
+        self._lock = locked(folder / "lock")
         now = {"app": _files(_app().rglob("*.py")), "model": list(model)}
         about = folder / "run.json"
         if about.exists() and (was := json.loads(about.read_text())) != now:
@@ -72,9 +77,6 @@ class Store:
         about.write_text(json.dumps(now))
         # Of those stored without what came, a change in any of the files may matter.
         self._rest = _files(_questions())
-        by_id = {t.id: t for t in tries}
-        if len(by_id) != len(list(tries)):
-            raise SystemExit("two questions have the same id")
         path = folder / "results.jsonl"
         for line in path.read_text().splitlines() if path.exists() else ():
             row = json.loads(line)
@@ -103,6 +105,17 @@ class Store:
         if self._folder is not None:
             now = {"rows": rows, "missing": missing, "stopped": stopped}
             (self._folder / "now.json").write_text(json.dumps(now, ensure_ascii=False))
+
+
+def locked(path: Path) -> io.TextIOWrapper:
+    """Held as long as what this gives is. Two at once would ask, and pay for, the same twice."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = path.open("w")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit(f"another one is running already: {path}") from None
+    return file
 
 
 def _app() -> Path:
@@ -166,8 +179,9 @@ def suspects(old: Runs, new: Runs, ids: Iterable[str]) -> list[str]:
     return [id for id in ids if faulty(new, id, again) - faulty(old, id, again) >= WORSE_BY]
 
 
-def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> tuple[bool, str]:
-    """Whether it may be merged, and why. Ids of unseen ones are told, but not what was said."""
+def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> tuple[int, str]:
+    """0: it may be merged. 1: it may not. 2: only when somebody has read the grave faults. Ids of
+    unseen ones are told, but not what was said."""
     ids = sorted({id for id, _ in old} & {id for id, _ in new})
     others = [id for id in ids if id not in aims]
     lines, bad = [], []
@@ -206,21 +220,28 @@ def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> t
         lines.append(
             f"要改好的，{name} {len(some)} 题各 {AGAIN} 遍：对 {was} → {now}（共 {all_} 次）"
         )
-        weak = {id: AGAIN - faulty(new, id, range(AGAIN)) for id in some}
-        weak = {id: right for id, right in weak.items() if right < GOOD * AGAIN}
-        lines += [f"- {id}：只对 {right} 次" for id, right in weak.items()]
+        for id in some:
+            before, after = (AGAIN - faulty(s, id, range(AGAIN)) for s in (old, new))
+            if after < GOOD * AGAIN:
+                lines.append(f"- {id}：对 {before} → {after} 次")
+            if before - after >= WORSE_BY:
+                bad.append(f"{id} 本来要改好，反而变差了")
         if now < GOOD * all_:
             bad.append(f"要改好的{name}题不到 {GOOD:.0%}")
     kinds = [Counter(k for row in s.values() for k in _kinds(row)) for s in (old, new)]
     both = sorted(kinds[0] | kinds[1])
     if both:
         lines.append("错在哪：" + "，".join(f"{k} {kinds[0][k]} → {kinds[1][k]}" for k in both))
-    had = {(id, k) for (id, _), row in old.items() for k in _kinds(row)}
-    fresh = {(id, k) for (id, _), row in new.items() for k in _kinds(row) if k in grave} - had
-    if fresh:
-        lines.append(
-            "严重的，以前没有，要逐条看：" + "，".join(f"{i} {k}" for i, k in sorted(fresh))
-        )
+    # Both were asked the same number of times.
+    count = [
+        Counter((id, k) for (id, _), row in s.items() for k in _kinds(row)) for s in (old, new)
+    ]
+    more = sorted((i, k) for (i, k), n in count[1].items() if k in grave and n > count[0][i, k])
+    if more:
+        each = "，".join(f"{i} {k} {count[0][i, k]} → {count[1][i, k]}" for i, k in more)
+        lines.append(f"严重的，比以前多，要逐条看：{each}")
+    if broke := sorted({i for i, k in count[0] | count[1] if k == "failed"}):
+        lines.append("有的是程序出错，不是答错，先弄清楚：" + "，".join(broke))
     usual = []
     for what, form, unit in (
         ("seconds", ",.1f", "秒"),
@@ -230,8 +251,11 @@ def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> t
         a, b = (median(row[what] for row in side.values()) for side in (old, new))
         usual.append(f"{a:{form}} → {b:{form}} {unit}")
     lines.append(f"每次一般用（后两个是 token）：{'，'.join(usual)}")
-    lines.append("过关" if not bad else "不过关：" + "；".join(bad))
-    return not bad, "\n".join(lines)
+    if bad:
+        lines.append("不过关：" + "；".join(bad))
+    else:
+        lines.append("数字过关，但上面点名的要有人看过才算" if more or broke else "过关")
+    return 1 if bad else 2 if more or broke else 0, "\n".join(lines)
 
 
 def _kinds(row: Row) -> set[str]:
@@ -264,6 +288,7 @@ def main() -> None:
     parser.add_argument("--week", type=float, default=None, help="stop at this share of the week")
     parser.add_argument("--dollars", type=float, help="for each version, all runs so far counted")
     options = parser.parse_args()
+    lock = locked(HOME / "lock")  # Held until the end.
     homes = [code(options.old), code(options.new)]
     saves = [HOME / options.suite / home.name for home in homes]
     if saves[0] == saves[1]:
@@ -293,10 +318,19 @@ def main() -> None:
         for turn, repeat in enumerate(steps):
             for side in (1, 0) if turn % 2 else (0, 1):
                 came[side] = ask(side, only, repeat)
-        if missing := sum(lacking for _, lacking in came):
-            raise SystemExit(f"{missing} runs are missing: start it again, and it goes on")
+                if came[side][1]:  # The provider was away for a moment.
+                    came[side] = ask(side, only, repeat)
+                if came[side][1]:
+                    raise SystemExit("some are not answered: start it again later, and it goes on")
         return [runs for runs, _ in came]
 
+    if options.aim:
+        listed = subprocess.run(
+            [sys.executable, "-m", f"evals.{options.suite}", "--list"],
+            check=True, capture_output=True, text=True, cwd=ROOT / "backend",
+        ).stdout.split()  # fmt: skip
+        if odd := [a for a in options.aim.split(",") if not any(named(id, a) for id in listed)]:
+            raise SystemExit(f"no question is called {', '.join(odd)}")
     old, new = both(options.only, *range(1, FIRST + 1))
     aims: list[str] = []
     if options.aim:
@@ -313,7 +347,7 @@ def main() -> None:
                 (old, new), both(",".join(odd), FIRST + AGAIN + 5, FIRST + 2 * AGAIN), strict=True
             ):
                 runs |= more
-    fine, told = report(old, new, aims, GRAVE.get(options.suite, ()))
+    code_, told = report(old, new, aims, GRAVE.get(options.suite, ()))
     now = datetime.now()
     title = f"{options.suite}：{options.old}（{homes[0].name}）→ {options.new}（{homes[1].name}）"
     print(f"\n{title}\n{told}")
@@ -322,11 +356,12 @@ def main() -> None:
     aim = f"要改好的：{options.aim or '没有写'}\n\n"
     (HOME / "reports" / name).write_text(f"# {title}\n\n{aim}{told}\n")
     with (HOME / "lessons.md").open("a") as file:
-        done = "过关" if fine else "不过关"
+        done = ("过关", "不过关", "数字过关，等人看")[code_]
         file.write(
             f"\n## {now:%Y-%m-%d} {title}\n\n{done}，见 reports/{name}\n- 学到（人来写）：\n"
         )
-    sys.exit(0 if fine else 1)
+    lock.close()
+    sys.exit(code_)
 
 
 if __name__ == "__main__":

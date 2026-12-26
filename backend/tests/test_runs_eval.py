@@ -108,7 +108,7 @@ async def test_a_note_is_the_same_after_it_was_stored():
 
 
 async def test_it_stops_at_its_share_of_the_week():
-    shares = iter([40.0, 50.0, None])
+    shares = iter([40.0, None, 50.0, None])
 
     async def used():
         return next(shares)
@@ -116,8 +116,10 @@ async def test_it_stops_at_its_share_of_the_week():
     purse = spend.Purse(week=50, used=used)
     await purse.check()
     await purse.check()  # Asked a moment ago.
+    purse._next = 0
+    await purse.check()  # Not told just now, but a moment ago.
     for _ in range(2):
-        purse._next = 0
+        purse._next, purse._known = 0, -1000
         with pytest.raises(spend.Enough):
             await purse.check()
     assert spend.weekly("https://example.com/v1", "k") is None
@@ -136,13 +138,19 @@ def side(random: Random, rates: dict[str, float], unseen=False, kind="missing") 
 
 def test_what_did_not_change_is_seldom_blamed_and_what_did_is_found():
     random, same = Random(1), {f"q{n}": 0.2 if n < 20 else 0.02 for n in range(150)}
-    blamed = [runs.report(side(random, same), side(random, same), [], ())[0] for _ in range(100)]
+    blamed = [
+        runs.report(side(random, same), side(random, same), [], ())[0] == 0 for _ in range(100)
+    ]
     assert blamed.count(False) <= 11
     broken = same | {"q100": 0.9, "q101": 0.9}
-    found = [runs.report(side(random, same), side(random, broken), [], ())[0] for _ in range(50)]
+    found = [
+        runs.report(side(random, same), side(random, broken), [], ())[0] == 0 for _ in range(50)
+    ]
     assert found.count(False) >= 44
     all_worse = {id: rate + 0.05 for id, rate in same.items()}
-    found = [runs.report(side(random, same), side(random, all_worse), [], ())[0] for _ in range(50)]
+    found = [
+        runs.report(side(random, same), side(random, all_worse), [], ())[0] == 0 for _ in range(50)
+    ]
     assert found.count(False) >= 38
 
 
@@ -152,7 +160,48 @@ def test_what_got_better_does_not_hide_what_got_worse():
     old = side(random, others | aims)
     new = side(random, dict.fromkeys(others, 0.5) | dict.fromkeys(aims, 0.0), kind="lost")
     fine, told = runs.report(old, new, sorted(aims), ("lost",))
-    assert not fine and "整体变差了" in told and "对 0 → 200" in told and "要逐条看" in told
+    assert fine == 1 and "整体变差了" in told and "对 0 → 200" in told and "要逐条看" in told
     new = side(random, dict.fromkeys(others, 0.0) | dict.fromkeys(aims, 0.4))
     fine, told = runs.report(old, new, sorted(aims), ())
-    assert not fine and "不到 85%" in told
+    assert fine == 1 and "不到 85%" in told
+
+
+def test_an_aim_that_got_worse_is_not_made_up_for_by_others():
+    random, aims = Random(3), {f"aim{n}": 0.0 for n in range(10)}
+    new = side(random, aims | {"aim3": 1.0})
+    verdict, told = runs.report(side(random, aims), new, sorted(aims), ())
+    assert verdict == 1 and "aim3：对 10 → 0 次" in told and "aim3 本来要改好" in told
+
+
+def test_grave_faults_are_read_by_somebody_before_it_passes():
+    random, rates = Random(4), {f"q{n}": 0.0 for n in range(20)}
+    old, new = side(random, rates), side(random, rates)
+    new["q1", 15]["faults"] = ["lost: x"]
+    verdict, told = runs.report(old, new, [], ("lost",))
+    assert verdict == 2 and "q1 lost 0 → 1" in told
+    old["q1", 15]["faults"] = ["lost: x"]
+    assert runs.report(old, new, [], ("lost",))[0] == 0
+
+
+async def test_it_does_not_go_on_for_hours_when_the_provider_is_away(tmp_path, capsys):
+    model = Model({n: ModelError("503", again=False) for n in range(1, 500)})
+    many = tries(*(f"q{n}" for n in range(200)))
+    await measure(many, options=options(tmp_path), at_once=4, model=model)
+    assert model.asked < 15 and "the provider is away" in capsys.readouterr().out
+
+
+async def test_two_at_once_or_two_of_the_same_name_are_refused(tmp_path):
+    with pytest.raises(SystemExit, match="same id"):
+        await measure(tries("a", "a"), options=options_of([]), model=Model())
+    first = runs.Store(tmp_path, tries("a"), ("m",))
+    with pytest.raises(SystemExit, match="running already"):
+        runs.Store(tmp_path, tries("a"), ("m",))
+    del first
+
+
+def test_no_suite_has_two_questions_of_the_same_name():
+    from evals import app_itself, money, outreach, plans, reminders, topics
+
+    suites = [s.TRIES for s in (app_itself, money, outreach, plans, topics)]
+    for suite in (*suites, [*reminders.SETTING, *reminders.RUNNING]):
+        assert len({t.id for t in suite}) == len(suite)
