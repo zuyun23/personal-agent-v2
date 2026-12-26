@@ -34,7 +34,7 @@ from statistics import median
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-HOME = ROOT / "data/evals"
+HOME = Path(os.environ.get("EVALS_HOME") or ROOT / "data/evals")
 FIRST, AGAIN = 3, 10
 ODD = 0.05  # So seldom by chance that it is taken for a change.
 # So many more faults than before, of ten, and a single question is suspected; it is asked ten times
@@ -221,9 +221,15 @@ def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> t
         lines.append(
             "严重的，以前没有，要逐条看：" + "，".join(f"{i} {k}" for i, k in sorted(fresh))
         )
-    for what, unit in (("seconds", "秒"), ("in", "个输入 token"), ("out", "个输出 token")):
-        mid = [median(row[what] for row in side.values()) for side in (old, new)]
-        lines.append(f"每次一般用 {mid[0]:,.0f} → {mid[1]:,.0f} {unit}")
+    usual = []
+    for what, form, unit in (
+        ("seconds", ",.1f", "秒"),
+        ("in", ",.0f", "输入"),
+        ("out", ",.0f", "输出"),
+    ):
+        a, b = (median(row[what] for row in side.values()) for side in (old, new))
+        usual.append(f"{a:{form}} → {b:{form}} {unit}")
+    lines.append(f"每次一般用（后两个是 token）：{'，'.join(usual)}")
     lines.append("过关" if not bad else "不过关：" + "；".join(bad))
     return not bad, "\n".join(lines)
 
@@ -268,7 +274,8 @@ def main() -> None:
         for name in ("week", "dollars"):
             if (value := getattr(options, name)) is not None:
                 given += [f"--{name}", str(value)]
-        print(f"{(options.old, options.new)[side]}, {repeat}: ", end="", flush=True)
+        what = only if len(only) < 60 else f"{only[:60]}…"
+        print(f"\n{(options.old, options.new)[side]}，{repeat} 遍 {what}", flush=True)
         subprocess.run(
             [sys.executable, "-m", f"evals.{options.suite}", *given],
             check=True,
@@ -280,27 +287,31 @@ def main() -> None:
             raise SystemExit("stopped: start it again when there is more, and it goes on")
         return by_run(now["rows"]), now["missing"]
 
-    def both(only: str, repeat: int) -> list[Runs]:
+    def both(only: str, *steps: int) -> list[Runs]:
         """In turns: the provider is slower at one hour than at another."""
         came: list[tuple[Runs, int]] = [({}, 0), ({}, 0)]
-        for n in range(1, repeat + 1):
-            for side in (0, 1) if n % 2 else (1, 0):
-                came[side] = ask(side, only, n)
+        for turn, repeat in enumerate(steps):
+            for side in (1, 0) if turn % 2 else (0, 1):
+                came[side] = ask(side, only, repeat)
         if missing := sum(lacking for _, lacking in came):
             raise SystemExit(f"{missing} runs are missing: start it again, and it goes on")
         return [runs for runs, _ in came]
 
-    old, new = both(options.only, FIRST)
+    old, new = both(options.only, *range(1, FIRST + 1))
     aims: list[str] = []
     if options.aim:
-        for runs, more in zip((old, new), both(options.aim, AGAIN), strict=True):
+        for runs, more in zip((old, new), both(options.aim, 6, AGAIN), strict=True):
             runs |= more
             aims = sorted({id for id, _ in more})
     if worse := went_worse(old, new, sorted({id for id, _ in old} - set(aims))):
-        for runs, more in zip((old, new), both(",".join(worse), FIRST + AGAIN), strict=True):
+        for runs, more in zip(
+            (old, new), both(",".join(worse), FIRST + 5, FIRST + AGAIN), strict=True
+        ):
             runs |= more
         if odd := suspects(old, new, worse):
-            for runs, more in zip((old, new), both(",".join(odd), FIRST + 2 * AGAIN), strict=True):
+            for runs, more in zip(
+                (old, new), both(",".join(odd), FIRST + AGAIN + 5, FIRST + 2 * AGAIN), strict=True
+            ):
                 runs |= more
     fine, told = report(old, new, aims, GRAVE.get(options.suite, ()))
     now = datetime.now()

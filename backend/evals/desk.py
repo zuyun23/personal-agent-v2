@@ -203,6 +203,8 @@ async def measure(
                 name = f"{type(error).__name__}: {error}"[:300]
                 if isinstance(error, Enough) or getattr(error, "back_in", None):
                     stopped = stopped or str(error)
+                    if not counted.calls:
+                        return
                     row["failed"] = "stopped"
                 elif isinstance(error, ModelError) and not error.its_own:
                     row["failed"] = name  # The provider's fault: to be asked again.
@@ -229,7 +231,7 @@ async def measure(
         if some:
             bad = f"{sum(bool(r['faults']) for r in some)} with a fault"
             of = Counter(k for r in some for k in {f.split(":")[0] for f in r["faults"]})
-            each = "".join(f"  {kind} {of[kind]}" for kind in (*kinds, "failed") if kinds)
+            each = "".join(f"  {kind} {of[kind]}" for kind in (*kinds, "failed") if of[kind])
             print(f"{'unseen' if unseen else 'seen  '} {len(some)} runs: {bad}{each}")
     missing = len(chosen) * options.repeat - len(rows)
     print(f"{monotonic() - started:.0f} s, {purse.spent:.3f} dollars", end="")
