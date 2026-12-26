@@ -34,6 +34,7 @@ from app.core.db import Database
 from app.domains.memory.finding import by_meaning
 from app.llm.meanings import Meanings
 from app.llm.model import HttpModel, Model, ModelError
+from evals import spend
 from evals.compare import answer, judge, ways, world
 from evals.compare.vectors import HOME as VECTORS
 
@@ -130,7 +131,7 @@ def add(path: Path, row: Mapping[str, Any]) -> None:
 
 async def one(
     way: ways.Way,
-    model: answer.Counted,
+    model: spend.Counted,
     person: world.Person,
     talks: list[world.Talk],
     to: Path,
@@ -208,7 +209,9 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
         effort=settings.llm_reasoning_effort,
         max_tokens=settings.llm_max_tokens,
     )
-    model = answer.Counted(http, options.dollars, before)
+    key = settings.llm_api_key.get_secret_value()
+    purse = spend.Purse(week=options.week, used=spend.weekly(settings.llm_base_url, key))
+    model = spend.Counted(http, options.dollars, before, purse=purse)
     try:
         for person in all_:
             if options.only and person.id not in options.only.split(","):
@@ -221,7 +224,7 @@ async def run(options: argparse.Namespace, folder: Path) -> None:
                 finally:
                     if isinstance(way, ways.Closes):
                         way.close()
-    except (answer.Enough, ModelError) as reason:
+    except (spend.Enough, ModelError) as reason:
         print(f"stopped, to go on later: {reason}")
     finally:
         await http.close()
@@ -277,6 +280,7 @@ def main() -> None:
     runs.add_argument("--ways", default=",".join(WAYS))
     runs.add_argument("--only")
     runs.add_argument("--dollars", type=float, required=True)
+    runs.add_argument("--week", type=float, default=spend.WEEK, help="stop at this share of it")
     sheet = parts.add_parser("sheet")
     sheet.add_argument("name")
     sheet.add_argument("--each", type=int, default=60)

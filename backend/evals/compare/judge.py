@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from evals.compare.world import KINDS, Question
+from evals.runs import chance
 
 VERDICTS = ("right", "missing", "stale", "invented", "wrong")
 HOW = """\
@@ -114,15 +115,6 @@ def between(right: int, of: int) -> tuple[float, float]:
     return max(0.0, (middle - turn) / (1 + z * z / of)), min(
         1.0, (middle + turn) / (1 + z * z / of)
     )
-
-
-def chance(won: int, lost: int) -> float:
-    """How often two equals would differ by as much (McNemar, exact)."""
-    of = won + lost
-    if not of:
-        return 1.0
-    tail = sum(math.comb(of, k) for k in range(min(won, lost) + 1)) / 2**of
-    return min(1.0, 2 * tail)
 
 
 type Rows = Sequence[Mapping[str, Any]]  # person, size, way, question, kind, verdict

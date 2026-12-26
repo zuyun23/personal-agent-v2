@@ -1,13 +1,11 @@
 """Asking the questions, in the same words whatever remembered the talks."""
 
-import asyncio
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
 from typing import Any
 
 from app.core.dates import WEEKDAYS
-from app.llm.model import Answer, Model, ModelError
+from app.llm.model import Model
 from evals.compare.ways import SEARCHES, Way
 from evals.compare.world import Person, Question
 
@@ -29,65 +27,6 @@ TOOL = {
         "required": ["query"],
     },
 }
-TRIES, REST = 4, 15.0
-# Dollars for a million tokens in and out, when prices are double.
-DEAR = (0.30, 1.20)
-
-
-class Enough(ModelError):
-    """As much was spent as was agreed to. To the app it looks like a model that is away, so that
-    nothing is passed over because of it."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason, again=False)
-
-
-@dataclass
-class Counted:
-    """The model, with what it took counted, and no more asked of it than was agreed to. Each call
-    is told to `note` at once, so that nothing is lost however it ends."""
-
-    model: Model
-    most: float | None = None  # In dollars, by the list of the provider.
-    before: float = 0.0  # Spent by earlier runs.
-    note: Callable[[dict[str, Any]], None] = lambda row: None
-    calls: int = 0
-    used: dict[str, float] = field(default_factory=lambda: dict.fromkeys(("in", "out", "cost"), 0))
-
-    async def stream(self, *given: Any, **more: Any) -> Answer:
-        for last in range(TRIES):
-            if self.most is not None and self.before + self.used["cost"] >= self.most:
-                raise Enough(f"{self.before + self.used['cost']:.2f} dollars are spent")
-            try:
-                answer = await self.model.stream(*given, **more)
-                break
-            except (ModelError, asyncio.CancelledError) as error:
-                # What broke off may have been paid for all the same.
-                self._count(*given, usage={}, purpose=more.get("purpose", ""), broke=True)
-                if isinstance(error, asyncio.CancelledError):
-                    raise
-                # Used up is not a busy moment. What lies in the question is for who asked it.
-                if error.back_in or error.its_own or not error.again or last == TRIES - 1:
-                    raise
-                await asyncio.sleep(REST * (last + 1))
-        self._count(*given, usage=answer.usage, purpose=more.get("purpose", ""))
-        return answer
-
-    def _count(
-        self, messages: Any, *_: Any, usage: dict[str, Any], purpose: str, broke: bool = False
-    ) -> None:
-        """Where the provider says nothing of the cost, rather too much than too little."""
-        size = sum(len(str(message.get("content") or "")) for message in messages)
-        into = usage.get("prompt_tokens") or size
-        out = usage.get("completion_tokens") or 0
-        cost = (usage.get("opencode") or {}).get("list_cost")
-        if cost is None:
-            cost = (into * DEAR[0] + out * DEAR[1]) / 1e6
-        self.calls += 1
-        row = {"in": into, "out": out, "cost": float(cost)}
-        for name, much in row.items():
-            self.used[name] += much
-        self.note({"what": purpose, **row, "broke": broke})
 
 
 async def ask(model: Model, way: Way, person: Person, question: Question) -> dict[str, Any]:

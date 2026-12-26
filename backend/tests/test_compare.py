@@ -9,8 +9,10 @@ import pytest
 from app.core.config import Settings
 from app.domains.memory.models import Note
 from app.llm.model import ModelError
+from evals import spend
 from evals.compare import __main__ as command
 from evals.compare import answer, judge, ways, world
+from evals.runs import chance
 from tests.conftest import FakeModel, Says, call
 
 pytestmark = pytest.mark.anyio
@@ -251,8 +253,8 @@ async def test_notes_alone_are_not_told_to_search(db, settings, person):
 
 
 async def test_money_stops_it_and_nothing_is_passed_over(db, settings, person):
-    model = answer.Counted(scripted(), most=1.0, before=1.0)
-    with pytest.raises(answer.Enough):
+    model = spend.Counted(scripted(), most=1.0, before=1.0)
+    with pytest.raises(spend.Enough):
         await ways.Ours(db, model, settings, person, chat=True).keep(person.talks)
     model.before = 0.0
     way = ways.Ours(db, model, settings, person, chat=True)
@@ -285,7 +287,7 @@ async def test_all_are_asked_in_the_same_words(person):
 async def test_nothing_spent_is_forgotten():
     noted = []
     broken = ModelError("empty", again=True, its_own=True)
-    model = answer.Counted(FakeModel(broken, Says("好")), note=noted.append)
+    model = spend.Counted(FakeModel(broken, Says("好")), note=noted.append)
     asked = [{"role": "user", "content": "问" * 1000}]
     with pytest.raises(ModelError):
         await model.stream(asked, purpose="compare")
@@ -297,7 +299,7 @@ async def test_nothing_spent_is_forgotten():
 
 async def test_what_is_used_up_is_not_asked_again():
     model = FakeModel(ModelError("used up", again=True, back_in=timedelta(days=2)), Says("好"))
-    counted = answer.Counted(model)
+    counted = spend.Counted(model)
     with pytest.raises(ModelError):
         await counted.stream([], purpose="compare")
     assert len(model.script) == 1
@@ -320,8 +322,8 @@ def test_guesses(person, number, said, is_):
 
 
 def test_chance_and_share():
-    assert judge.chance(5, 5) == 1.0 and judge.chance(0, 0) == 1.0
-    assert judge.chance(10, 0) == pytest.approx(2 / 1024)
+    assert chance(5, 5) == 1.0 and chance(0, 0) == 1.0
+    assert chance(10, 0) == pytest.approx(2 / 1024)
     low, high = judge.between(60, 60)
     assert low == pytest.approx(0.940, abs=0.001) and high == pytest.approx(1)
 
@@ -370,7 +372,7 @@ async def test_from_the_talks_to_the_numbers(folder, person, tmp_path, monkeypat
     talks = world.filled(person, FILLER, 20)
     says = {"told": ("花生。", "成都。", "没提过。"), "recent": ("不知道。", "重庆。", "川A1")}
     for way in (ways.Told(person), ways.Recent()):
-        model = answer.Counted(FakeModel(*(Says(text) for text in says[way.name])))
+        model = spend.Counted(FakeModel(*(Says(text) for text in says[way.name])))
         await command.one(way, model, person, talks, to)
         await command.one(way, model, person, talks, to)  # Nothing is asked twice.
         assert model.calls == 3
@@ -433,8 +435,8 @@ async def test_mem0_keeps_the_days_and_goes_on(person, tmp_path):
     assert "重庆" in await plain.find("重庆", person.asked_at)
     plain.close()
     # Out of money it stops, and the talk is read the next time.
-    poor = answer.Counted(model, most=0.0)
+    poor = spend.Counted(model, most=0.0)
     broke = mem0.Mem0(poor, close, person, tmp_path / "n")
-    with pytest.raises(answer.Enough):
+    with pytest.raises(spend.Enough):
         await broke.keep(person.talks)
     broke.close()

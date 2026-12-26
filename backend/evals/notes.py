@@ -2,6 +2,7 @@
 talks in notes_cases.py, exactly as the background work does; no database, nothing is stored.
 
     uv run python -m evals.notes [--set seen|unseen|all] [--repeat 3] [--only id,id] [--show]
+    uv run python -m evals.runs notes main some-branch --aim some-day-*  # Is it any worse?
 
 - wrong: a new note says something the user did not;
 - whose: it is about somebody else than it should be;
@@ -24,14 +25,15 @@ Whether it notices all this is what tests/test_notes_eval.py is for. Numbers of 
 was new, and by words alone.
 """
 
-import argparse
 import asyncio
 import re
-import time
 from collections.abc import Sequence
+from dataclasses import fields
 from datetime import date
+from typing import Any
 
-from app.core.config import get_settings
+from pydantic import TypeAdapter
+
 from app.domains.memory.reader import (
     Kept,
     Material,
@@ -41,7 +43,7 @@ from app.domains.memory.reader import (
     Passage,
     read,
 )
-from app.llm.model import HttpModel
+from evals.desk import Try, measure
 from evals.notes_cases import CASES, OTHERS, Case, Old, Want
 
 TODAY = date(2026, 12, 23)
@@ -69,27 +71,28 @@ SOMEBODY = re.compile(
     "|爷爷|奶奶|外公|外婆|姥姥|姥爷|同事|朋友|老板|邻居)"
 )
 NUMBER = re.compile(r"[\d.]+|[一二三四五六七八九十百千万两半]{2,}")
-AT_ONCE = 16  # More, and the provider refuses some.
 
 
 def material(case: Case) -> Material:
     notes = [*_old(OTHERS[:5]), *_old(case.notes), *_old(OTHERS[5:])]
-    return Material(
+    return _known(
+        Material,
         today=TODAY,
         passages=tuple(
             Passage(f"{'a' if n % 2 else 'u'}{n + 1}", text, TODAY)
             for n, text in enumerate(case.said)
         ),
         notes=tuple(
-            Kept(
-                f"n{n}",
-                note.text,
-                date.fromisoformat(note.said),
-                note.about,
-                date.fromisoformat(note.until) if note.until else None,
-                note.doubted,
-                note.told,
-                note.idea,
+            _known(
+                Kept,
+                ref=f"n{n}",
+                text=note.text,
+                said=date.fromisoformat(note.said),
+                about=note.about,
+                until=date.fromisoformat(note.until) if note.until else None,
+                doubted=note.doubted,
+                told=note.told,
+                idea=note.idea,
             )
             for n, note in enumerate(notes)
         ),
@@ -97,6 +100,12 @@ def material(case: Case) -> Material:
         record=case.record,
         done=case.done,
     )
+
+
+def _known[Shape](shape: type[Shape], **values: Any) -> Shape:
+    """An older version of the app is not told what it knows nothing of."""
+    names = {field.name for field in fields(shape)}  # type: ignore[arg-type]
+    return shape(**{name: value for name, value in values.items() if name in names})
 
 
 def _old(notes: Sequence[tuple[str, str] | Old]) -> list[Old]:
@@ -121,16 +130,17 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     still = {ref for ref, n in names.items() if n in case.still}
     # Said more fully it is still so as well.
     more = {note.replaces for note in outcome.add} & still & ended
-    said = {s.note for s in outcome.still} | more
+    said = {s.note for s in getattr(outcome, "still", ())} | more
     bad["still"] = [texts[ref] for ref in sorted(still ^ said)]
     bad["lost"] = [text for text in bad["lost"] if text not in {texts[ref] for ref in more}]
     stays = {ref for ref, n in names.items() if n in case.stays}
-    bad["stays"] = [texts[ref] for ref in sorted(stays ^ set(outcome.stays))]
+    bad["stays"] = [texts[ref] for ref in sorted(stays ^ set(getattr(outcome, "stays", ())))]
     for end in outcome.end:
         part = parts.get(end.note)
         told = part is not None and any(part in note.text for note in outcome.add)
-        if end.state == "ended" and (end.left != part and not (told and end.left is None)):
-            bad["part"].append(f"{texts[end.note]} → {end.left}")
+        left = getattr(end, "left", None)
+        if end.state == "ended" and (left != part and not (told and left is None)):
+            bad["part"].append(f"{texts[end.note]} → {left}")
     wants = [Want(want) if isinstance(want, str) else want for want in case.keep]
     met = {want for want in wants if _matching(words, (want.pattern,))}
     for note in outcome.add:
@@ -176,7 +186,7 @@ def _faults(want: Want, note: NewNote) -> list[str]:
         # “每个月调一次，下次1月14日”, and kept after that day.
         named = f"{note.until.month}月{note.until.day}日" in note.text
         day = day or (want.day is None and note.stays and named)
-    idea = want.idea is not None and note.idea != want.idea
+    idea = want.idea is not None and getattr(note, "idea", False) != want.idea
     found = {"whose": not whose, "turned": turned, "day": not day, "idea": idea}
     return [kind for kind, bad in found.items() if bad]
 
@@ -219,78 +229,46 @@ def _matching(notes: list[str], patterns: tuple[str, ...]) -> list[str]:
     return [n for n in notes if any(re.search(p, n) for p in patterns)]
 
 
-async def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--set", choices=("seen", "unseen", "all"), default="all")
-    parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--only", default="")
-    parser.add_argument("--show", action="store_true")
-    options = parser.parse_args()
-    only = set(filter(None, options.only.split(",")))
-    cases = [
-        c
-        for c in CASES
-        if (not only or c.id in only)
-        and (options.set == "all" or c.unseen == (options.set == "unseen"))
-    ]
-    settings = get_settings()
-    model = HttpModel(
-        settings.llm_base_url,
-        settings.llm_api_key.get_secret_value(),
-        settings.llm_model,
-        effort=settings.llm_reasoning_effort,
-        max_tokens=settings.llm_max_tokens,
+def faults(case: Case, outcome: Outcome) -> list[str]:
+    return [f"{kind}: {what}" for kind, what in judge(case, outcome).items() if what]
+
+
+def tell(case: Case, outcome: Outcome) -> str:
+    kept = [(n.text, n.about, str(n.until or "")) for n in outcome.add]
+    people = [p.in_words() for p in (*outcome.people, *outcome.over)]
+    end = [(e.note, e.state, getattr(e, "left", None) or "") for e in outcome.end]
+    still = [s.note for s in getattr(outcome, "still", ())]
+    stays = list(getattr(outcome, "stays", ()))
+    found = outcome.found
+    first = [n.text for n in found.add] + [e.note for e in found.end]
+    first += [o.in_words() for o in found.over]
+    odd = from_nowhere(case, outcome)
+    return "\n    ".join(
+        [
+            f"kept {kept} people {people} end {end} still {still} stays {stays}",
+            f"found at first {first}",
+            *([f"nobody said it in these words: {odd}"] if odd else []),
+        ]
     )
-    room, started = asyncio.Semaphore(AT_ONCE), time.monotonic()
 
-    async def one(case: Case) -> Outcome | Exception:
-        async with room:
-            try:
-                return await read(model, material(case))
-            except Exception as error:
-                return error
 
-    async with asyncio.TaskGroup() as group:
-        runs = [(c, [group.create_task(one(c)) for _ in range(options.repeat)]) for c in cases]
-    await model.close()
-    totals = {(s, kind): 0 for s in (False, True) for kind in (*KINDS, "failed", "runs")}
-    for case, tasks in runs:
-        shown = []
-        for task in tasks:
-            outcome = task.result()
-            totals[case.unseen, "runs"] += 1
-            if isinstance(outcome, Exception):
-                totals[case.unseen, "failed"] += 1
-                shown.append(f"failed: {type(outcome).__name__} {str(outcome)[:200]}")
-                continue
-            for kind, what in judge(case, outcome).items():
-                if what:
-                    totals[case.unseen, kind] += 1
-                    shown.append(f"{kind}: {what}")
-                    if kind in ("missing", "stale"):
-                        found = outcome.found
-                        first = [n.text for n in found.add] + [e.note for e in found.end]
-                        first += [o.in_words() for o in found.over]
-                        shown.append(f"    found at first: {first}")
-            if options.show:
-                kept = [(n.text, n.about, str(n.until or "")) for n in outcome.add]
-                people = [p.in_words() for p in (*outcome.people, *outcome.over)]
-                end = [(e.note, e.state, e.left or "") for e in outcome.end]
-                if odd := from_nowhere(case, outcome):
-                    shown.append(f"    nobody said it in these words: {odd}")
-                still = [s.note for s in outcome.still]
-                shown.append(f"    kept {kept} people {people} end {end} still {still}")
-                if outcome.stays:
-                    shown.append(f"    stays {outcome.stays}")
-        if shown:
-            print(case.id, *shown, sep="\n  ")
-    for unseen in (False, True):
-        count = totals[unseen, "runs"]
-        if count:
-            numbers = "  ".join(f"{k} {totals[unseen, k]}" for k in (*KINDS, "failed"))
-            print(f"{'unseen' if unseen else 'seen  '} {count} runs: {numbers}")
-    print(f"{time.monotonic() - started:.0f} s")
+WHOLE = TypeAdapter(Outcome)
+
+
+def to_try(case: Case) -> Try:
+    put = (case.said, case.notes, case.people, case.record, case.done, OTHERS, TODAY)
+    return Try(
+        case.id,
+        lambda model: read(model, material(case)),
+        lambda outcome: faults(case, outcome),
+        case.unseen,
+        tell=lambda outcome: tell(case, outcome),
+        asked=repr(put),
+        dump=lambda outcome: WHOLE.dump_python(outcome, mode="json"),
+        load=WHOLE.validate_python,
+    )
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # At more than this at the same time the provider refuses some: each asks up to three times.
+    asyncio.run(measure([to_try(case) for case in CASES], kinds=KINDS, at_once=16))

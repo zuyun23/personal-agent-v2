@@ -36,12 +36,13 @@ from app.domains.memory.finding import by_meaning, by_words
 from app.kernel.domain import Asking
 from app.llm.meanings import Meanings
 from app.llm.model import HttpModel
-from evals.compare.answer import Counted, Enough
-from evals.compare.judge import HOW, chance, guess
+from evals.compare.judge import HOW, guess
 from evals.compare.vectors import HOME
 from evals.desk import ZONE, turn
 from evals.finding import noon, store
 from evals.old import Asked, Life, load
+from evals.runs import chance
+from evals.spend import WEEK, Counted, Enough, Purse, weekly
 from tests import conftest
 
 RUNS = Path(__file__).resolve().parents[2] / "data/old/runs"
@@ -103,6 +104,8 @@ async def run(options: argparse.Namespace) -> None:
         effort=settings.llm_reasoning_effort,
         max_tokens=settings.llm_max_tokens,
     )
+    key = settings.llm_api_key.get_secret_value()
+    purse = Purse(week=options.week, used=weekly(settings.llm_base_url, key))
     domains = [replace(d, brief=None) for d in areas.everything(settings)]
     db = Database(conftest.database_url.__wrapped__())
     told = {life.id: briefs(db, life, options.more) for life in lives}
@@ -115,7 +118,7 @@ async def run(options: argparse.Namespace) -> None:
         nonlocal spent, stopped
         if stopped:
             return
-        model = Counted(http, options.dollars, spent)
+        model = Counted(http, options.dollars, spent, purse=purse)
 
         def pretend(tool: str, arguments: Any) -> Any:
             if tool == "search_chat":
@@ -259,6 +262,7 @@ def main() -> None:
     parser.add_argument("name")
     parser.add_argument("people", type=Path, nargs="?", default=Path("../data/old/tuning"))
     parser.add_argument("--dollars", type=float, default=0.1, help="for all runs of that name")
+    parser.add_argument("--week", type=float, default=WEEK, help="stop at this share of the week")
     parser.add_argument("--more", type=int, default=0, help="made-up notes besides")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--only", default="")

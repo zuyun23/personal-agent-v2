@@ -1,0 +1,322 @@
+"""Is a version of the app any worse than another? Keeps what evals.desk.measure runs, and
+compares. The questions and the judging are those here, whatever is in the versions.
+
+    uv run python -m evals.runs notes main some-branch [--aim some-day-*,told-*] [--week 50]
+
+1. Both answer everything three times, in turns. Is the whole worse?
+2. What went worse is asked ten times more, and only these new runs count. That is what tells a
+   question that got worse from one that is wrong now and then anyway. A single one that stands
+   out is asked another ten times.
+3. What was to get better (--aim, to be written down before looking) is asked ten times and
+   counted by itself: among the others it would hide that they got worse.
+
+A version may be compared with itself: then nothing should be found. Run it once more after it
+stopped, and it goes on; nothing is asked twice. If only the judging changed, all is judged anew
+for nothing. It all lies in data/evals/, with a report for each comparison, and lessons.md, where
+what was learnt is to be written by hand.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import math
+import os
+import subprocess
+import sys
+import tarfile
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from fnmatch import fnmatch
+from pathlib import Path
+from statistics import median
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+HOME = ROOT / "data/evals"
+FIRST, AGAIN = 3, 10
+ODD = 0.05  # So seldom by chance that it is taken for a change.
+# So many more faults than before, of ten, and a single question is suspected; it is asked ten times
+# more, and this many of the twenty are a change. With ten alone, one comparison in eight of a
+# version with itself found something.
+WORSE_BY, SURELY = 4, 7
+GOOD = 0.85  # So much of what was to get better has to be right.
+GRAVE = {"notes": ("wrong", "lost")}
+type Row = dict[str, Any]
+
+
+def named(id: str, patterns: str) -> bool:
+    return not patterns or any(fnmatch(id, one.strip()) for one in patterns.split(","))
+
+
+def judged(what: Any, came: Any) -> Row:
+    return {"faults": what.faults(came), "told": what.tell(came)}
+
+
+class Store:
+    """The rows of one version: results.jsonl has all that ever came, `rows` what still counts,
+    by question and number. A question that was changed since is to be asked again."""
+
+    def __init__(self, folder: Path | None, tries: Iterable[Any], model: tuple[str, ...]) -> None:
+        self.rows: dict[tuple[str, int], Row] = {}
+        self.spent = 0.0
+        self._folder = folder
+        if folder is None:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        now = {"app": _files(_app().rglob("*.py")), "model": list(model)}
+        about = folder / "run.json"
+        if about.exists() and (was := json.loads(about.read_text())) != now:
+            raise SystemExit(f"{folder} is of another version or model: {was}, now {now}")
+        about.write_text(json.dumps(now))
+        # Of those stored without what came, a change in any of the files may matter.
+        self._rest = _files(_questions())
+        by_id = {t.id: t for t in tries}
+        if len(by_id) != len(list(tries)):
+            raise SystemExit("two questions have the same id")
+        path = folder / "results.jsonl"
+        for line in path.read_text().splitlines() if path.exists() else ():
+            row = json.loads(line)
+            self.spent += row["cost"]
+            what = by_id.get(row["id"])
+            if what is None or "failed" in row or row["asked"] != self._mark(what):
+                continue
+            if "came" in row:
+                row |= judged(what, what.load(row["came"]))
+            self.rows[row["id"], row["n"]] = row | {"unseen": what.unseen}
+
+    def _mark(self, what: Any) -> str:
+        whole = what.asked if what.dump and what.load else ""
+        return _hash(whole.encode()) if whole else self._rest
+
+    def add(self, what: Any, row: Row) -> None:
+        if "failed" not in row:
+            self.rows[row["id"], row["n"]] = row
+        if self._folder is not None:
+            row = row | {"asked": self._mark(what)}
+            with (self._folder / "results.jsonl").open("a") as file:
+                file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def close(self, rows: Sequence[Row], missing: int, stopped: str) -> None:
+        """What was asked for this time, as it is judged now."""
+        if self._folder is not None:
+            now = {"rows": rows, "missing": missing, "stopped": stopped}
+            (self._folder / "now.json").write_text(json.dumps(now, ensure_ascii=False))
+
+
+def _app() -> Path:
+    import app
+
+    return Path(app.__path__[0])
+
+
+def _questions() -> list[Path]:
+    """All of evals/ that the program running has loaded, but for what only keeps and counts."""
+    here = Path(__file__).parent
+    files = [getattr(m, "__file__", None) for m in list(sys.modules.values())]
+    found = {Path(f).resolve() for f in files if f}
+    return [f for f in found if f.is_relative_to(here) and f.name not in ("runs.py", "spend.py")]
+
+
+def _files(paths: Iterable[Path]) -> str:
+    some = sorted(paths, key=lambda path: (path.name, str(path)))
+    return _hash(b"\0".join(path.name.encode() + b"\0" + path.read_bytes() for path in some))
+
+
+def _hash(what: bytes) -> str:
+    return hashlib.sha256(what).hexdigest()[:12]
+
+
+def chance(won: int, lost: int) -> float:
+    """How often two equals would differ by as much (McNemar, exact)."""
+    of = won + lost
+    if not of:
+        return 1.0
+    tail = sum(math.comb(of, k) for k in range(min(won, lost) + 1)) / 2**of
+    return min(1.0, 2 * tail)
+
+
+type Runs = Mapping[tuple[str, int], Row]
+
+
+def by_run(rows: Iterable[Row]) -> dict[tuple[str, int], Row]:
+    return {(row["id"], row["n"]): row for row in rows}
+
+
+def differ(old: Runs, new: Runs, ids: Iterable[str], numbers: range) -> tuple[int, int]:
+    """Runs that only the new one got right, and those only the old one did."""
+    pairs = [
+        (bool(old[id, n]["faults"]), bool(new[id, n]["faults"])) for id in ids for n in numbers
+    ]
+    return sum(a and not b for a, b in pairs), sum(b and not a for a, b in pairs)
+
+
+def faulty(runs: Runs, id: str, numbers: range) -> int:
+    return sum(bool(runs[id, n]["faults"]) for n in numbers)
+
+
+def went_worse(old: Runs, new: Runs, ids: Iterable[str]) -> list[str]:
+    first = range(FIRST)
+    return [id for id in ids if faulty(new, id, first) > faulty(old, id, first)]
+
+
+def suspects(old: Runs, new: Runs, ids: Iterable[str]) -> list[str]:
+    again = range(FIRST, FIRST + AGAIN)
+    return [id for id in ids if faulty(new, id, again) - faulty(old, id, again) >= WORSE_BY]
+
+
+def report(old: Runs, new: Runs, aims: Sequence[str], grave: Sequence[str]) -> tuple[bool, str]:
+    """Whether it may be merged, and why. Ids of unseen ones are told, but not what was said."""
+    ids = sorted({id for id, _ in old} & {id for id, _ in new})
+    others = [id for id in ids if id not in aims]
+    lines, bad = [], []
+    won, lost = differ(old, new, others, range(FIRST))
+    runs, p = len(others) * FIRST, chance(won, lost)
+    was, now = (sum(faulty(side, id, range(FIRST)) for id in others) for side in (old, new))
+    lines.append(f"整体：{len(others)} 题各 {FIRST} 遍，错 {was} → {now}（共 {runs} 次），")
+    lines[-1] += f"变好 {won} 次，变差 {lost} 次，碰巧的机会 {p:.0%}"
+    if lost > won and p < ODD:
+        bad.append("整体变差了")
+    if worse := went_worse(old, new, others):
+        again = range(FIRST, FIRST + AGAIN)
+        won, lost = differ(old, new, worse, again)
+        p = chance(won, lost)
+        lines.append(f"变差的 {len(worse)} 题各再跑 {AGAIN} 遍：变好 {won} 次，变差 {lost} 次，")
+        lines[-1] += f"碰巧的机会 {p:.0%}"
+        if lost > won and p < ODD:
+            bad.append("重跑的那些题合起来还是变差")
+        odd, twice = suspects(old, new, worse), range(FIRST, FIRST + 2 * AGAIN)
+        for id in worse:
+            numbers = twice if id in odd else again
+            before, after = faulty(old, id, numbers), faulty(new, id, numbers)
+            sure = after - before >= SURELY
+            lines.append(
+                f"- {id}：{len(numbers)} 遍里错 {before} → {after}{'，确认变差' if sure else ''}"
+            )
+            if sure:
+                bad.append(f"{id} 变差了")
+    for unseen in (False, True):
+        some = [id for id in aims if new[id, 0]["unseen"] == unseen]
+        if not some:
+            continue
+        all_ = len(some) * AGAIN
+        was, now = (all_ - sum(faulty(s, id, range(AGAIN)) for id in some) for s in (old, new))
+        name = "没看过的" if unseen else "看过的"
+        lines.append(
+            f"要改好的，{name} {len(some)} 题各 {AGAIN} 遍：对 {was} → {now}（共 {all_} 次）"
+        )
+        weak = {id: AGAIN - faulty(new, id, range(AGAIN)) for id in some}
+        weak = {id: right for id, right in weak.items() if right < GOOD * AGAIN}
+        lines += [f"- {id}：只对 {right} 次" for id, right in weak.items()]
+        if now < GOOD * all_:
+            bad.append(f"要改好的{name}题不到 {GOOD:.0%}")
+    kinds = [Counter(k for row in s.values() for k in _kinds(row)) for s in (old, new)]
+    both = sorted(kinds[0] | kinds[1])
+    if both:
+        lines.append("错在哪：" + "，".join(f"{k} {kinds[0][k]} → {kinds[1][k]}" for k in both))
+    had = {(id, k) for (id, _), row in old.items() for k in _kinds(row)}
+    fresh = {(id, k) for (id, _), row in new.items() for k in _kinds(row) if k in grave} - had
+    if fresh:
+        lines.append(
+            "严重的，以前没有，要逐条看：" + "，".join(f"{i} {k}" for i, k in sorted(fresh))
+        )
+    for what, unit in (("seconds", "秒"), ("in", "个输入 token"), ("out", "个输出 token")):
+        mid = [median(row[what] for row in side.values()) for side in (old, new)]
+        lines.append(f"每次一般用 {mid[0]:,.0f} → {mid[1]:,.0f} {unit}")
+    lines.append("过关" if not bad else "不过关：" + "；".join(bad))
+    return not bad, "\n".join(lines)
+
+
+def _kinds(row: Row) -> set[str]:
+    return {fault.split(":")[0] for fault in row["faults"] if ":" in fault}
+
+
+def _git(*asked: str) -> bytes:
+    return subprocess.run(["git", "-C", ROOT, *asked], check=True, capture_output=True).stdout
+
+
+def code(version: str) -> Path:
+    """The app as it was committed there; what is not committed is not measured."""
+    tree = _git("rev-parse", "--verify", f"{version}:backend/app").decode().strip()[:12]
+    home = HOME / "code" / tree
+    if not (home / "app").exists():
+        packed = _git("archive", version, "backend/app")
+        with tarfile.open(fileobj=io.BytesIO(packed)) as files:
+            files.extractall(home / "whole", filter="data")
+        (home / "whole/backend/app").rename(home / "app")
+    return home
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", help="notes, reminders, outreach and so on: evals/<suite>.py")
+    parser.add_argument("old")
+    parser.add_argument("new")
+    parser.add_argument("--aim", default="", help="what was to get better, as in some-day-*")
+    parser.add_argument("--only", default="", help="only these besides")
+    parser.add_argument("--week", type=float, default=None, help="stop at this share of the week")
+    parser.add_argument("--dollars", type=float, help="for each version, all runs so far counted")
+    options = parser.parse_args()
+    homes = [code(options.old), code(options.new)]
+    saves = [HOME / options.suite / home.name for home in homes]
+    if saves[0] == saves[1]:
+        saves[1] = saves[1].with_name(f"{saves[1].name}-again")
+
+    def ask(side: int, only: str, repeat: int) -> tuple[Runs, int]:
+        given = ["--only", only, "--repeat", str(repeat), "--save", str(saves[side]), "--quiet"]
+        for name in ("week", "dollars"):
+            if (value := getattr(options, name)) is not None:
+                given += [f"--{name}", str(value)]
+        print(f"{(options.old, options.new)[side]}, {repeat}: ", end="", flush=True)
+        subprocess.run(
+            [sys.executable, "-m", f"evals.{options.suite}", *given],
+            check=True,
+            cwd=ROOT / "backend",
+            env=os.environ | {"EVALS_APP": str(homes[side])},
+        )
+        now = json.loads((saves[side] / "now.json").read_text())
+        if now["stopped"]:
+            raise SystemExit("stopped: start it again when there is more, and it goes on")
+        return by_run(now["rows"]), now["missing"]
+
+    def both(only: str, repeat: int) -> list[Runs]:
+        """In turns: the provider is slower at one hour than at another."""
+        came: list[tuple[Runs, int]] = [({}, 0), ({}, 0)]
+        for n in range(1, repeat + 1):
+            for side in (0, 1) if n % 2 else (1, 0):
+                came[side] = ask(side, only, n)
+        if missing := sum(lacking for _, lacking in came):
+            raise SystemExit(f"{missing} runs are missing: start it again, and it goes on")
+        return [runs for runs, _ in came]
+
+    old, new = both(options.only, FIRST)
+    aims: list[str] = []
+    if options.aim:
+        for runs, more in zip((old, new), both(options.aim, AGAIN), strict=True):
+            runs |= more
+            aims = sorted({id for id, _ in more})
+    if worse := went_worse(old, new, sorted({id for id, _ in old} - set(aims))):
+        for runs, more in zip((old, new), both(",".join(worse), FIRST + AGAIN), strict=True):
+            runs |= more
+        if odd := suspects(old, new, worse):
+            for runs, more in zip((old, new), both(",".join(odd), FIRST + 2 * AGAIN), strict=True):
+                runs |= more
+    fine, told = report(old, new, aims, GRAVE.get(options.suite, ()))
+    now = datetime.now()
+    title = f"{options.suite}：{options.old}（{homes[0].name}）→ {options.new}（{homes[1].name}）"
+    print(f"\n{title}\n{told}")
+    (HOME / "reports").mkdir(exist_ok=True)
+    name = f"{now:%m%d-%H%M}-{options.suite}-{homes[0].name[:6]}-{homes[1].name[:6]}.md"
+    aim = f"要改好的：{options.aim or '没有写'}\n\n"
+    (HOME / "reports" / name).write_text(f"# {title}\n\n{aim}{told}\n")
+    with (HOME / "lessons.md").open("a") as file:
+        done = "过关" if fine else "不过关"
+        file.write(
+            f"\n## {now:%Y-%m-%d} {title}\n\n{done}，见 reports/{name}\n- 学到（人来写）：\n"
+        )
+    sys.exit(0 if fine else 1)
+
+
+if __name__ == "__main__":
+    main()
