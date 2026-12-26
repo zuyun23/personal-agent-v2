@@ -36,6 +36,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME = Path(os.environ.get("EVALS_HOME") or ROOT / "data/evals")
+PARTS = ("app", "alembic", "alembic.ini")
 FIRST, AGAIN = 3, 10
 ODD = 0.05  # So seldom by chance that it is taken for a change.
 # So many more faults than before, of ten, and a single question is suspected; it is asked ten times
@@ -43,7 +44,7 @@ ODD = 0.05  # So seldom by chance that it is taken for a change.
 # version with itself found something.
 WORSE_BY, SURELY = 4, 7
 GOOD = 0.85  # So much of what was to get better has to be right.
-GRAVE = {"notes": ("wrong", "lost")}
+GRAVE = {"notes": ("wrong", "lost"), "points": ("甲",)}
 type Row = dict[str, Any]
 
 
@@ -70,7 +71,7 @@ class Store:
             return
         folder.mkdir(parents=True, exist_ok=True)
         self._lock = locked(folder / "lock")
-        now = {"app": _files(_app().rglob("*.py")), "model": list(model)}
+        now = {"app": product(), "model": list(model)}
         about = folder / "run.json"
         if about.exists() and (was := json.loads(about.read_text())) != now:
             raise SystemExit(f"{folder} is of another version or model: {was}, now {now}")
@@ -104,6 +105,7 @@ class Store:
         """What was asked for this time, as it is judged now."""
         if self._folder is not None:
             now = {"rows": rows, "missing": missing, "stopped": stopped}
+            self._lock.close()
             (self._folder / "now.json").write_text(json.dumps(now, ensure_ascii=False))
 
 
@@ -122,6 +124,15 @@ def _app() -> Path:
     import app
 
     return Path(app.__path__[0])
+
+
+def product() -> str:
+    """Which version of the app is loaded, whatever it is called."""
+    return _files(_app().rglob("*.py"))
+
+
+def digest(parts: Iterable[bytes]) -> str:
+    return _hash(b"\0".join(parts))
 
 
 def _questions() -> list[Path]:
@@ -271,10 +282,12 @@ def code(version: str) -> Path:
     tree = _git("rev-parse", "--verify", f"{version}:backend/app").decode().strip()[:12]
     home = HOME / "code" / tree
     if not (home / "app").exists():
-        packed = _git("archive", version, "backend/app")
+        packed = _git("archive", version, *(f"backend/{part}" for part in PARTS))
         with tarfile.open(fileobj=io.BytesIO(packed)) as files:
             files.extractall(home / "whole", filter="data")
-        (home / "whole/backend/app").rename(home / "app")
+        # The app last: when it is there, all is.
+        for part in reversed(PARTS):
+            (home / "whole/backend" / part).rename(home / part)
     return home
 
 

@@ -10,9 +10,9 @@ import random
 import re
 import socket
 import time
-from collections.abc import Callable, Hashable
-from contextlib import AbstractContextManager
-from dataclasses import replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Hashable
+from contextlib import AbstractContextManager, asynccontextmanager
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from sqlalchemy import create_engine, func, or_, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+import app as app_package
 from alembic import command
 from app import areas
 from app.accounts import service
@@ -79,8 +80,8 @@ class Time:
 class Watched:
     """The model, with what was asked of it counted and what it called written down."""
 
-    def __init__(self, model: HttpModel) -> None:
-        self._model, self.calls, self.used = model, 0, [0, 0]
+    def __init__(self, model: Any) -> None:
+        self._model, self.calls, self.used, self.cost = model, 0, [0, 0], 0.0
         self.called: list[dict[str, str]] = []
 
     async def stream(self, *given: Any, **more: Any) -> Answer:
@@ -88,6 +89,7 @@ class Watched:
         self.calls += 1
         self.used[0] += answer.usage.get("prompt_tokens") or 0
         self.used[1] += answer.usage.get("completion_tokens") or 0
+        self.cost += float((answer.usage.get("opencode") or {}).get("list_cost") or 0)
         self.called += [{"name": c.name, "arguments": c.arguments} for c in answer.calls]
         return answer
 
@@ -169,6 +171,11 @@ class Chores:
         rest = min(last * 4, chore.rest)
         self._resting[chore.name, key] = (clock.now() + timedelta(seconds=rest), rest)
 
+    @property
+    def resting(self) -> bool:
+        """Whether something went wrong and is to be tried again."""
+        return bool(self._resting)
+
     async def until(self, to: datetime, seen: Callable[[], Any]) -> None:
         """Time goes on, and whatever falls due on the way is done at its minute."""
         while there := await self._db.run(lambda s: self._next(s, clock.now(), to)):
@@ -185,6 +192,17 @@ class Phone:
         self._told: list[dict[str, Any]] = []
         self._receipts: list[dict[str, Any]] = []
         self._state: dict[str, Any] = {}
+
+    def holds(self) -> dict[str, Any]:
+        """What fingers can touch, for a phone that goes on from here."""
+        return {
+            "notice": self._notice, "told": self._told,
+            "receipts": self._receipts, "state": self._state,
+        }  # fmt: skip
+
+    def take(self, held: dict[str, Any]) -> None:
+        self._notice, self._told = held["notice"], held["told"]
+        self._receipts, self._state = held["receipts"], held["state"]
 
     async def do(self, act: Act, of: str) -> None:
         """What fingers do. That it could not be done is a finding too: there was nothing to
@@ -363,7 +381,7 @@ def numbers(text: str) -> set[str]:
     return found
 
 
-def fresh(url: str) -> None:
+def empty(url: str) -> None:
     to = make_url(url)
     assert to.database and re.fullmatch(r"agent_life_\w+_test", to.database), "not one of ours"
     admin = create_engine(to.set(database="postgres"), isolation_level="AUTOCOMMIT")
@@ -371,9 +389,20 @@ def fresh(url: str) -> None:
         connection.execute(text(f'DROP DATABASE IF EXISTS "{to.database}" WITH (FORCE)'))
         connection.execute(text(f'CREATE DATABASE "{to.database}"'))
     admin.dispose()
-    config = Config("alembic.ini")
+
+
+def upgrade(url: str) -> None:
+    """To what the version of the app that is loaded knows, which need not be this one."""
+    home = Path(app_package.__path__[0]).parent
+    config = Config(home / "alembic.ini")
+    config.set_main_option("script_location", str(home / "alembic"))
     config.attributes["url"] = url
     command.upgrade(config, "head")
+
+
+def fresh(url: str) -> None:
+    empty(url)
+    upgrade(url)
 
 
 def drop(url: str) -> None:
@@ -384,7 +413,72 @@ def drop(url: str) -> None:
     admin.dispose()
 
 
-async def live(person: Person, settings: Settings, path: Path, about: dict[str, Any]) -> None:
+type Kept = Callable[[Event | Ask, "Life"], Awaitable[None]]
+
+
+@dataclass
+class Life:
+    """The app, running in its own time, with somebody's phone paired to it."""
+
+    db: Database
+    at: Time
+    work: Chores
+    phone: Phone
+    token: str
+    months: list[str] = field(default_factory=list)
+
+
+@asynccontextmanager
+async def running(
+    settings: Settings, model: Any, at: Time, write: Write, token: Callable[[Database], str]
+) -> AsyncIterator[Life]:
+    db = Database(settings.database_url)
+    chores: list[Chore] = []
+    domains = [_taken(d, chores) for d in areas.everything(settings) if d.name != "web"]
+    # What the web says is of the real today.
+    app = create_app(settings, model, [*domains, search([])])
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            port=port,
+            log_level="warning",
+            timeout_graceful_shutdown=1,
+            # Closed after 5 seconds, a connection was once closed just as it was used.
+            timeout_keep_alive=600,
+        )
+    )
+    key = token(db)
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        assert not serving.done(), "the server did not start"
+        await asyncio.sleep(0.05)
+    try:
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=httpx.Timeout(300),
+        ) as http:
+            yield Life(db, at, Chores(db, chores, at, write), Phone(http, write, model), key)
+    finally:
+        server.should_exit = True
+        await serving
+        db.close()
+
+
+async def live(
+    person: Person,
+    settings: Settings,
+    path: Path,
+    about: dict[str, Any],
+    *,
+    fixed: bool = False,
+    keep: Kept | None = None,
+) -> None:
+    """`fixed`: what the user says when asked back is no model's either. `keep` is called at the
+    moment something is about to happen, with all that came before it done."""
     zone = ZoneInfo(person.zone)
     at = Time(moment(person.start, zone))
     make = lambda name: Watched(  # noqa: E731
@@ -396,7 +490,7 @@ async def live(person: Person, settings: Settings, path: Path, about: dict[str, 
             max_tokens=settings.llm_max_tokens,
         )
     )
-    model, playing = make(settings.llm_model), make(person.actor)
+    model, playing = make(settings.llm_model), None if fixed else make(person.actor)
     path.parent.mkdir(parents=True, exist_ok=True)
     clocked = time.monotonic()
     with path.open("w", encoding="utf-8") as record:
@@ -407,91 +501,86 @@ async def live(person: Person, settings: Settings, path: Path, about: dict[str, 
             record.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
             record.flush()
 
-        write("run", person=person.id, model=settings.llm_model, actor=person.actor, **about)
-        db = Database(settings.database_url)
-        with db.begin() as session:
-            user = service.add_user(session, person.name)
-            user.timezone = person.zone
-            _, token = service.pair(session, service.new_code(session, user.id), "手机")
-        chores: list[Chore] = []
-        domains = [_taken(d, chores) for d in areas.everything(settings) if d.name != "web"]
-        # What the web says is of the real today.
-        app = create_app(settings, model, [*domains, search([])])
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        server = uvicorn.Server(
-            uvicorn.Config(
-                app,
-                port=port,
-                log_level="warning",
-                timeout_graceful_shutdown=1,
-                # Closed after 5 seconds, a connection was once closed just as it was used.
-                timeout_keep_alive=600,
-            )
-        )
-        serving = asyncio.create_task(server.serve())
-        while not server.started:
-            assert not serving.done(), "the server did not start"
-            await asyncio.sleep(0.05)
+        def token(db: Database) -> str:
+            with db.begin() as session:
+                user = service.add_user(session, person.name)
+                user.timezone = person.zone
+                return service.pair(session, service.new_code(session, user.id), "手机")[1]
+
+        actor = "fixed" if fixed else person.actor
+        write("run", person=person.id, model=settings.llm_model, actor=actor, **about)
+        changes: list[dict[str, Any]] = []
         try:
-            async with httpx.AsyncClient(
-                base_url=f"http://127.0.0.1:{port}",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=httpx.Timeout(300),
-            ) as http:
-                work = Chores(db, chores, at, write)
-                await _days(person, zone, at, work, Phone(http, write, model), playing)
-        except BaseException as error:
-            write("trouble", what=f"跑到这里断了：{error!r}")
-            raise
+            async with running(settings, model, at, write, token) as life:
+                try:
+                    await _days(person, zone, life, playing, keep)
+                except BaseException as error:
+                    write("trouble", what=f"跑到这里断了：{error!r}")
+                    raise
+                finally:
+                    changes = _changes(life.db)
         finally:
-            server.should_exit = True
-            await serving
-            changes = _changes(db)
             write(
                 "end",
                 changes=changes,
                 seconds=round(time.monotonic() - clocked),
                 calls=model.calls,
                 tokens=model.used,
-                playing=playing.used,
+                cost=round(model.cost, 4),
+                playing=playing.used if playing else [0, 0],
             )
-            db.close()
             at.end()
 
 
 async def _days(
-    person: Person, zone: ZoneInfo, at: Time, work: Chores, phone: Phone, playing: Watched
+    person: Person, zone: ZoneInfo, life: Life, playing: Watched | None, keep: Kept | None
 ) -> None:
-    months: list[str] = []
     for one in person.life:
-        when = moment(one.at, zone)
-        await work.until(when, phone.notices)
-        if (month := clock.now().astimezone(zone).strftime("%Y-%m")) not in months:
-            months.append(month)
-        if isinstance(one, Ask):
-            await phone.say(one.say, at, one.id, True)
-        else:
-            for act in one.does:
-                await phone.do(act, one.id)
-            talk: list[str] = []
-            for some in (one.say,) if one.at_once else ((said,) for said in one.say):
-                answers = await phone.say_all(some, at, one.id, True)
-                talk += [f"你：{said}" for said in some] + [f"助手：{a}" for a in answers]
-            for _ in range(BACK):
-                if not (talk and re.search("[?？]", talk[-1])) or not (
-                    said := await reply(playing, person, one, talk)
-                ):
-                    break
-                at.on_to(clock.now() + timedelta(seconds=random.randint(8, 40)))
-                talk += [f"你：{said}", f"助手：{await phone.say(said, at, one.id, False)}"]
-        # The minute of quiet after which the notes are written.
-        await work.until(clock.now() + timedelta(seconds=75), phone.notices)
-        await phone.pages(one.id, months)
-    await work.until(moment(person.end, zone), phone.notices)
-    await phone.pages("end", months)
-    await phone.chat()
+        await life.work.until(moment(one.at, zone), life.phone.notices)
+        if keep is not None:
+            await keep(one, life)
+        await happen(one, life, person, playing)
+    await life.work.until(moment(person.end, zone), life.phone.notices)
+    await life.phone.pages("end", life.months)
+    await life.phone.chat()
+
+
+async def happen(one: Event | Ask, life: Life, person: Person, playing: Watched | None) -> None:
+    """One thing of a life, until all that comes of it at once is done."""
+    at, phone = life.at, life.phone
+    month = clock.now().astimezone(at.zone).strftime("%Y-%m")
+    if month not in life.months:
+        life.months.append(month)
+    if isinstance(one, Ask):
+        await phone.say(one.say, at, one.id, True)
+    else:
+        for act in one.does:
+            await phone.do(act, one.id)
+        talk: list[str] = []
+        for some in (one.say,) if one.at_once else ((said,) for said in one.say):
+            answers = await phone.say_all(some, at, one.id, True)
+            talk += [f"你：{said}" for said in some] + [f"助手：{a}" for a in answers]
+        for _ in range(BACK if playing else 1):
+            if not (talk and re.search("[?？]", talk[-1])):
+                break
+            said = await reply(playing, person, one, talk) if playing else plainly(one, talk[-1])
+            if not said:
+                break
+            wait = random.randint(8, 40) if playing else 20
+            at.on_to(clock.now() + timedelta(seconds=wait))
+            talk += [f"你：{said}", f"助手：{await phone.say(said, at, one.id, False)}"]
+    # The minute of quiet after which the notes are written.
+    await life.work.until(clock.now() + timedelta(seconds=75), phone.notices)
+    await phone.pages(one.id, life.months)
+
+
+def plainly(event: Event, answer: str) -> str:
+    """The same words to the same question. Of 433 replies by the models that played along, nine
+    in ten were one of these: more is not needed, or it does not matter."""
+    if event.knows:
+        return event.knows
+    asked = re.split("[。！!\n]", re.split("[?？]", answer)[-2])[-1]
+    return "不用" if re.search("要不要|需要|要我|用不用|想不想|吗$|么$", asked) else "随便"
 
 
 def _taken(domain: Domain, chores: list[Chore]) -> Domain:

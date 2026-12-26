@@ -41,6 +41,7 @@ def main() -> None:
     parser.add_argument("--until", default="")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--first", type=int, default=1, help="number of the first run")
+    parser.add_argument("--fixed", action="store_true", help="no model plays the user")
     parser.add_argument("--one", help="for its own use: person, number of the run")
     parser.add_argument("--judge", nargs="+", type=Path)
     parser.add_argument("--sum", nargs="+", type=Path)
@@ -65,20 +66,21 @@ def main() -> None:
             tell(path)
     elif options.one:
         id, run = options.one.split("-")
-        asyncio.run(one(id, int(run), options.until))
+        asyncio.run(one(id, int(run), options.until, options.fixed))
     else:
         started = []
         for id in options.who or [p.id for p in people.PEOPLE if not p.unseen]:
             for run in range(options.first, options.first + options.runs):
                 command = [sys.executable, "-m", "evals.life", "--one", f"{id}-{run}"]
                 command += ["--until", options.until] if options.until else []
+                command += ["--fixed"] if options.fixed else []
                 started.append((f"{id}-{run}", subprocess.Popen(command, cwd=BACKEND)))
         for name, process in started:
             process.wait()
             tell(RECORDS / f"{name}.jsonl")
 
 
-async def one(id: str, run: int, until: str) -> None:
+async def one(id: str, run: int, until: str, fixed: bool) -> None:
     person = PEOPLE[id]
     if until:
         life = tuple(x for x in person.life if x.at < until)
@@ -93,7 +95,9 @@ async def one(id: str, run: int, until: str) -> None:
     fresh(url)
     try:
         path = RECORDS / f"{id}-{run}.jsonl"
-        await live(person, settings.model_copy(update={"database_url": url}), path, about)
+        await live(
+            person, settings.model_copy(update={"database_url": url}), path, about, fixed=fixed
+        )
     finally:
         drop(url)
 

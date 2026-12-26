@@ -87,10 +87,28 @@ class Counted:
     before: float = 0.0  # Spent by earlier runs.
     note: Callable[[dict[str, Any]], None] = lambda row: None
     purse: Purse | None = None
+    # What went unanswered, also when the app made do without it: it was not at its best then.
+    lost: list[ModelError] = field(default_factory=list)
     calls: int = 0
     used: dict[str, float] = field(default_factory=lambda: dict.fromkeys(("in", "out", "cost"), 0))
 
     async def stream(self, *given: Any, **more: Any) -> Answer:
+        try:
+            return await self._stream(*given, **more)
+        except ModelError as error:
+            if not error.its_own:
+                self.lost.append(error)
+            raise
+
+    def took(self, calls: int, used: dict[str, float]) -> None:
+        """What another process asked for this one."""
+        self.calls += calls
+        for name, much in used.items():
+            self.used[name] += much
+        if self.purse is not None:
+            self.purse.spent += used["cost"]
+
+    async def _stream(self, *given: Any, **more: Any) -> Answer:
         for last in range(TRIES):
             if self.most is not None and self.before + self.used["cost"] >= self.most:
                 raise Enough(f"{self.before + self.used['cost']:.2f} dollars are spent")

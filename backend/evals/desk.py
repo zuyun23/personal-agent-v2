@@ -204,6 +204,8 @@ async def measure(
             row: Row = {"id": what.id, "n": n, "unseen": what.unseen}
             try:
                 came = await what.go(counted)
+                if counted.lost:
+                    raise counted.lost[0]
                 row |= judged(what, came) | ({"came": what.dump(came)} if what.dump else {})
             except Exception as error:
                 name = f"{type(error).__name__}: {error}"[:300]
