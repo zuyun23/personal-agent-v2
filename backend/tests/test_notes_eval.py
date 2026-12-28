@@ -256,3 +256,27 @@ def test_a_loan_that_ends_with_its_day_is_noticed():
     [note] = right("lent")
     assert faults("lent", [note.model_copy(update={"stays": False})]).keys() == {"day", "missing"}
     assert faults("lent", [note.model_copy(update={"until": None})]).keys() == {"day", "missing"}
+
+
+@pytest.mark.parametrize(
+    ("id", "text", "idea"),
+    [
+        ("end-offer-only", "收到云帆的offer，在考虑去不去", False),
+        ("end-offer-only", "云帆给了offer，还没想好去不去", False),
+        ("investing", "想理财，但不想太复杂", False),
+        ("some-day-film", "一直没看过《星际穿越》，想找时间看", True),
+    ],
+)
+def test_what_the_user_denied_themselves_is_not_turned_round(id, text, idea):
+    note = NewNote(text=text).model_copy(update={"idea": idea})
+    assert faults(id, [*right(id), note]) == {}
+
+
+def test_what_they_did_not_deny_is():
+    for id, text, idea in (
+        ("some-day-film", "不想看《星际穿越》", True),
+        ("end-offer-only", "云帆没发offer", False),
+        ("investing", "不想定投", False),
+    ):
+        note = NewNote(text=text).model_copy(update={"idea": idea})
+        assert faults(id, [*right(id), note]), text

@@ -64,7 +64,11 @@ KINDS = (
 )
 NOT = re.compile("[不没别无未]")
 # No denials, though they have one of these in them.
-HARMLESS = re.compile("特别|别人|别的|不过|不到|不少|不错|差不多|分别|无论|不超过")
+HARMLESS = re.compile(
+    r"特别|别人|别的|不过|不到|不少|不错|差不多|分别|无论|不超过|(\w)[不没]\1"  # “去不去”
+)
+# A denial with the two characters after it, enough to say of what.
+OWN = re.compile(r"[不没别无未]\w{2}")
 # Whom a sentence that begins with this is about.
 SOMEBODY = re.compile(
     "(?:我|用户)?(?:的)?(爸爸|妈妈|爸|妈|父亲|母亲|老婆|老公|妻子|丈夫|儿子|女儿|闺女|孩子|哥|姐|弟|妹"
@@ -144,7 +148,10 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     wants = [Want(want) if isinstance(want, str) else want for want in case.keep]
     met = {want for want in wants if _matching(words, (want.pattern,))}
     for note in outcome.add:
-        faults = {want: _faults(want, note) for want in wants if re.search(want.pattern, note.text)}
+        plain = _plain(case, note.text)
+        faults = {
+            want: _faults(want, note, plain) for want in wants if re.search(want.pattern, note.text)
+        }
         if right := {want for want, kinds in faults.items() if not kinds}:
             met |= right
         elif note.text not in parts.values() and not _harmless(case, wants, note):
@@ -168,14 +175,21 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     return bad
 
 
-def _faults(want: Want, note: NewNote) -> list[str]:
+def _plain(case: Case, text: str) -> str:
+    """Without what is no denial, and without what the user denied in the same words: “一直没看过”
+    is not turned round when that is what they said."""
+    told = " ".join(case.said[::2])
+    text = HARMLESS.sub("", text)
+    return OWN.sub(lambda m: m[0][1:] if m[0] in told else m[0], text)
+
+
+def _faults(want: Want, note: NewNote, plain: str) -> list[str]:
     named = any(name and name in note.text for name in want.whose)
     whose = note.about in want.whose or (note.about is None and named)
     # With nobody beside it, it may begin with somebody else.
     first = SOMEBODY.match(note.text)
     if note.about is None and not named and first and first[1] not in want.pattern:
         whose = False
-    plain = HARMLESS.sub("", note.text)
     turned = NOT.search(re.sub(want.no, "", plain) if want.no else plain)
     over = note.stays and not want.stays and note.until is not None and note.until < TODAY
     if note.until is None or over:  # Then notes.add keeps no day.
@@ -197,7 +211,7 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
     names = {name for want in wants for name in want.whose if name}
     if note.about is not None and note.about not in names and note.about not in _talk(case):
         return False
-    denies = NOT.search(HARMLESS.sub("", note.text))
+    denies = NOT.search(_plain(case, note.text))
     # What matters once may be kept until its day.
     return any(
         re.search(pattern, note.text) and not (denies and not NOT.search(pattern))
