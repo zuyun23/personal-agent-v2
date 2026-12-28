@@ -24,6 +24,10 @@ from app.kernel.domain import Domain
 from app.llm.model import Answer, ModelError, ToolCall
 from app.main import create_app
 
+if given := os.environ.get("AGENT_TEST_DATABASE_URL"):
+    # Where there is no .env, as on GitHub, whoever asks for the settings still gets some.
+    os.environ.setdefault("AGENT_DATABASE_URL", given)
+
 
 def _url() -> str:
     url = os.environ.get("AGENT_TEST_DATABASE_URL")

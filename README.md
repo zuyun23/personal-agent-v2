@@ -144,6 +144,7 @@ cd backend
 uv run pytest                  # 用真的 Postgres 和假的模型；没有浏览器时跳过网页的测试
 uv run ruff check . && uv run ruff format --check .
 ../scripts/test-page.sh        # 在带浏览器的容器里测网页
+../scripts/test-clean.sh       # 像 GitHub 上那样测：只有仓库里的文件，没有 .env；推送前跑
 ../android/build.sh            # 手机 app 的单元测试，每个页面画成图片，再编译一个试用版
 ../scripts/test-phone.sh       # 整个 app 经过真的 SSH 连到真的后端
 ```
