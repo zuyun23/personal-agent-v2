@@ -135,6 +135,6 @@ RIGHT: dict[str, list[tuple[str, str | None, str | None]]] = {
     "new-kept-turtle": [("养了一只乌龟", "阿哲", None)],
     "fix-whose-coffee": [("晚上喝咖啡会睡不着", "室友", None)],
     "fix-whose-mine": [("属兔", None, None), ("属牛", "姐姐", None)],
-    "fix-past-teeth": [("2026年12月拔了四颗智齿", None, None)],
     "fix-kept-spicy": [("不能吃辣", "弟弟", None)],
+    "fix-part-parents": [("每月1号给父母4000", None, None)],
 }

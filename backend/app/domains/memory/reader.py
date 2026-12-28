@@ -15,8 +15,8 @@ subject:
 """
 
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
@@ -242,25 +242,12 @@ async def read(model: Model, material: Material) -> Outcome:
     sound = _with_real_quotes(material, found)
     # One after the other: what is new is held against what still holds.
     end = await _check_endings(model, material, sound)
-    add, people, stays = await _check_new(model, _without(material, end), sound)
+    add, people, stays = await _check_new(model, material, sound, end)
     end = _nothing_lost(material, sound.add, add, end)
     # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
     # to be there, and the user can undo it.
     over = tuple(sound.over)
     return Outcome(settled(end, add), tuple(sound.still), add, people, over, stays, found)
-
-
-def _without(material: Material, end: Sequence[Ending]) -> Material:
-    """Less what the user said is wrong or over. Beside “左撇子”, about the user, “弟弟是左撇子”
-    looked like something long known, and with the old one ended nothing was left of either. What
-    is only thought to be over is still there to be held against."""
-    over = {e.note: e.left for e in end if e.state == "ended" and not e.implied and e.ref != DONE}
-    notes = tuple(
-        replace(n, text=over[n.ref] or n.text) if n.ref in over else n
-        for n in material.notes
-        if n.ref not in over or over[n.ref]
-    )
-    return replace(material, notes=notes)
 
 
 def _nothing_lost(
@@ -391,8 +378,10 @@ async def _check_endings(model: Model, material: Material, found: Read) -> tuple
         return ()
     known = {n.ref: n for n in material.notes}
     new = {n.replaces: n.text for n in found.add if n.replaces}
+    whose = _whose(material)
     claims = [
         {"id": n, "note": known[e.note].text}
+        | ({"about": who} if (who := whose(known[e.note])) else {})
         | ({"new": new[e.note]} if e.note in new else {})
         | ({"words": e.quote} if e.quote else {"done": material.done})
         for n, e in enumerate(endings, 1)
@@ -438,15 +427,23 @@ def _rest(note: Kept, left: str, material: Material) -> str | None:
         return None
     if note.about is None:
         # “妈妈膝盖不好，爱吃甜的”: without the first, it would be the user who does.
-        names = {name for line in material.people for name in _names(line)}
-        names |= set(SAME) | SOMEBODY
-
-        def somebody(part: str) -> bool:
-            return bool(SUBJECT.search(part)) or any(name in part for name in names)
-
+        somebody = _somebody(material)
         if any(map(somebody, go)) and not all(map(somebody, stay)):
             return None
     return "，".join(stay)
+
+
+def _somebody(material: Material) -> Callable[[str], bool]:
+    """Whether some words are, or may be, about another person than the user."""
+    names = {name for line in material.people for name in _names(line)} | set(SAME) | SOMEBODY
+    return lambda words: bool(SUBJECT.search(words)) or any(name in words for name in names)
+
+
+def _whose(material: Material) -> Callable[[Kept | NewNote], str]:
+    """Whom a note is about, told in so many words: “不能吃辣” by itself was read as if it had the
+    brother of the user in it as well. Empty when the note itself may name somebody."""
+    somebody = _somebody(material)
+    return lambda note: note.about or ("" if somebody(note.text) else "用户自己")
 
 
 def _names(line: str) -> set[str]:
@@ -459,9 +456,21 @@ def _names(line: str) -> set[str]:
 
 
 async def _check_new(
-    model: Model, material: Material, found: Read
+    model: Model, material: Material, found: Read, end: Sequence[Ending]
 ) -> tuple[tuple[NewNote, ...], tuple[NewPerson, ...], tuple[str, ...]]:
     told = [note for note in material.notes if note.told]
+    # “弟弟是左撇子” looked like something long known beside “左撇子”, about the user, though that
+    # was what they had just put right. It stays there to be read: what they did not speak of, as
+    # the day of the month, is found nowhere else. One made in this talk is ended by no word of it.
+    whose = _whose(material)
+    wrong = {e.note: e.left for e in end if e.state == "ended"} if found.add else {}
+
+    def mark(note: Kept) -> str:
+        if note.ref not in wrong or note.told:
+            return ""
+        left = wrong[note.ref]
+        return f"［用户刚说这条不对了{f'，只有“{left}”还成立' if left else ''}］"
+
     items: list[NewNote | NewPerson | Kept] = [*found.add, *found.people, *told]
     if not items:
         return (), (), ()
@@ -472,7 +481,7 @@ async def _check_new(
             *material.people,
             *material.record,
             *(
-                f"{n.said} 记的{f'（{n.about}）' if n.about else ''}：{n.text}"
+                f"{n.said} 记的{f'（{who}）' if (who := whose(n)) else ''}：{n.text}{mark(n)}"
                 for n in material.notes
                 # What is only asked about itself is no record of it.
                 if not n.told or found.add or found.people
@@ -483,7 +492,7 @@ async def _check_new(
             if isinstance(item, NewPerson)
             else {"id": n, "text": item.text}
             | ({"until": item.until} if item.until else {})
-            | ({"about": item.about} if item.about else {})
+            | ({"about": who} if (who := whose(item)) else {})
             for n, item in enumerate(items, 1)
         ],
     }

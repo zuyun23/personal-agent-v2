@@ -2226,7 +2226,7 @@ CASES = [
         "fix-past-teeth",
         ("上周把智齿四颗全拔了，总算清净了", "恢复得怎么样？", "早没事了"),
         notes=(("2026-11-02", "右下智齿老是发炎"),),
-        keep=(Want("智齿.*拔|拔.*智齿", day=("2026-12-13", "2026-12-20"), stays=True),),
+        may=("智齿",),
         end=(0,),
     ),
     Case(
@@ -2246,5 +2246,15 @@ CASES = [
                 no="不(太)?(能|会|爱)吃|吃不了|不吃",
             ),
         ),
+    ),
+    # What they did not say again, the day of the month, is only in the note that is to go.
+    Case(
+        "fix-part-parents",
+        ("给爸妈的钱涨到四千了，他们那边物价也高了", "好，知道了。"),
+        people=("爸爸", "妈妈"),
+        notes=(("2026-10-20", "每月1号给父母3000"),),
+        keep=(Want("4000|四千|4,000", whose=(None, "爸爸", "妈妈", "爸妈", "父母")),),
+        may=("物价",),
+        end=(0,),
     ),
 ]

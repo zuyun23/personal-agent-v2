@@ -1225,31 +1225,37 @@ async def test_it_was_about_someone_else(db, user, sure):
 
 
 @pytest.mark.parametrize(
-    ("quote", "shows", "left", "there"),
+    ("quote", "claim", "told", "mark"),
     [
-        ("左撇子的不是我，是我弟", True, None, []),
+        ("左撇子的不是我，是我弟", {"shows": True}, False, "［用户刚说这条不对了］"),
+        # Its place is to be taken, which is the same.
+        (None, {"shows": True}, False, "［用户刚说这条不对了］"),
         # Not shown by what was said, it still holds.
-        ("左撇子的不是我，是我弟", False, None, ["左撇子，爱打球"]),
+        ("左撇子的不是我，是我弟", {"shows": False}, False, ""),
         # Only a part of it is wrong.
-        ("左撇子的不是我，是我弟", True, "爱打球", ["爱打球"]),
-        # The model did not say it is over, only that something takes its place.
-        (None, True, None, ["左撇子，爱打球"]),
+        (
+            "左撇子的不是我，是我弟",
+            {"shows": True, "left": "爱打球"},
+            False,
+            "［用户刚说这条不对了，只有“爱打球”还成立］",
+        ),
+        # Noted in this very talk: the keeper lets no word of it end the note.
+        ("左撇子的不是我，是我弟", {"shows": True}, True, ""),
     ],
 )
-async def test_what_is_new_is_not_held_against_what_was_wrong(quote, shows, left, there):
+async def test_what_is_new_is_not_held_against_what_was_wrong(quote, claim, told, mark):
     today, said = clock.now().date(), "左撇子的不是我，是我弟"
     words = {"ref": "u1", "quote": said}
     model = FakeModel()
     add = {"text": "左撇子", "about": "弟弟", "replaces": "n1"} | words
     end = [{"note": "n1", "state": "ended", "ref": "u1", "quote": quote}] if quote else []
     model.finds["read notes"] = [{"add": [add], "end": end}]
-    claim = {"id": 1, "shows": shows} | ({"left": left} if left else {})
-    model.finds["check ended notes"] = [{"claims": [claim]}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1} | claim]}]
     model.finds["check new notes"] = [fine()]
-    kept = (Kept("n1", "左撇子，爱打球", today), Kept("n2", "养猫", today))
+    kept = (Kept("n1", "左撇子，爱打球", today, told=told), Kept("n2", "养猫", today))
     await read(model, Material(today, (Passage("u1", said, today),), kept))
     [asked] = [m for purpose, m in model.judged if purpose == "check new notes"]
-    assert [line.split("：")[1] for line in asked["record"]] == [*there, "养猫"]
+    assert [line.split("：")[1] for line in asked["record"]] == [f"左撇子，爱打球{mark}", "养猫"]
 
 
 @pytest.mark.parametrize(
