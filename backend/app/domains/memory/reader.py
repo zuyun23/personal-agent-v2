@@ -14,10 +14,9 @@ subject:
 - what they would like to do some day is kept, but as no more than that.
 """
 
-import asyncio
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
@@ -241,14 +240,27 @@ class Outcome:
 async def read(model: Model, material: Material) -> Outcome:
     found = await ask_json(model, "read notes", READ, _as_data(material), Read)
     sound = _with_real_quotes(material, found)
-    end, (add, people, stays) = await asyncio.gather(
-        _check_endings(model, material, sound), _check_new(model, material, sound)
-    )
+    # One after the other: what is new is held against what still holds.
+    end = await _check_endings(model, material, sound)
+    add, people, stays = await _check_new(model, _without(material, end), sound)
     end = _nothing_lost(material, sound.add, add, end)
     # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
     # to be there, and the user can undo it.
     over = tuple(sound.over)
     return Outcome(settled(end, add), tuple(sound.still), add, people, over, stays, found)
+
+
+def _without(material: Material, end: Sequence[Ending]) -> Material:
+    """Less what the user said is wrong or over. Beside “左撇子”, about the user, “弟弟是左撇子”
+    looked like something long known, and with the old one ended nothing was left of either. What
+    is only thought to be over is still there to be held against."""
+    over = {e.note: e.left for e in end if e.state == "ended" and not e.implied and e.ref != DONE}
+    notes = tuple(
+        replace(n, text=over[n.ref] or n.text) if n.ref in over else n
+        for n in material.notes
+        if n.ref not in over or over[n.ref]
+    )
+    return replace(material, notes=notes)
 
 
 def _nothing_lost(
