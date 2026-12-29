@@ -3,8 +3,11 @@ bge-small-zh-v1.5, run with nothing but numpy. No text leaves the machine for it
 
 It only ever helps. Whoever asks gets None whenever there is no answer right away: the model is
 not there, not loaded yet, or broken, or too few of the texts were read. Then the texts are read
-in a thread of its own, for the next time. The vectors are kept in memory only: a few hundred
-texts take seconds to read again."""
+in a thread of its own, for the next time. These vectors are kept in memory only: a few hundred
+texts take seconds to read again.
+
+Whoever has thousands of texts keeps the vectors with them instead: `read` makes them, `closest`
+looks through them. Nothing of that goes through what is kept here."""
 
 import json
 import logging
@@ -23,6 +26,7 @@ log = logging.getLogger(__name__)
 
 LONGEST, AT_ONCE = 512, 16
 NUMBERS = {"F32": "<f4", "I64": "<i8"}
+PACKED = "<f2"  # How a vector is kept: half the size, and the order stays the same.
 # So many texts are remembered, 2 KB each. The ones not used for longest go first, so what the
 # user took away does not stay for good.
 KEPT = 20_000
@@ -121,6 +125,34 @@ class Meanings:
         self._waiting: OrderedDict[str, None] = OrderedDict()
         self._reading = False
         self._lock = Lock()
+        # Which model it is. The vectors of another one say nothing here.
+        self.name = home.name
+
+    def read(self, texts: Sequence[str]) -> list[bytes]:
+        """A vector for each, to be kept: 1 KB. A tenth of a second for a text of usual length."""
+        return [vector.astype(PACKED).tobytes() for vector in self._loaded()(texts)]
+
+    def closest(self, vectors: Sequence[bytes], asked: str, most: int) -> list[int] | None:
+        """The places of the nearest, best first; None if there is no telling."""
+        if not vectors:
+            return []
+        try:
+            [question] = self._loaded()([asked])
+            all_ = numpy.frombuffer(b"".join(vectors), PACKED).reshape(len(vectors), -1)
+            near = all_.astype(numpy.float32) @ question
+            return numpy.argsort(-near, kind="stable")[:most].tolist()
+        except Exception:
+            if self._at_once:
+                raise
+            log.exception("could not look for what is meant")
+            return None
+
+    def _loaded(self) -> Bge:
+        # Two at the same moment load it twice, and one of the two is forgotten.
+        model = self._model
+        if model is None:
+            model = self._model = Bge(self._home)
+        return model
 
     def nearest(
         self, texts: Sequence[str], asked: Sequence[str], most: int
@@ -179,10 +211,9 @@ class Meanings:
             self._give_up()
 
     def _read(self, texts: Iterable[str]) -> None:
-        if self._model is None:
-            self._model = Bge(self._home)
+        model = self._loaded()
         new = [text for text in dict.fromkeys(texts) if text not in self._known]
-        vectors = self._model(new) if new else ()
+        vectors = model(new) if new else ()
         with self._lock:
             self._known.update(zip(new, vectors, strict=True))
             while len(self._known) > KEPT:

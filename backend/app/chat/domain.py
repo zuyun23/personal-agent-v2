@@ -1,8 +1,11 @@
 """What the chat itself gives the assistant, like any area of life: finding what was said, and
 reading pictures as they come."""
 
-from app.chat import pictures, search
-from app.kernel.domain import Domain
+from collections.abc import Sequence
+
+from app.chat import meant, pictures, search
+from app.kernel.domain import Chore, Domain, Kit
+from app.llm.meanings import Meanings
 
 GUIDE = """\
 # 以前的对话
@@ -16,5 +19,10 @@ GUIDE = """\
 - 写着没能读出来的，就说没看成，请对方重发或者说一下内容，不要猜。"""
 
 
-def domain() -> Domain:
-    return Domain("chat", tools=[search.tool()], guide=GUIDE, chores=pictures.chores)
+def domain(meanings: Meanings | None = None) -> Domain:
+    """Without `meanings` old talk is found by its words only."""
+
+    def chores(kit: Kit) -> Sequence[Chore]:
+        return [*pictures.chores(kit), *(meant.chores(kit, meanings) if meanings else ())]
+
+    return Domain("chat", tools=[search.tool(meanings)], guide=GUIDE, chores=chores)

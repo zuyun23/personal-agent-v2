@@ -50,6 +50,22 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class TalkMeaning(Base):
+    """What a question and its answer are about, as numbers, to find them again by it. Made from
+    the messages at any time, so nothing is lost with it."""
+
+    __tablename__ = "talk_meanings"
+    __table_args__ = (Index("ix_talk_meanings_user_id", "user_id"),)
+
+    question_id: Mapped[UUID] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # The model, and which part of the talk it read. Made by another one, it is made anew.
+    made_by: Mapped[str] = mapped_column(String(80))
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class Picture(Base):
     """A picture the user sent, or has chosen and not sent yet."""
 

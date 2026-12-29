@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app import areas
 from app.accounts import service
+from app.chat import meant
 from app.chat.models import MESSAGE_SEQ, Message, Turn
 from app.chat.search import Search, search
 from app.core import clock
@@ -21,7 +22,8 @@ from app.core.hub import Hub
 from app.domains.memory import keeper, notes
 from app.domains.memory.finding import Finder, by_words
 from app.domains.memory.models import Reading
-from app.kernel.domain import Asking, Kit, agenda, briefs
+from app.kernel.domain import Asking, Chore, Kit, agenda, briefs
+from app.llm.meanings import Meanings
 from app.llm.model import Model, ModelError
 from evals.compare.world import Person, Question, Talk, sittings
 
@@ -155,13 +157,17 @@ class Ours:
         person: Person,
         chat: bool,
         find: Finder = by_words,
+        meanings: Meanings | None = None,
     ) -> None:
-        # With the search in old talks, as in the app; or the notes alone, to see what they do.
-        self.name, self.searches = ("ours", True) if chat else ("notes", False)
+        # With the search in old talks, as in the app, or by words only, as it was before; or the
+        # notes alone, to see what they do.
+        self.name = ("ours" if meanings else "ours-words") if chat else "notes"
+        self.searches, self._meanings = chat, meanings
         self._db, self._person, self._find = db, person, find
         domains = areas.everything(settings)
         kit = Kit(db, Hub(), model, partial(briefs, domains), partial(agenda, domains))
         self._keep_notes = keeper.chores(kit)[0]
+        self._means = meant.chores(kit, meanings)[0] if meanings else None
 
     async def keep(self, talks: Sequence[Talk]) -> None:
         """Goes on where it was stopped."""
@@ -180,6 +186,13 @@ class Ours:
                     continue
                 with clock.moved_to(some[-1].at + timedelta(minutes=5)):
                     await self._read()
+        # As after some minutes in the app.
+        while self._means and self._due(self._means):
+            await self._means.do("talks")
+
+    def _due(self, chore: Chore) -> bool:
+        with self._db.begin() as session:
+            return bool(chore.find(session, clock.now()))
 
     async def _read(self) -> None:
         """Like the loop of the app: what fails is tried again, until the app passes it over."""
@@ -260,5 +273,9 @@ class Ours:
         if not wanted:
             return "要写至少一个词。"
         with self._db.begin() as session, clock.moved_to(at):
-            found = search(session, self._asking(at), Search(words=wanted)).data["found"]
-        return "\n".join(json.dumps(one, ensure_ascii=False) for one in found)
+            data = search(session, self._asking(at), Search(words=wanted), self._meanings).data
+        said = [json.dumps(one, ensure_ascii=False) for one in data["found"]]
+        if close := data.get("close"):
+            said.append("［没有对上词，只是意思最近的，也可能毫不相干］")
+            said += [json.dumps(one, ensure_ascii=False) for one in close]
+        return "\n".join(said)

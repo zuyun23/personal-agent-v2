@@ -40,7 +40,7 @@ from evals.compare.vectors import HOME as VECTORS
 
 PACKAGES = ("numpy", "tokenizers", "mem0ai", "qdrant-client")
 HOME = Path(__file__).resolve().parents[3] / "data/compare"
-WAYS = ("told", "recent", "all", "pieces", "mem0", "mem0-plain", "notes", "ours")
+WAYS = ("told", "recent", "all", "pieces", "mem0", "mem0-plain", "notes", "ours-words", "ours")
 
 
 def people(folder: Path) -> tuple[list[world.Person], list[tuple[str, str]]]:
@@ -174,10 +174,12 @@ def made(
 
             home = HOME / run / f"mem0-{person.id}-{size}"
             return Mem0(model, Bge(), person, home, plain=name == "mem0-plain")
-        case "notes" | "ours":
+        case "notes" | "ours-words" | "ours":
             db = database(settings, f"agent_compare_{run}_{person.id}_{size}")
-            find = by_meaning(Meanings(VECTORS, at_once=True).nearest)
-            return ways.Ours(db, model, settings, person, chat=name == "ours", find=find)
+            meanings = Meanings(VECTORS, at_once=True)
+            chat, talks = name != "notes", meanings if name == "ours" else None
+            find = by_meaning(meanings.nearest)
+            return ways.Ours(db, model, settings, person, chat, find=find, meanings=talks)
     raise SystemExit(f"no such way: {name}")
 
 

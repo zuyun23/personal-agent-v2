@@ -27,7 +27,7 @@ def everything(settings: Settings) -> list[Domain]:
             plans.domain({"money": money.gauges}),
             topics.domain([plans.things, reminders.things, memory.things]),
             outreach.domain(),
-            chat.domain(),
+            chat.domain(model),
             web.domain(settings),
         ]
     )
