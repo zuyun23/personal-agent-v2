@@ -93,7 +93,8 @@ async def test_a_model_used_up_says_when_it_is_back(serve, open_page):
     async with serve(FakeModel(used_up)) as device, open_page(device) as page:
         await say(page, "在吗")
         problem = page.locator("#messages .problem")
-        said = re.compile(r"没有完成：模型额度用完了，明天 \d\d:\d\d 恢复。")
+        # It is rounded up to the full minute: in the last one of a day that is the day after.
+        said = re.compile(r"没有完成：模型额度用完了，(明天 \d\d:\d\d|后天 00:00) 恢复。")
         await expect(problem).to_contain_text(said)
         await page.reload()
         await expect(problem).to_contain_text(said)
