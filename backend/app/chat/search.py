@@ -12,6 +12,7 @@ from sqlalchemy import ColumnElement, Row, Select, case, or_, select
 from sqlalchemy.orm import Session
 
 from app.chat import meant
+from app.chat.context import PAUSE
 from app.chat.models import Message, Picture, Turn
 from app.kernel import changes
 from app.kernel.domain import Asking, Result, Tool
@@ -63,13 +64,16 @@ def search(
     found += [(m, f"对方发的图片 p{p.number} 上", p.text) for m, p in on_pictures]
     close = []
     if meanings:
+        # What was said just now is read along anyway, and would leave no room for what is old.
+        old = [*when, Message.created_at < asking.at - PAUSE]
         has = {message.id for (message,) in said}
-        talks = meant.closest(session, meanings, asking.user_id, " ".join(words), when, MOST_CLOSE)
+        most = MOST_CLOSE + len(has)
+        talks = meant.closest(session, meanings, asking.user_id, " ".join(words), old, most)
+        new = [talk for talk in talks if not has.issuperset(one.id for one in talk)]
         # Whole talks: a question says little without its answer.
         close = [
             (message, "对方" if message.role == "user" else "你", message.text)
-            for talk in talks
-            if not has.issuperset(message.id for message in talk)
+            for talk in new[:MOST_CLOSE]
             for message in talk
         ]
     later = _later(session, {message.id for message, _, _ in [*found, *close]}, zone)

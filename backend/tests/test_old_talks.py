@@ -13,7 +13,6 @@ from app.chat.models import MESSAGE_SEQ, Message, TalkMeaning
 from app.core import clock
 from app.core.hub import Hub
 from app.kernel.domain import Asking, Kit
-from app.llm import meanings
 from app.llm.meanings import Meanings
 from tests.test_meanings import Fake
 from tests.test_meanings import fake as fake  # noqa: PLC0414
@@ -169,6 +168,44 @@ async def test_gone_while_it_was_read(db, user, fake, monkeypatch):
         assert session.scalars(select(TalkMeaning)).all() == []
 
 
+@pytest.mark.anyio
+async def test_what_was_said_just_now_takes_no_room(db, user, fake):
+    them = Meanings(Path("x"))
+    talk(db, user, "车险在平安买的", days=200)
+    for _ in range(8):
+        talk(db, user, "开车", days=0)
+    await chore(db, them).do("talks")
+    assert texts(look(db, user, them, "驾照").data["close"]) == ["车险在平安买的", "嗯。"]
+
+
+@pytest.mark.anyio
+async def test_what_the_words_found_takes_no_room_either(db, user, fake):
+    them = Meanings(Path("x"))
+    for _ in range(6):
+        talk(db, user, "开车", "开车")
+    talk(db, user, "车 茶", days=40)
+    await chore(db, them).do("talks")
+    assert texts(look(db, user, them, "开车").data["close"]) == ["车 茶", "嗯。"]
+
+
+@pytest.mark.anyio
+async def test_one_that_cannot_be_read_holds_up_no_other(db, user, fake, monkeypatch):
+    them = Meanings(Path("x"))
+    talk(db, user, "车 坏字", days=5)
+    talk(db, user, "车", days=40)
+    read = them.read
+
+    def choking(some):
+        if any("坏字" in text for text in some):
+            raise ValueError
+        return read(some)
+
+    monkeypatch.setattr(them, "read", choking)
+    await chore(db, them).do("talks")
+    assert due(db, them) == []
+    assert texts(look(db, user, them, "驾照").data["close"]) == ["车", "嗯。"]
+
+
 def test_the_real_model_and_what_is_kept_of_it():
     home = Path(__file__).resolve().parents[2] / "data/models/bge-small-zh-v1.5"
     if not (home / "model.safetensors").is_file():
@@ -183,4 +220,8 @@ def test_the_real_model_and_what_is_kept_of_it():
 def test_the_model_is_told_only_when_there_is_something_to_tell():
     [with_it], [without] = domain.domain(Meanings(Path("x"))).tools, domain.domain().tools
     assert "close" in with_it.description and "close" not in without.description
-    assert meanings.PACKED == "<f2"
+    kit = Kit(None, None, None, None, None)
+    names = [
+        [one.name for one in domain.domain(m).chores(kit)] for m in (None, Meanings(Path("x")))
+    ]
+    assert names[1] == [*names[0], "what talks mean"]

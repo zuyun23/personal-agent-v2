@@ -129,7 +129,7 @@ class Meanings:
         self.name = home.name
 
     def read(self, texts: Sequence[str]) -> list[bytes]:
-        """A vector for each, to be kept: 1 KB. A tenth of a second for a text of usual length."""
+        """A vector for each, to be kept: 1 KB. Up to half a second for a long text."""
         return [vector.astype(PACKED).tobytes() for vector in self._loaded()(texts)]
 
     def closest(self, vectors: Sequence[bytes], asked: str, most: int) -> list[int] | None:

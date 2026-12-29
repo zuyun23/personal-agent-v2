@@ -29,6 +29,7 @@ from time import monotonic
 from typing import Any
 
 from app import areas
+from app.chat import domain as chat
 from app.core.config import get_settings
 from app.core.db import Database
 from app.domains.memory import notes
@@ -106,7 +107,11 @@ async def run(options: argparse.Namespace) -> None:
     )
     key = settings.llm_api_key.get_secret_value()
     purse = Purse(week=options.week, used=weekly(settings.llm_base_url, key))
-    domains = [replace(d, brief=None) for d in areas.everything(settings)]
+    # What is looked for is made up here, by words: the tool must not promise more.
+    domains = [
+        replace(chat.domain() if d.name == "chat" else d, brief=None)
+        for d in areas.everything(settings)
+    ]
     db = Database(conftest.database_url.__wrapped__())
     told = {life.id: briefs(db, life, options.more) for life in lives}
     done = {(r["person"], r["question"], r["way"], r["n"]) for r in old if not r.get("void")}
