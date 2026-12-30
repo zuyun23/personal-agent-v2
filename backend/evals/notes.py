@@ -222,7 +222,8 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
     if note.until is not None and note.until < TODAY and not note.stays:
         return False
     names = {name for want in wants for name in want.whose if name}
-    if note.about is not None and note.about not in names and note.about not in _talk(case):
+    talk = _talk(case)
+    if note.about and not any(w in names or w in talk for w in _words_for(note.about)):
         return False
     denies = NOT.search(_plain(case, note.text))
     old = _old(case.notes)
@@ -240,11 +241,15 @@ def _of_the_same(about: str | None, old: Old | Kept) -> bool:
     an old note about nobody may name them in its words."""
     if about is None:
         return True
-    one = people.tidy(about)
-    words = (one, *people.SAME.get(one, ()))
+    words = _words_for(about)
     if old.about is None:
         return any(word in old.text for word in words)
     return people.tidy(old.about) in words
+
+
+def _words_for(name: str) -> tuple[str, ...]:
+    one = people.tidy(name)
+    return (name, one, *people.SAME.get(one, ()))
 
 
 def _talk(case: Case) -> str:

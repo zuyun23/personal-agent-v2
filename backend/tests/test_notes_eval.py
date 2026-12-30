@@ -316,4 +316,4 @@ def test_what_came_of_a_plan_may_be_told_of_the_same_person_by_another_word(was,
     )
     end = (Ending(note="n5", state="ended"),)
     bad = judge(case, Outcome(end=end, add=(NewNote(text="在学木工", about=about),)))
-    assert bool(bad["lost"]) == lost
+    assert bool(bad["lost"]) == bool(bad["extra"]) == lost
