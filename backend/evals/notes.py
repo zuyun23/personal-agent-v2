@@ -240,10 +240,11 @@ def _of_the_same(about: str | None, old: Old | Kept) -> bool:
     an old note about nobody may name them in its words."""
     if about is None:
         return True
+    one = people.tidy(about)
+    words = (one, *people.SAME.get(one, ()))
     if old.about is None:
-        return about in old.text
-    one, other = people.tidy(about), people.tidy(old.about)
-    return one == other or other in people.SAME.get(one, ())
+        return any(word in old.text for word in words)
+    return people.tidy(old.about) in words
 
 
 def _talk(case: Case) -> str:

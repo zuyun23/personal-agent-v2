@@ -302,6 +302,7 @@ def test_what_they_did_not_deny_is():
         ("老婆", "定下五月去学木工", "媳妇", False),
         ("老婆", "定下五月去学木工", None, False),
         (None, "阿茂定下五月去学木工", "阿茂", False),
+        (None, "媳妇定下五月去学木工", "老婆", False),
         (None, "定下五月去学木工", "阿茂", True),
         ("老婆", "定下五月去学木工", "妈妈", True),
     ],
