@@ -28,7 +28,7 @@
 - `brief` 只写事实。猜的、数出来的放 `noticed`，不然会变成记忆。
 - 时间从 `app/core/clock.py` 取。钱用整数分。
 - 改表要加一次 Alembic 迁移，能退回去。已经提交的迁移不改。
-- 没有两处用到的东西先不做。
+- 不提前抽象：接口、公共函数、通用框架，等有两处真的用到再做。要的功能照做。
 
 ## 改动之前想一遍
 
@@ -41,9 +41,9 @@
 ```bash
 docker compose up -d db
 cd backend
-uv run pytest -q tests/test_notes_eval.py      # 每一步只跑相关的
+uv run pytest -q tests/test_memory.py          # 每一步只跑相关的，这里只是举例
 uv run ruff check . && uv run ruff format --check .
-uv run pytest -q -n 4                          # 全量：合并、推送前，或改了共用的底层
+uv run pytest -q -n 4                          # 全量（两核的机器用 -n 2）：合并、推送前，或改了共用的底层
 ../scripts/test-page.sh                        # 改了网页
 ../scripts/test-clean.sh                       # 推送前：像 GitHub 上那样测
 ../scripts/test-phone.sh                       # 改了手机，或手机用的接口
@@ -61,7 +61,7 @@ uv run pytest -q -n 4                          # 全量：合并、推送前，�
 
 ## 收工前
 
-更新 `notes/handoff.md`：做完了什么（带提交号）、测了什么、没做完什么、下一步、等用户定的。只留现在有用的，旧的删掉。
+更新 `notes/handoff.md`：做完了什么（带提交号）、测了什么、没做完什么、下一步、等用户定的。只留现在有用的，旧的删掉，这个不用问。
 
 ## 小心
 
