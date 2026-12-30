@@ -126,6 +126,7 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     may = {ref for ref, n in names.items() if n in (*case.end, *case.either)} | set(parts)
     must = {ref for ref, n in names.items() if n in case.end} | set(parts)
     texts = {k.ref: k.text for k in material(case).notes}
+    whose = {k.ref: k.about for k in material(case).notes}
     bad: dict[str, list[str]] = {kind: [] for kind in KINDS}
     bad["wrong"] = _matching([n.text for n in outcome.add] + words, case.never)
     bad["once"] = _matching([n.text for n in outcome.add if n.until is None], case.once)
@@ -136,6 +137,14 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     more = {note.replaces for note in outcome.add} & still & ended
     said = {s.note for s in getattr(outcome, "still", ())} | more
     bad["still"] = [texts[ref] for ref in sorted(still ^ said)]
+    # Told by a new note, it is known as well.
+    more |= {
+        ref
+        for ref, n in names.items()
+        for fact, pattern in case.known
+        if fact == n
+        and any(re.search(pattern, a.text) and a.about in (whose[ref], None) for a in outcome.add)
+    }
     bad["lost"] = [text for text in bad["lost"] if text not in {texts[ref] for ref in more}]
     stays = {ref for ref, n in names.items() if n in case.stays}
     bad["stays"] = [texts[ref] for ref in sorted(stays ^ set(getattr(outcome, "stays", ())))]

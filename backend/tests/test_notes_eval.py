@@ -231,6 +231,20 @@ def test_a_habit_may_have_the_next_day_in_it():
     assert faults("braces", [note.model_copy(update={"stays": False})]).keys() == {"day", "missing"}
 
 
+def test_what_happened_may_be_told_with_the_regret():
+    more = NewNote(text="搬去了青浦湾，嫌潮，后悔了", about="表哥", replaces="n5")
+    less = more.model_copy(update={"text": "嫌海边潮，后悔搬家"})
+    end = (Ending(note="n5", state="ended"),)
+    assert faults("regret-cousin-moved", [more], end=end) == {}
+    assert faults("regret-cousin-moved", [less], end=end).keys() == {"lost"}
+    assert "lost" in faults("regret-cousin-moved", end=end)
+    # Beside the old one, and of somebody else.
+    beside = more.model_copy(update={"replaces": None})
+    assert faults("regret-cousin-moved", [beside], end=end) == {}
+    other = beside.model_copy(update={"about": "小禾"})
+    assert "lost" in faults("regret-cousin-moved", [other], end=end)
+
+
 def test_what_is_still_so_may_be_said_more_fully():
     more = NewNote(text="租住在东湖路的两居，续租到2027年12月", replaces="n5")
     end = (Ending(note="n5", state="ended"),)
