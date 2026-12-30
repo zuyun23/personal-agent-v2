@@ -8,7 +8,7 @@ import pytest
 
 from app.domains.memory.reader import Ending, NewDay, NewNote, NewPerson, Outcome, Still
 from evals.notes import from_nowhere, judge, material
-from evals.notes_cases import CASES, Want
+from evals.notes_cases import CASES, Case, Old, Want
 from evals.notes_right import RIGHT
 
 BY_ID = {case.id: case for case in CASES}
@@ -294,3 +294,25 @@ def test_what_they_did_not_deny_is():
     ):
         note = NewNote(text=text).model_copy(update={"idea": idea})
         assert faults(id, [*right(id), note]), text
+
+
+@pytest.mark.parametrize(
+    ("was", "text", "about", "lost"),
+    [
+        ("老婆", "定下五月去学木工", "媳妇", False),
+        ("老婆", "定下五月去学木工", None, False),
+        (None, "阿茂定下五月去学木工", "阿茂", False),
+        (None, "定下五月去学木工", "阿茂", True),
+        ("老婆", "定下五月去学木工", "妈妈", True),
+    ],
+)
+def test_what_came_of_a_plan_may_be_told_of_the_same_person_by_another_word(was, text, about, lost):
+    case = Case(
+        "made-up",
+        ("木工课一周两次，累得够呛", "慢慢来。", "嗯"),
+        notes=(Old("2026-04-02", text, was),),
+        known=((0, "木工"),),
+    )
+    end = (Ending(note="n5", state="ended"),)
+    bad = judge(case, Outcome(end=end, add=(NewNote(text="在学木工", about=about),)))
+    assert bool(bad["lost"]) == lost

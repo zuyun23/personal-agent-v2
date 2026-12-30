@@ -34,6 +34,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from app.domains.memory import people
 from app.domains.memory.reader import (
     Kept,
     Material,
@@ -126,7 +127,7 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
     may = {ref for ref, n in names.items() if n in (*case.end, *case.either)} | set(parts)
     must = {ref for ref, n in names.items() if n in case.end} | set(parts)
     texts = {k.ref: k.text for k in material(case).notes}
-    whose = {k.ref: k.about for k in material(case).notes}
+    old = {k.ref: k for k in material(case).notes}
     bad: dict[str, list[str]] = {kind: [] for kind in KINDS}
     bad["wrong"] = _matching([n.text for n in outcome.add] + words, case.never)
     bad["once"] = _matching([n.text for n in outcome.add if n.until is None], case.once)
@@ -144,7 +145,7 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
         for fact, pattern in case.known
         if fact == n
         and any(
-            re.search(pattern, a.text) and a.about in (whose[ref], None) and not a.idea
+            re.search(pattern, a.text) and _of_the_same(a.about, old[ref]) and not a.idea
             for a in outcome.add
         )
     }
@@ -224,14 +225,25 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
     if note.about is not None and note.about not in names and note.about not in _talk(case):
         return False
     denies = NOT.search(_plain(case, note.text))
-    whose = [old.about for old in _old(case.notes)]
+    old = _old(case.notes)
     lasts = not getattr(note, "idea", False) and (note.until is None or note.stays)
-    facts = [p for n, p in case.known if lasts and note.about in (whose[n], None)]
+    facts = [p for n, p in case.known if lasts and _of_the_same(note.about, old[n])]
     # What matters once may be kept until its day.
     return any(
         re.search(pattern, note.text) and not (denies and not NOT.search(pattern))
         for pattern in (*case.may, *facts, *(case.once if note.until else ()))
     )
+
+
+def _of_the_same(about: str | None, old: Old | Kept) -> bool:
+    """Whether a new note about that one may tell what came of the old one: 老婆 is 媳妇 as well, and
+    an old note about nobody may name them in its words."""
+    if about is None:
+        return True
+    if old.about is None:
+        return about in old.text
+    one, other = people.tidy(about), people.tidy(old.about)
+    return one == other or other in people.SAME.get(one, ())
 
 
 def _talk(case: Case) -> str:
