@@ -346,12 +346,18 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
         whom, text = kept[note.replaces]
         # “不是我，是我妈”: the same words, and it is not the same.
         other = _plain(note.text) != text or (note.about and _whom(note.about) != whom)
-        if other and note.replaces not in {e.note for e in end}:
+        if not other:
+            continue
+        this = (_whom(note.about), _plain(note.text))
+        there = any(ref != note.replaces and one == this for ref, one in kept.items())
+        if note.replaces not in {e.note for e in end}:
             # What it replaces has to pass the check on endings like any other.
-            this = (_whom(note.about), _plain(note.text))
-            there = any(ref != note.replaces and one == this for ref, one in kept.items())
-            ending = Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote)
-            end.append(ending.model_copy(update={"implied": not there}))
+            end.append(Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote))
+        # Also when the model listed it itself: it goes because the other one takes its place.
+        end = [
+            e.model_copy(update={"implied": not there}) if e.note == note.replaces else e
+            for e in end
+        ]
     for person in found.people:
         if is_user(person.name) or is_user(person.relation):
             person.name, person.relation = "我", None

@@ -221,10 +221,11 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
     if note.about is not None and note.about not in names and note.about not in _talk(case):
         return False
     denies = NOT.search(_plain(case, note.text))
+    facts = [pattern for _, pattern in case.known]
     # What matters once may be kept until its day.
     return any(
         re.search(pattern, note.text) and not (denies and not NOT.search(pattern))
-        for pattern in (case.may if note.until is None else case.may + case.once)
+        for pattern in (*case.may, *facts, *(case.once if note.until else ()))
     )
 
 

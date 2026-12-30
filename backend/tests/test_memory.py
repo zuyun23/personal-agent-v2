@@ -1165,8 +1165,8 @@ async def test_nor_does_another_note_from_the_same_words(db, user):
         # The new one was refused: the old one is only in doubt.
         ("住在苏州", False, {"fits": False}, ["住在南京？", "养猫"]),
         ("住在苏州", False, {}, ["养猫", "住在苏州"]),
-        # That it is over the model said by itself.
-        ("住在苏州", True, {"fits": False}, ["养猫"]),
+        # Also when the model listed it itself: that it may go was checked with the new one there.
+        ("住在苏州", True, {"fits": False}, ["住在南京？", "养猫"]),
         # What takes its place is there already, or is the same.
         ("养猫", False, {"fits": False}, ["养猫"]),
         ("住在南京。", False, {"fits": False}, ["住在南京", "养猫"]),
