@@ -1160,13 +1160,56 @@ async def test_nor_does_another_note_from_the_same_words(db, user):
 
 
 @pytest.mark.parametrize(
+    ("lasts", "add", "now", "goes"),
+    [
+        # Carried out, and nothing says what came of it: the old plan is all there is.
+        (True, False, None, False),
+        (True, True, None, True),
+        # Another note says it already. It has to be there, and not to go as well.
+        (True, False, "n2", True),
+        (True, False, "n9", False),
+        (True, False, "n1", False),
+        # One trip leaves nothing.
+        (False, False, None, True),
+        (None, False, None, True),
+    ],
+)
+async def test_a_plan_carried_out_goes_only_for_what_came_of_it(lasts, add, now, goes):
+    today, said = date(2026, 12, 23), "河西那边的邻居挺好"
+    kept = (Kept("n1", "定下九月搬去河西", today), Kept("n2", "住在河西", today))
+    end = {"note": "n1", "state": "ended", "ref": "u1", "quote": said, "now": now}
+    new = {"text": "搬去了河西", "ref": "u1", "quote": said, "replaces": "n1"}
+    model = FakeModel()
+    model.finds["read notes"] = [{"end": [end], "add": [new] if add else []}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "lasts": lasts}]}]
+    model.finds["check new notes"] = [fine()]
+    outcome = await read(model, Material(today, (Passage("u1", said, today),), kept))
+    assert [e.note for e in outcome.end] == (["n1"] if goes else [])
+
+
+async def test_nor_does_it_go_when_the_new_one_was_cut_down():
+    today, said = date(2026, 12, 23), "他在河西那边认识了不少人"
+    new = {"text": "住在河西，认识了不少人", "ref": "u1", "quote": said, "replaces": "n1"}
+    model = FakeModel()
+    model.finds["read notes"] = [{"add": [new]}]
+    model.finds["check ended notes"] = [{"claims": [{"id": 1, "shows": True, "lasts": True}]}]
+    found = fine()
+    nowhere = [{"text": "住在河西", "from": "none", "ref": None}]
+    found["notes"][0] |= {"details": nowhere, "fixed": "认识了不少人"}
+    model.finds["check new notes"] = [found]
+    kept = (Kept("n1", "定下九月搬去河西", today),)
+    outcome = await read(model, Material(today, (Passage("u1", said, today),), kept))
+    assert [n.text for n in outcome.add] == ["认识了不少人"] and not outcome.end
+
+
+@pytest.mark.parametrize(
     ("new", "listed", "checked", "left"),
     [
         # The new one was refused: the old one is only in doubt.
         ("住在苏州", False, {"fits": False}, ["住在南京？", "养猫"]),
         ("住在苏州", False, {}, ["养猫", "住在苏州"]),
-        # Also when the model listed it itself: that it may go was checked with the new one there.
-        ("住在苏州", True, {"fits": False}, ["住在南京？", "养猫"]),
+        # That it is over the model said by itself.
+        ("住在苏州", True, {"fits": False}, ["养猫"]),
         # What takes its place is there already, or is the same.
         ("养猫", False, {"fits": False}, ["养猫"]),
         ("住在南京。", False, {"fits": False}, ["住在南京", "养猫"]),

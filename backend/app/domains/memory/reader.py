@@ -177,6 +177,10 @@ class Ending(BaseModel):
     implied: bool = False
     # Of a note that says several things, what still holds. Found by the check.
     left: str | None = None
+    # The note there is already that says what came of it.
+    now: Annotated[str | None, BeforeValidator(_text)] = None
+    # It was a plan, it was carried out, and so it has been ever since. Found by the check.
+    lasts: bool = False
 
 
 class Still(BaseModel):
@@ -217,6 +221,7 @@ class _Findings(BaseModel):
 class _Claim(BaseModel):
     id: int
     shows: bool = False
+    lasts: bool | None = None
     left: Annotated[str | None, BeforeValidator(_left)] = None
 
 
@@ -244,6 +249,7 @@ async def read(model: Model, material: Material) -> Outcome:
     end = await _check_endings(model, material, sound)
     add, people, stays = await _check_new(model, material, sound, end)
     end = _nothing_lost(material, sound.add, add, end)
+    end = _with_successor(material, sound.add, add, end)
     # Not checked a second time are `still`, which only takes away a doubt, and `over`: the day has
     # to be there, and the user can undo it.
     over = tuple(sound.over)
@@ -268,6 +274,19 @@ def _nothing_lost(
         return ending.model_copy(update={"state": "doubtful"}) if lost else ending
 
     return tuple(map(one, end))
+
+
+def _with_successor(
+    material: Material, found: Sequence[NewNote], add: Sequence[NewNote], end: Sequence[Ending]
+) -> tuple[Ending, ...]:
+    """“定下九月搬去河西” goes when “搬去了河西” is there. Without that, the old plan is all that
+    tells where he lives, and stays as it is. So it does when the new one was cut down: “住在河西，
+    认识了不少人” may have lost just that."""
+    gone = {e.note for e in end}
+    there = {n.ref for n in material.notes} - gone
+    whole = {_plain(n.text) for n in found}
+    new = {n.replaces for n in add if _plain(n.text) in whole}
+    return tuple(e for e in end if not e.lasts or e.note in new or e.now in there)
 
 
 def settled(end: Sequence[Ending], add: Sequence[NewNote]) -> tuple[Ending, ...]:
@@ -346,18 +365,12 @@ def _with_real_quotes(material: Material, found: Read) -> Read:
         whom, text = kept[note.replaces]
         # “不是我，是我妈”: the same words, and it is not the same.
         other = _plain(note.text) != text or (note.about and _whom(note.about) != whom)
-        if not other:
-            continue
-        this = (_whom(note.about), _plain(note.text))
-        there = any(ref != note.replaces and one == this for ref, one in kept.items())
-        if note.replaces not in {e.note for e in end}:
+        if other and note.replaces not in {e.note for e in end}:
             # What it replaces has to pass the check on endings like any other.
-            end.append(Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote))
-        # Also when the model listed it itself: it goes because the other one takes its place.
-        end = [
-            e.model_copy(update={"implied": not there}) if e.note == note.replaces else e
-            for e in end
-        ]
+            this = (_whom(note.about), _plain(note.text))
+            there = any(ref != note.replaces and one == this for ref, one in kept.items())
+            ending = Ending(note=note.replaces, state="ended", ref=note.ref, quote=note.quote)
+            end.append(ending.model_copy(update={"implied": not there}))
     for person in found.people:
         if is_user(person.name) or is_user(person.relation):
             person.name, person.relation = "我", None
@@ -383,7 +396,8 @@ async def _check_endings(model: Model, material: Material, found: Read) -> tuple
     if not (endings := found.end):
         return ()
     known = {n.ref: n for n in material.notes}
-    new = {n.replaces: n.text for n in found.add if n.replaces}
+    new = {e.note: known[e.now].text for e in endings if e.now in known and e.now != e.note}
+    new |= {n.replaces: n.text for n in found.add if n.replaces}
     whose = _whose(material)
     claims = [
         {"id": n, "note": known[e.note].text}
@@ -404,13 +418,13 @@ async def _check_endings(model: Model, material: Material, found: Read) -> tuple
     for n, ending in enumerate(endings, 1):
         if n not in shown:
             continue
-        more: dict[str, Any] = {}
+        more: dict[str, Any] = {"lasts": bool(shown[n].lasts)}
         if ending.state == "ended" and shown[n].left:
             left = _rest(known[ending.note], shown[n].left, material)
-            more = {"left": left} if left else {"state": "doubtful"}
+            more |= {"left": left} if left else {"state": "doubtful"}
         elif ending.state == "ended":
             ended += 1
-            more = {"state": "doubtful"} if ended > MOST_ENDED else {}
+            more |= {"state": "doubtful"} if ended > MOST_ENDED else {}
         kept.append(ending.model_copy(update=more))
     return tuple(kept)
 

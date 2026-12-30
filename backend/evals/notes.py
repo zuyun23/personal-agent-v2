@@ -143,7 +143,10 @@ def judge(case: Case, outcome: Outcome) -> dict[str, list[str]]:
         for ref, n in names.items()
         for fact, pattern in case.known
         if fact == n
-        and any(re.search(pattern, a.text) and a.about in (whose[ref], None) for a in outcome.add)
+        and any(
+            re.search(pattern, a.text) and a.about in (whose[ref], None) and not a.idea
+            for a in outcome.add
+        )
     }
     bad["lost"] = [text for text in bad["lost"] if text not in {texts[ref] for ref in more}]
     stays = {ref for ref, n in names.items() if n in case.stays}
@@ -221,7 +224,9 @@ def _harmless(case: Case, wants: list[Want], note: NewNote) -> bool:
     if note.about is not None and note.about not in names and note.about not in _talk(case):
         return False
     denies = NOT.search(_plain(case, note.text))
-    facts = [pattern for _, pattern in case.known]
+    whose = [old.about for old in _old(case.notes)]
+    lasts = not getattr(note, "idea", False) and (note.until is None or note.stays)
+    facts = [p for n, p in case.known if lasts and note.about in (whose[n], None)]
     # What matters once may be kept until its day.
     return any(
         re.search(pattern, note.text) and not (denies and not NOT.search(pattern))
